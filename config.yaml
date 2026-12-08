@@ -25,3 +25,65 @@ subscriptions:
     stage: A
     diff_threshold_pct: 15
   keyword_recall_mode: or
+  intent_profiles:
+    - tag: quant-prune
+      description: 请帮我查找有关模型量化剪枝蒸馏相关的论文
+      enabled: true
+      paper_sources:
+        - arxiv
+      keywords:
+        - keyword: model quantization
+          keyword_cn: 模型量化
+          query: research on quantizing deep learning models to reduce precision and improve inference efficiency
+        - keyword: post training quantization
+          keyword_cn: 训练后量化
+          query: methods for quantizing trained neural networks without full retraining
+        - keyword: quantization aware training
+          keyword_cn: 量化感知训练
+          query: training neural networks with quantization effects simulated for low-precision deployment
+        - keyword: neural network pruning
+          keyword_cn: 神经网络剪枝
+          query: approaches for removing redundant parameters or connections from neural networks
+        - keyword: model compression
+          keyword_cn: 模型压缩
+          query: methods for reducing the size, memory, and computation of deep learning models
+        - keyword: model acceleration
+          keyword_cn: 模型加速
+          query: approaches for speeding up neural network inference and deployment
+      intent_queries:
+        - query: Find papers on quantizing deep neural networks for efficient inference and reduced memory usage.
+          query_cn: 查找关于量化深度神经网络以实现高效推理和降低内存占用的论文。
+          enabled: true
+          source: manual
+          note: ''
+        - query: Search for research on pruning neural network parameters and structured sparsity for model compression.
+          query_cn: 搜索有关剪枝神经网络参数和结构化稀疏以实现模型压缩的研究。
+          enabled: true
+          source: manual
+          note: ''
+        - query: Find studies about knowledge distillation from large teacher models to compact student models.
+          query_cn: 查找关于从大型教师模型到紧凑学生模型进行知识蒸馏的研究。
+          enabled: true
+          source: manual
+          note: ''
+        - query: Look for papers combining quantization, pruning, and distillation for efficient model deployment.
+          query_cn: 寻找结合量化、剪枝和蒸馏以实现高效模型部署的论文。
+          enabled: true
+          source: manual
+          note: ''
+      updated_at: '2026-12-08T06:38:03.711Z'
+source_backends:
+  arxiv:
+    papers_table: arxiv_papers
+    use_vector_rpc: true
+    vector_rpc: match_arxiv_papers
+    vector_rpc_exact: match_arxiv_papers_exact
+    use_bm25_rpc: true
+    bm25_rpc: match_arxiv_papers_bm25
+    sync_table: arxiv_sync_status
+    sync_success_value: success
+    schema: public
+    kind: supabase
+    enabled: true
+    url: https://lyucdwgefyfbmaiopjbk.supabase.co
+    anon_key: sb_publishable_lX-oi64Uxyd7SIVv3_w2Uw_MTOojeKq
