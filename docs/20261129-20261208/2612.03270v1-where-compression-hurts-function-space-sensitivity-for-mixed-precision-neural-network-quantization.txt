@@ -1,0 +1,547 @@
+Title: Where Compression Hurts: Function-Space Sensitivity for Mixed-Precision Neural Network Quantization
+
+URL Source: https://arxiv.org/pdf/2612.03270v1
+
+Published Time: Thu, 03 Dec 2026 02:17:21 GMT
+
+Number of Pages: 20
+
+Markdown Content:
+# WHERE COMPRESSION HURTS : FUNCTION -S PACE 
+
+# SENSITIVITY FOR MIXED -P RECISION NEURAL NET -
+
+# WORK QUANTIZATION 
+
+Ravi Dhiman 
+
+IMT School for Advanced Studies Lucca Lucca, Italy 
+
+# ABSTRACT 
+
+Selecting layer-wise precision in mixed-precision post-training quantization re-quires a surrogate for the damage induced by each candidate compression action. We study this problem in the function space of the pretrained network by propagat-ing the actual quantization direction ∆Wl,a through the logit Jacobian and mea-suring the first-order response Jl∆Wl,a under Euclidean output geometry. This compression-direction sensitivity is label-independent once calibration inputs are fixed, and the retained tangent vectors support both additive scoring and explicit first-order interference analysis. Across three CNNs and a DeiT-Tiny transformer, the scores strongly rank realized compression damage, while the value of tangent interference is architecture-dependent. Exact isolated output-difference vectors show that preserving response direction is useful independently of JVPs, and con-trolled INT4/INT3/INT2 experiments expose a clear validity boundary: first-order fidelity is high at INT4, remains strong for viable INT3 substitutions, and dete-riorates toward INT2. Exact-budget full-validation allocations further show that higher global rank correlation does not imply uniformly better constrained deci-sions. These results position first-order function-space sensitivity as a reusable diagnostic and allocation signal with an empirically characterized local regime, rather than as a universally dominant or computationally cheaper proxy. 
+
+# 1 INTRODUCTION 
+
+Quantization is one of the most effective routes to efficient neural-network inference, reducing mem-ory traffic and enabling low-precision arithmetic on commodity and specialized hardware (Han et al., 2016; Jacob et al., 2018; Banner et al., 2019). Uniform precision, however, allocates the same nu-merical budget everywhere, even though layers and individual compression actions can differ sub-stantially in their tolerance to perturbation. Mixed-precision quantization exploits this heterogeneity by assigning different bit widths across a network, but in doing so converts quantization into a com-binatorial selection problem. With L quantizable tensors and three candidate precisions, the search space grows as 3L; in our setting, this corresponds to roughly 10 10 assignments for ResNet-18 and 
+
+10 25 for MobileNetV3-Small. Exhaustive evaluation is therefore computationally infeasible, and the quality of the final allocation depends critically on the surrogate used to predict compression damage. Many works have addressed this problem from different perspectives. Hardware-aware and differ-entiable search methods learn bit assignments jointly with resource objectives (Wang et al., 2019; Wu et al., 2018; Cai & Vasconcelos, 2020; Uhlich et al., 2020); Hessian- and gradient-based meth-ods rank layers using task-loss sensitivity (Dong et al., 2019; 2020; Chauhan et al., 2023); and PTQ methods reduce local reconstruction error through rounding, equalization, or block-wise optimiza-tion (Nagel et al., 2019; 2020; Li et al., 2021; Wei et al., 2022). More recent work also scores final-model output distortion directly or through Jacobian-mediated approximations (Chen et al., 2021; Wang et al., 2026). These approaches are effective, but they operate under different geome-tries and retain different forms of information. This leaves a narrower but important direction, which 1arXiv:2612.03270v1 [cs.LG] 2 Dec 2026 motivates two questions: (1) when the same concrete quantization direction is propagated to the net-work output, how does the choice of output-space metric affect the resulting sensitivity? and (2) what additional information is retained when the vector-valued tangent response is preserved rather than immediately collapsed to a scalar cost? To address these questions, we formulate quantization sensitivity directly in the function space of the pretrained network. We take the pretrained function itself as the object whose local stability should be measured. Quantizing layer l with action a produces the concrete perturbation ∆Wl,a =
+
+Qa(Wl) − Wl. Rather than asking whether that layer is important in the abstract, we propagate this exact perturbation through the network’s logit Jacobian: 
+
+gl,a (x) = Jl(x) vec(∆ Wl,a ), SFl,a = Ex
+
+∥gl,a (x)∥22
+
+ . (1) This functional sensitivity corresponds to the pullback ∆w⊤E[J⊤J]∆ w of Euclidean output geom-etry. It is action-specific, label-independent once the calibration inputs are fixed, and computable without explicitly materializing the Jacobian by using Jacobian–vector products (JVPs). Retaining the tangent responses gl,a additionally reveals how first-order perturbations from different layers reinforce or cancel one another. The same responses can therefore support both additive mixed-precision scoring and first-order tangent-interference analysis. This perspective separates three notions that are often conflated in compression: parameter displace-ment, task-loss displacement, and function displacement. These notions can be expressed through different geometries within the general form 
+
+SM (∆ w) = ∆ w⊤J⊤M J ∆w. (2) Loss-aware Gauss–Newton constructions use a loss-dependent output metric M , whereas our crite-rion sets M = I and directly measures how far the pretrained logits move under the specified com-pression direction. This distinction leads to four empirical questions: Does compression-direction function displacement predict realized mixed-precision damage better than parameter- or loss-space alternatives? What is contributed by first-order linearization versus simply retaining an output-difference vector? When does cross-layer tangent interference matter? And does improved predic-tion translate into better constrained bit allocation? We answer these questions on ResNet-18 and MobileNetV3-Small, with MobileNetV2 provid-ing an external CNN check and DeiT-Tiny providing a cross-family transformer check; controlled INT3/INT2 substitutions probe the local validity boundary. Our main contributions are: • Compression-direction Euclidean output geometry. We study the M = I member of the general J⊤M J family along the realized quantization direction and retain the underlying JVP responses, enabling additive scoring, geometry changes, and explicit first-order cross-layer analysis from the same profiles. • Strong nonlinear controls that isolate the role of JVPs. We compare parameter er-ror, gradient sensitivity, directional Hessian curvature, cross-entropy generalized Gauss– Newton geometry, scalar direct isolated-output costs, and exact isolated output-difference vectors. The vector-valued direct control separates the value of preserving output direction from the value of first-order linearization. • Cross-family architecture dependence and an empirical validity boundary. Tan-gent interference improves ranking on MobileNetV3-Small, is neutral on ResNet-18/MobileNetV2, and significantly reduces KL/logit ranking on DeiT-Tiny. Matched INT4/INT3/INT2 substitutions further show that first-order fidelity degrades continuously with perturbation severity: the method remains strongly predictive for viable INT3 net-works but deteriorates when INT2 frequently leaves the local regime. • Exact-budget decision-level validation. We solve the additive allocation problem under the exact parameter-bit constraint and re-evaluate selected configurations on the full vali-dation set, including the DeiT-Tiny transformer. The results show both useful functional allocations and cases where stronger global ranking or a different output geometry does not yield a uniformly better constrained decision. 22 RELATED WORK 
+
+Quantization and post-training adaptation. Neural-network quantization has progressed from trained low-precision representations and integer-only inference (Han et al., 2016; Jacob et al., 2018) to practical low-bit PTQ and quantization-aware training. Analytical clipping and bias correction demonstrated 4-bit PTQ (Banner et al., 2019), while data-free equalization and bias correction im-proved deployment without retraining (Nagel et al., 2019). Learned quantizers such as LSQ optimize quantizer parameters during training (Esser et al., 2020). In PTQ, AdaRound optimizes discrete rounding choices (Nagel et al., 2020), BRECQ reconstructs network blocks rather than isolated lay-ers (Li et al., 2021), and QDrop regularizes low-bit reconstruction by randomly dropping activation quantization (Wei et al., 2022). ZeroQ further shows that calibration and mixed-precision selection can be performed without access to the original data by synthesizing statistics-matched inputs (Cai et al., 2020). These works primarily improve the quantizer, calibration process, or reconstruction objective; our focus is the complementary question of how to score a fixed candidate compression action. 
+
+Mixed-precision search and allocation. Mixed precision introduces a discrete bit-allocation problem on top of quantization. HAQ uses reinforcement learning with hardware latency/energy feedback (Wang et al., 2019); DNAS and EdMIPS relax discrete bit choices into differentiable architecture-search problems (Wu et al., 2018; Cai & Vasconcelos, 2020); and Uhlich et al. learn bit width indirectly through differentiable quantizer parametrization (Uhlich et al., 2020). Proxy-based alternatives reduce search cost through attribution preservation or network orthogonality, as in GMPQ and OMPQ (Wang et al., 2021; Ma et al., 2023). Such methods optimize allocation effi-ciently, whereas our focus is the sensitivity representation itself. 
+
+Sensitivity, curvature, and inter-layer dependence. A second line of work treats mixed pre-cision as sensitivity estimation. HAWQ ranks layers using Hessian information, and HAWQ-V2 uses average Hessian trace and Pareto selection (Dong et al., 2019; 2020); first-order alternatives use gradients to reduce estimation cost (Chauhan et al., 2023). Chen et al. derive a second-order constrained formulation and reduce bit assignment to a multiple-choice knapsack problem (Chen et al., 2021). Their analysis contains a Jacobian-mediated loss geometry of the form J⊤MℓJ, so neither Jacobians nor knapsack allocation are novel here. Schaefer et al. further show that layer-wise Hessian scores can miss inter-layer dependencies and explicitly augment the sensitivity model with such information (Schaefer et al., 2023). Our distinction is geometric and diagnostic rather than the use of Jacobians itself: we isolate M = I to measure Euclidean logit displacement for the actual 
+
+quantization direction, compare it directly with loss-weighted geometries, and retain cached tangent responses so first-order cross terms can be inspected explicitly. 
+
+Output fidelity and function-space views. Output-preserving objectives appear throughout com-pression, including reconstruction, distillation, and recent fragility-based mixed precision. MixFrag directly quantizes isolated components and measures output-distribution KL before mixed-precision allocation (Opi et al., 2026). Closest to our formulation, BLOB-Q minimizes final-model output dis-tortion for ViTs using Jacobian-projected quantization perturbations, an additive approximation, and dynamic programming over weight/activation bit widths (Wang et al., 2026); Chen et al. likewise derive Jacobian-mediated loss geometry in a constrained mixed-precision formulation (Chen et al., 2021). Therefore neither final-output sensitivity nor propagation of quantization directions through Jacobians is claimed as novel here. Our contribution is to separate Euclidean logit geometry from loss-weighted geometry under the same perturbations, test local linear fidelity against direct nonlin-ear fragility, and retain vector-valued tangent responses to study first-order cross-layer interference. More broadly, Jacobian-induced metrics are classical in analyses of neural-network function geom-etry (Jacot et al., 2018). 
+
+# 3 METHOD 
+
+Problem setup. Let a pretrained classifier be fθ : X → RC , where fθ (x) denotes the pre-softmax logits. We partition the quantizable weights into L tensors, 
+
+θq = {W1, . . . , W L}. (3) 3For each layer l, a compression action a ∈ A applies a deterministic quantizer Qa and induces 
+
+∆Wl,a = Qa(Wl) − Wl. (4) In our experiments, A = {FP32 , INT8 , INT4 }. A mixed-precision configuration is a =(a1, . . . , a L).The goal is to estimate the degradation caused by a without evaluating fθ+∆ θ(a) for every candi-date. Because our downstream use is configuration selection, we primarily care about preserving the 
+
+ranking of configurations by true distortion. 
+
+From parameter perturbation to function perturbation. For an input x, a first-order expansion around the pretrained parameters gives 
+
+fθ+∆ θ (x) − fθ (x) ≈ Jθ (x)∆ θ, (5) where Jθ (x) is the Jacobian of the logits with respect to the parameters. Restricting the perturbation to layer l yields 
+
+gl,a (x) = Jl(x) vec(∆ Wl,a ), Jl(x) = ∂f θ (x)
+
+∂vec( Wl) . (6) We call gl,a (x) the functional response of action a at layer l.Given a calibration set C = {xi}Ni=1 , we define the layer–action functional sensitivity as 
+
+SFl,a = 1
+
+N C 
+
+> N
+
+X
+
+> i=1
+
+∥Jl(xi) vec(∆ Wl,a )∥22 . (7) The normalization by C only fixes the scale and has no effect on ranking. Equation 7 has the equivalent quadratic-form interpretation 
+
+Gl = 1
+
+N C 
+
+> N
+
+X
+
+> i=1
+
+Jl(xi)⊤Jl(xi), (8) so that 
+
+SFl,a = vec(∆ Wl,a )⊤Glvec(∆ Wl,a ). (9) Thus, Gl induces a local function-space metric on parameter perturbations. While raw weight error uses the Euclidean metric I, our criterion weights each perturbation direction according to how strongly it affects the network output over the data distribution. 
+
+Additive and first-order tangent-interference scores. For a configuration a, the simplest ap-proximation neglects cross-layer coupling: 
+
+SF
+
+> ind
+
+(a) = 
+
+> L
+
+X
+
+> l=1
+
+SFl,a l . (10) This additive form is especially attractive for allocation because each layer–action pair can be pre-profiled once and reused. We also study the first-order response of the simultaneous perturbation: 
+
+SF
+
+> int
+
+(a) = 1
+
+N C 
+
+> N
+
+X
+
+> i=1
+> L
+
+X
+
+> l=1
+
+Jl(xi) vec(∆ Wl,a l )
+
+> 22
+
+. (11) Expanding gives 
+
+SF
+
+> int
+
+(a) = SF
+
+> ind
+
+(a) + 2
+
+N C 
+
+> N
+
+X
+
+> i=1
+
+X
+
+> l<k
+
+gl,a l (xi)⊤gk,a k (xi). (12) The second term measures whether the first-order tangent responses reinforce or cancel one another. We call this tangent interference. It does not include mixed second derivatives of the nonlinear net-work and therefore should not be interpreted as the full cross-layer coupling of the jointly quantized model. 4Efficient computation with JVPs. Directly materializing Jl(x) is infeasible. Equation 6, how-ever, requires only the product of the Jacobian with the known direction ∆Wl,a . We therefore compute each response using forward-mode automatic differentiation as a Jacobian–vector product. For every layer–action pair, we store the resulting N × C tangent logits and the scalar score in Eq. 7. Once these profiles are computed, arbitrary mixed-precision configurations can be scored without another forward pass through a quantized model. Profiling scales with the number of candidate layer–action pairs rather than with the exponentially large number of configurations. The stored tangent vectors support both the additive score in Eq. 10 and the tangent-interference score in Eq. 11. 
+
+Relationship to parameter-, loss-, and output-space criteria. For a fixed compression pertur-bation ∆w, different sensitivity criteria measure its magnitude under different geometries. The simplest is the parameter-space displacement 
+
+Sweight (∆ w) = ∥∆w∥22, (13) which treats all parameter directions isotropically. More generally, a quadratic geometry on the first-order output response can be written as 
+
+SM (∆ w) = Ex
+
+(J(x)∆ w)⊤M (x)( J(x)∆ w) . (14) Our functional criterion corresponds to the Euclidean logit geometry M (x) = I/C .For softmax cross-entropy, the output-space Hessian is 
+
+Hf (x) = diag( p(x)) − p(x)p(x)⊤, p(x) = softmax( fθ (x)) , (15) and the corresponding generalized Gauss–Newton score is 
+
+SGGN (∆ w) = Ex
+
+(J(x)∆ w)⊤Hf (x)( J(x)∆ w) . (16) Thus, SF and SGGN propagate the same compression direction through the same Jacobian but weight the resulting output displacement differently: SF uses Euclidean logit geometry, whereas 
+
+SGGN uses the local geometry induced by the task loss. For comparison, the directional parameter-Hessian criterion is 
+
+SH (∆ w) = 12 ∆w⊤Hθ ∆w. (17) Unlike the generalized Gauss–Newton term, the full parameter Hessian may also contain contribu-tions from second derivatives of the network itself. We therefore treat it as a separate loss-space comparator rather than identifying it directly with Eq. 14. Our choice of Euclidean pre-softmax logit geometry targets fidelity to the pretrained representation. It is not invariant to common shifts of all logits, so we interpret it as one explicit function-space geometry rather than a unique metric on predictive distributions. This distinction also explains why SF and loss-based curvature can rank the same perturbation differently: output directions with equal Euclidean magnitude need not incur equal local task loss. Equation 14 provides the conceptual connection to prior constrained mixed-precision formulations (Chen et al., 2021). 
+
+Exact isolated-output controls. To separate the effect of first-order linearization from the effect of retaining an output-space direction, we additionally cache the exact isolated nonlinear response 
+
+dl,a (x) = fθ+∆ θl,a (x) − fθ (x), (18) where only layer l is perturbed. Scalar direct baselines sum the isolated KL or logit-MSE costs across layers. A stronger vector-preserving control instead scores 
+
+Sdirect -vec (a) = 1
+
+N C 
+
+> N
+
+X
+
+> i=1
+> L
+
+X
+
+> l=1
+
+dl,a l (xi)
+
+> 22
+
+. (19) This control is deliberately nonlinear within each isolated layer but still omits mixed nonlinear terms between simultaneously perturbed layers. Indeed, 
+
+dl = Jl∆wl + 12 Hll [∆ wl, ∆wl] + O(∥∆wl∥3), (20) 5whereas the jointly perturbed model additionally contains mixed terms Hlk [∆ wl, ∆wk]. Thus com-paring Eqs. (11) and (19) diagnoses whether discrepancies arise from first-order linearization, vector composition, or genuinely mixed nonlinear effects. We use the direct-vector score as a diagnostic control rather than claiming it as a cheaper profiling procedure. 
+
+Quantization operator. The primary experiments use deterministic symmetric per-output-channel weight quantization with candidate precisions {FP32 , INT8 , INT4 }. Activations remain full precision, and no fine-tuning is performed, isolating the sensitivity criterion from training and hardware-kernel effects. A controlled stress test applies the same operator at INT3 and INT2 to matched subsets of an otherwise INT8 ResNet-18. The exact quantizer is specified in Appendix C. 
+
+Budget-constrained mixed-precision allocation. Let nl be the number of parameters in layer l
+
+and b(al) the bit width assigned by action al. We define the parameter-weighted average precision as 
+
+¯b(a) = 
+
+PLl=1 nlb(al)
+
+PLl=1 nl
+
+. (21) Using the additive functional score, mixed-precision selection becomes 
+
+min 
+
+> a
+> L
+
+X
+
+> l=1
+
+SFl,a l
+
+s.t. 
+
+> L
+
+X
+
+> l=1
+
+nlb(al) ≤ B
+
+> L
+
+X
+
+> l=1
+
+nl,al ∈ A , l = 1 , . . . , L. 
+
+(22) This is a multiple-choice knapsack problem in which exactly one precision is selected for each layer. For the reported allocation results, we solve the equivalent binary integer program under the 
+
+exact parameter-bit budget, without discretizing normalized average-bit contributions. The additive solution is therefore globally optimal for the chosen additive sensitivity objective subject to Eq. (22). Because Eq. 11 is non-additive, it does not admit the same decomposition. For tangent-interference and direct-vector interaction ablations, we initialize from the corresponding exact additive solution and apply exact-budget feasible one- and two-layer changes until no improving local move is found. These interaction-aware allocations are therefore local refinements, not globally optimal solutions. 
+
+# 4 EXPERIMENTAL SETUP 
+
+We evaluate ImageNet-pretrained ResNet-18, MobileNetV3-Small, MobileNetV2, and DeiT-Tiny (Touvron et al., 2021) on Imagenette. ResNet-18 and MobileNetV3-Small are the primary CNNs; MobileNetV2 and DeiT-Tiny provide external CNN and transformer checks, with DeiT-Tiny also included in allocation. Classifier heads are unchanged, and the ten Imagenette classes are evaluated through their ImageNet-1K output indices. The primary study is weight-only PTQ with {FP32 , INT8 , INT4 } candidate precisions; activa-tions remain full precision and no retraining or fine-tuning is performed. Functional profiles use 64 calibration images for ResNet-18 and 32 for MobileNetV3-Small, MobileNetV2, and DeiT-Tiny. Predictor validation uses 512 disjoint evaluation images, while selected ResNet-18, MobileNetV3-Small, and DeiT-Tiny allocations are re-evaluated on all 3,925 Imagenette validation images. For predictor evaluation, we use 125 heterogeneous mixed-precision configurations per architecture, ex-cluding the three uniform anchors from rank-correlation calculations. Compression damage is mea-sured using teacher–student KL divergence, logit MSE, cross-entropy change, and Top-1 change; Spearman’s ρ is primary, with 5,000 paired bootstrap resamples for predictor differences. To probe the local approximation outside the original INT4/INT8 regime, we additionally run a controlled ResNet-18 stress test. Starting from an all-INT8 network, the same 45 matched layer subsets are downgraded to INT4, INT3, or INT2. The subsets cover mild (1–5%), moderate (5– 12%), and strong (12–22%) fractions of parameter mass, with 15 subsets per band. This design changes precision severity while holding the affected layers fixed. Complete sampling, quantization, and reproducibility details are in Appendix A and Appendix G. 6Table 1: Spearman rank correlation on 125 heterogeneous configurations for the two primary CNN architectures. “Func.-ind.” is additive; “Func.-int.” includes first-order tangent-interference cross terms. Hessian results are reported for ResNet-18.                                              
+
+> Architecture Predictor KL Logit MSE ∆CE ∆Top-1 ResNet-18 Weight SSE 0.223 0.237 0.160 0.087 Relative SSE 0.486 0.518 0.411 0.339 Grad.-square 0.623 0.654 0.507 0.404 Block Hessian 0.941 0.940 0.893 0.846
+> Func.-ind. 0.991 0.988 0.939 0.873
+> MobileNetV3-S Weight SSE 0.184 0.161 0.170 0.178 Relative SSE 0.159 0.141 0.142 0.171 Grad.-square 0.635 0.701 0.612 0.589 Func.-ind. 0.705 0.762 0.680 0.662
+> Func.-int. 0.776 0.802 0.752 0.726
+
+# 5 RESULTS 
+
+5.1 FUNCTION -SPACE SENSITIVITY PREDICTS REALIZED COMPRESSION DISTORTION 
+
+Table 1 reports the two primary CNNs. On ResNet-18, additive functional sensitivity is nearly monotonic with functional distortion ( ρ = 0 .991 for KL and 0.988 for logit MSE) and substan-tially outperforms parameter-space or first-order loss baselines. MobileNetV3-Small is harder, but the same ordering remains. The DeiT-Tiny cross-family check is also strong: additive functional sensitivity reaches ρ = 0 .946 /0.965 for KL/logit MSE (Appendix I). The Hessian comparison is particularly informative because it separates function geometry from loss curvature. On ResNet-18, additive functional sensitivity exceeds the directional block-Hessian correlation by 0.050 for KL, 0.048 for logit MSE, and 0.046 for cross-entropy change. Paired 95% bootstrap intervals are [0 .031 , 0.080] , [0 .030 , 0.077] , and [0 .013 , 0.090] , respectively, excluding zero. For Top-1 degradation, the difference is smaller ( 0.027 ) and its interval [−0.007 , 0.071] crosses zero. We therefore do not claim a statistically reliable Top-1 ranking advantage over the Hessian baseline. To test whether configuration-level correlations merely recover overall compression severity, we ad-ditionally stratify the MobileNetV3-Small heterogeneous configurations into tertiles using summed relative weight SSE, a separate parameter-space severity variable that does not use the func-tional score. Within low/medium/high severity bins, tangent-interference KL correlations remain 
+
+0.663 /0.760 /0.828 in the primary configuration sample and 0.724 /0.810 /0.812 in an alternate sam-ple; the corresponding logit-MSE correlations are 0.757 /0.778 /0.825 and 0.775 /0.817 /0.819 . In both samples, paired low-versus-high bootstrap intervals cross zero for all four targets, indicating that the ranking signal is not explained solely by moving from mild to severe compression (Ap-pendix D). 5.2 OUTPUT GEOMETRY , VECTOR PRESERVATION , AND DIRECT NONLINEAR CONTROLS 
+
+The Jacobian alone does not determine a unique sensitivity criterion: the output metric in Eq. (14) also matters. Table 2 compares Euclidean functional sensitivity with cross-entropy GGN geometry, directly measured isolated-logit costs, and the exact vector-preserving control in Eq. (19). On ResNet-18, Euclidean functional sensitivity is significantly stronger than addi-tive CE-GGN for the primary KL and logit targets by +0 .0067 (95% CI [0 .0006 , 0.0177] ) and 
+
++0 .0148 ([0 .0060 , 0.0310] ), respectively, whereas CE-GGN is stronger for Top-1 degradation. On MobileNetV3-Small, all additive functional-versus-GGN intervals cross zero. On DeiT-Tiny, the Euclidean functional score again exceeds CE-GGN for KL by +0 .0256 (95% CI [0 .0015 , 0.0542] )and for logit MSE by +0 .0798 ([0 .0490 , 0.1230] ), while the ∆CE and ∆Top-1 intervals cross zero. Thus output geometry matters in an architecture- and target-dependent way; neither M = I nor 
+
+M = Hf universally dominates. 7Table 2: Strong output-space comparators on 125 heterogeneous configurations. “Direct logit” sums scalar isolated logit-MSE costs; “Direct-vector” preserves and composes the exact isolated output-difference vectors.                                              
+
+> Architecture Predictor KL Logit MSE ∆CE ∆Top-1 ResNet-18 Func.-ind. 0.991 0.988 0.939 0.873 Func.-int. 0.982 0.991 0.917 0.848 CE-GGN-ind. 0.984 0.973 0.943 0.888 Direct logit 0.991 0.989 0.943 0.875
+> Direct-vector 0.989 0.995 0.929 0.860 MobileNetV3-S Func.-ind. 0.705 0.762 0.680 0.662 Func.-int. 0.776 0.802 0.752 0.726 CE-GGN-ind. 0.722 0.766 0.697 0.681 Direct logit 0.796 0.799 0.784 0.773 Direct-vector 0.847 0.846 0.843 0.840
+
+Table 3: Controlled low-bit validity boundary on ResNet-18. Configuration correlations use 45 matched subsets per precision, starting from all INT8. Median Top-1 values correspond to mild/moderate/strong substituted parameter-mass bands.                        
+
+> Precision Local ρMedian cosine Config. KL ρConfig. logit ρMedian Top-1 (%) Mild/Mod./Strong INT4 0.990 0.927 0.994 0.991 67.77 / 66.99 / 63.67 INT3 0.887 0.739 0.829 0.936 59.77 / 54.30 / 32.62 INT2 0.687 0.333 0.343 0.520 5.08 / 0.00 / 0.00
+
+At the isolated layer–action level, the JVP score is extremely faithful under the primary INT4/INT8 regime: its Spearman correlation with directly measured isolated damage is 0.992 /0.999 for KL/logit MSE on ResNet-18 and 0.993 /0.999 on MobileNetV3-Small. The exact vector control then separates vector preservation from linearization. On MobileNetV3-Small, direct-vector com-position improves over scalar direct-logit summation by +0 .051 for KL (95% CI [0 .024 , 0.084] ) and 
+
++0 .047 for logit MSE ( [0 .019 , 0.080] ). It also exceeds first-order tangent composition by +0 .071 
+
+for KL ( [0 .007 , 0.144] ), while the logit-MSE interval crosses zero. Thus preserving output direc-tion is itself important, and nonlinear within-layer corrections can provide additional information. We therefore do not attribute vector-valued composition uniquely to JVPs; the role of JVPs is a compression-direction-specific first-order decomposition that permits controlled geometry and ex-plicit tangent analysis from the same cached responses. Full direct controls and bootstrap intervals are in Appendix F. 5.3 TANGENT -INTERFERENCE GAINS ARE NOT UNIVERSAL ACROSS ARCHITECTURES 
+
+Tangent interference is not uniformly beneficial. It improves MobileNetV3-Small from 0.705 /0.762 
+
+to 0.776 /0.802 for KL/logit MSE, is neutral on ResNet-18 and MobileNetV2, and significantly reduces DeiT-Tiny from 0.946 /0.965 to 0.921 /0.937 (paired 95% CIs [−0.0519 , −0.0007] and 
+
+[−0.0548 , −0.0074] ). Median Rabs is 0.069 , 0.140 , 0.096 , and 0.046 for ResNet-18, MobileNetV3-Small, MobileNetV2, and DeiT-Tiny, respectively. Thus the predictive value of first-order cross-layer composition is architecture- and target-dependent (Appendices I and J). 5.4 CONTROLLED LOW -BIT STRESS TEST EXPOSES THE FIRST -ORDER VALIDITY BOUNDARY 
+
+Table 3 combines isolated-action fidelity with the matched INT4/INT3/INT2 substitution experi-ment. Local approximation quality degrades monotonically with bit width: the layer-wise JVP-versus-exact isolated-MSE correlation falls from 0.990 at INT4 to 0.887 at INT3 and 0.687 at INT2, while median cosine alignment falls from 0.927 to 0.739 and 0.333 . The controlled network-level results show the corresponding practical transition. Across the same 45 substituted layer subsets, KL and logit MSE worsen monotonically from INT4 to INT3 to INT2 for all 45 subsets, and Top-1 decreases monotonically for 44 of 45. 8Table 4: Representative full-validation exact-budget allocation checkpoints. Lower KL and logit MSE are better; average bits are parameter weighted.                                  
+
+> Architecture / budget Method Avg. bits KL Logit MSE ResNet-18 / 11 Functional 10.789 3.48 ×10 −41.21 ×10 −3
+> Hessian 10.982 4.47 ×10 −41.59 ×10 −3
+> MobileNetV3-S / 8 Functional 7.997 0.00898 0.04917
+> Direct/GGN/vector 7.996 0.01247 0.06416 Uniform INT8 8.000 0.03978 0.22186 MobileNetV3-S / 10 Func.-interaction 9.997 0.000632 0.004621 Direct-KL/GGN 9.988 0.000651 0.004485
+> Direct-vector 9.988 0.000663 0.004673
+
+INT3 is therefore a useful intermediate stress regime rather than a collapsed-network artifact: 93 .3% 
+
+of mild and 73 .3% of moderate INT3 configurations retain at least half of FP32 Top-1, while func-tional ranking remains ρ = 0 .829 for KL and 0.936 for logit MSE. Within fixed severity bands, the INT3 KL/logit correlations are 0.800 /0.943 (mild), 0.925 /0.939 (moderate), and 0.496 /0.771 
+
+(strong). By contrast, INT2 can collapse the model even in the mild substitution band and does so frequently in the moderate and strong bands; first-order ranking deteriorates accordingly. Exact nonlinear controls become increasingly advantageous at INT3/INT2, consistent with the growth of omitted quadratic and higher-order terms. Appendix G reports the full matched-subset, viability, and direct-control results. 5.5 FUNCTIONAL RANKINGS STABILIZE WITH FEW CALIBRATION INPUTS 
+
+Mean ranking quality saturates quickly on both architectures. ResNet-18 reaches mean KL Spearman 0.978 with four calibration examples and 0.990 with 32, compared with 0.991 at 64. MobileNetV3-Small changes from 0.699 at four examples to 0.705 at 32, with larger subsets mainly reducing variance. Complete results are in Appendix C.1. 5.6 DECISION -LEVEL VALIDATION 
+
+We next ask whether predictor quality translates into useful constrained decisions. All reported additive allocations use the exact parameter-bit constraint, and selected ResNet-18, MobileNetV3-Small, and DeiT-Tiny configurations are re-evaluated on all 3,925 validation images. On ResNet-18, exact optimization corrects the tight-budget picture: at B = 8 , both functional and Hessian costs select uniform INT8, with KL 2.762 × 10 −3 and logit MSE 9.466 × 10 −3, whereas gradient-square selects a slightly lower-bit mixed configuration that is substantially worse. At B = 11 , functional allocation uses fewer bits than the Hessian allocation ( 10 .789 vs. 10 .982 ) while reducing KL by 
+
+22 .3% and logit MSE by 23 .5% .MobileNetV3-Small demonstrates why global ranking and constrained decisions must be evaluated separately. At B = 8 , functional allocation reduces KL/logit distortion relative to uniform INT8 by approximately 77% /78% ; at B = 10 , tangent interaction gives the lowest KL, whereas direct-KL/CE-GGN gives the lowest logit MSE. DeiT-Tiny gives a similar cross-family result: all criteria select uniform INT8 at B = 8 , while only small target-dependent differences appear at B = 9 –
+
+11 . Table 4 gives representative CNN checkpoints; complete CNN and DeiT-Tiny sweeps are in Appendix B. 
+
+# 6 DISCUSSION 
+
+The experiments separate output geometry, local-linearization fidelity, vector preservation, and cross-layer composition. Euclidean logit and CE-GGN geometries are both more informative than raw parameter error, but neither dominates all targets or decisions. On DeiT-Tiny, Euclidean func-tional sensitivity is significantly stronger for KL/logit ranking, while task-level differences are not significant. Direct-vector controls show separately that preserving response direction is valuable independently of JVP linearization. 9The first-order approximation itself has a measurable regime of validity. Under the primary INT4/INT8 setting, isolated JVP responses track exact nonlinear damage almost perfectly. At INT3, local agreement decreases but remains substantial, and controlled operational networks are still ranked strongly. At INT2, cosine alignment and layer-wise rank agreement deteriorate sharply and many jointly compressed networks collapse. This pattern is consistent with Taylor expansion: exact isolated vectors contain within-layer nonlinear corrections absent from Jl∆wl, while neither isolated-vector summation nor tangent summation contains all mixed nonlinear terms of the jointly perturbed network. Tangent interference should therefore be interpreted as a diagnostic first-order correction, not a uni-versal architecture rule. It improves MobileNetV3-Small ranking, is neutral on ResNet-18 and Mo-bileNetV2, and significantly reduces KL/logit ranking on DeiT-Tiny. Across MobileNetV3-Small and DeiT-Tiny, the globally strongest predictor also does not uniformly produce the best exact-budget decision. Output geometry can therefore change both ranking and allocation according to the target being preserved. The practical advantage of JVP profiling is analytical rather than computational in our implementa-tion: direct isolated-output profiling is faster on all profiled architectures, including DeiT-Tiny (Ap-pendix K). JVPs remain useful because their cached first-order responses support Euclidean/GGN geometries and interference analysis without further quantized-model evaluations; we do not claim a profiling-speed advantage. Our study remains limited to weight-only PTQ on Imagenette, with three CNN architectures and one ViT-family transformer; full allocation experiments are reported for ResNet-18, MobileNetV3-Small, and DeiT-Tiny. The controlled INT3/INT2 study characterizes rather than removes the local-linearization limitation. Activations remain full precision, and we do not evaluate device-level la-tency or energy. Exact reverse-over-reverse block-Hessian evaluation is also architecture-dependent in current autodiff systems; for MobileNetV3-Small, Hardsigmoid does not provide the required second derivative in our PyTorch implementation, so CE-GGN is the architecture-compatible loss-curvature comparator used for the primary cross-architecture geometry study. Larger datasets, larger and diverse transformer families, activation quantization, hardware-aware objectives, and more effi-cient JVP implementations remain important extensions. 
+
+# 7 CONCLUSION 
+
+We study concrete quantization perturbations through the Euclidean first-order output displacement 
+
+SF (∆ w) = ∆ w⊤E[J⊤J]∆ w, 
+
+viewed as the M = I member of the broader J⊤M J family. Across three CNN architectures and DeiT-Tiny, this criterion is a strong predictor of realized mixed-precision damage in its local regime and provides competitive exact-budget allocation costs. The transformer check strengthens two conclusions: Euclidean output geometry can differ significantly from CE-GGN on function-fidelity targets, and tangent interference is architecture-dependent rather than uniformly beneficial. The stronger controls further show that vector preservation is not unique to JVPs, exact isolated vectors can outperform tangent composition when nonlinear corrections matter, and first-order fidelity de-grades systematically from INT4 to INT3 to INT2. We therefore view compression-direction JVPs not as a universally dominant or cheaper sensitivity metric, but as a reusable first-order representa-tion that makes output geometry, local fidelity, and cross-layer interaction explicit and testable. 
+
+# REPRODUCIBILITY STATEMENT 
+
+The main paper specifies the quantizer, sensitivity definitions, data splits, allocation objective, and statistical protocol; the appendix provides the full ablations, interaction diagnostics, quantization details, and profiling measurements. 
+
+# AI U SE STATEMENT 
+
+Generative AI tools were used to assist with literature discovery, manuscript editing, and restructur-ing. 10 REFERENCES 
+
+Ron Banner, Yury Nahshan, and Daniel Soudry. Post training 4-bit quantization of convolutional net-works for rapid-deployment. In Advances in Neural Information Processing Systems , volume 32, 2019. Yaohui Cai, Zhewei Yao, Zhen Dong, Amir Gholami, Michael W. Mahoney, and Kurt Keutzer. Zeroq: A novel zero shot quantization framework. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pp. 13169–13178, 2020. Zhaowei Cai and Nuno Vasconcelos. Rethinking differentiable search for mixed-precision neural networks. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recog-nition , pp. 2349–2358, 2020. Arun Chauhan, Utsav Tiwari, and Vikram N R. Post training mixed precision quantization of neural networks using first-order information. In Proceedings of the IEEE/CVF International Conference on Computer Vision Workshops , pp. 1343–1352, 2023. Weihan Chen, Peisong Wang, and Jian Cheng. Towards mixed-precision quantization of neural networks via constrained optimization. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pp. 5350–5359, 2021. Zhen Dong, Zhewei Yao, Amir Gholami, Michael W. Mahoney, and Kurt Keutzer. Hawq: Hessian aware quantization of neural networks with mixed-precision. In Proceedings of the IEEE/CVF International Conference on Computer Vision , 2019. Zhen Dong, Zhewei Yao, Daiyaan Arfeen, Amir Gholami, Michael W. Mahoney, and Kurt Keutzer. Hawq-v2: Hessian aware trace-weighted quantization of neural networks. In Advances in Neural Information Processing Systems , volume 33, 2020. Steven K. Esser, Jeffrey L. McKinstry, Deepika Bablani, Rathinakumar Appuswamy, and Dhar-mendra S. Modha. Learned step size quantization. In International Conference on Learning Representations , 2020. Song Han, Huizi Mao, and William J. Dally. Deep compression: Compressing deep neural networks with pruning, trained quantization and huffman coding. In International Conference on Learning Representations , 2016. Benoit Jacob, Skirmantas Kligys, Bo Chen, Menglong Zhu, Matthew Tang, Andrew Howard, Hartwig Adam, and Dmitry Kalenichenko. Quantization and training of neural networks for efficient integer-arithmetic-only inference. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition , 2018. Arthur Jacot, Franck Gabriel, and Cl´ ement Hongler. Neural tangent kernel: Convergence and gener-alization in neural networks. In Advances in Neural Information Processing Systems , volume 31, 2018. Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu, Qi Zhang, Fengwei Yu, Wei Wang, and Shi Gu. Brecq: Pushing the limit of post-training quantization by block reconstruction. In Interna-tional Conference on Learning Representations , 2021. Yuexiao Ma, Taisong Jin, Xiawu Zheng, Yan Wang, Huixia Li, Yongjian Wu, Guannan Jiang, Wei Zhang, and Rongrong Ji. Ompq: Orthogonal mixed precision quantization. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 37, pp. 9029–9037, 2023. doi: 10.1609/aaai. v37i7.26084. Markus Nagel, Mart van Baalen, Tijmen Blankevoort, and Max Welling. Data-free quantization through weight equalization and bias correction. In Proceedings of the IEEE/CVF International Conference on Computer Vision , 2019. Markus Nagel, Rana Ali Amjad, Mart van Baalen, Christos Louizos, and Tijmen Blankevoort. Up or down? adaptive rounding for post-training quantization. In Proceedings of the 37th International Conference on Machine Learning , volume 119 of Proceedings of Machine Learning Research ,2020. 11 Md. Mehrab Hossain Opi, Robiul Islam Ryad, and Md. Umar Faruk. Mixfrag: Fragility-guided mixed-precision post-training quantization for vision transformers. arXiv preprint arXiv:2607.28589 , 2026. Clemens J. S. Schaefer, Navid Lambert-Shirzad, Xiaofan Zhang, Chia-Wei Chou, Tom Jablin, Jian Li, Elfie Guo, Caitlin Stanton, Siddharth Joshi, and Yu Emma Wang. Augmenting hes-sians with inter-layer dependencies for mixed-precision post-training quantization. arXiv preprint arXiv:2306.04879 , 2023. Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco Massa, Alexandre Sablayrolles, and Herv´ e J´ egou. Training data-efficient image transformers & distillation through attention. In Pro-ceedings of the 38th International Conference on Machine Learning , volume 139 of Proceedings of Machine Learning Research , pp. 10347–10357, 2021. Stefan Uhlich, Lukas Mauch, Fabien Cardinaux, Kazuki Yoshiyama, Javier Alonso Garcia, Stephen Tiedemann, Thomas Kemp, and Akira Nakamura. Mixed precision dnns: All you need is a good parametrization. In International Conference on Learning Representations , 2020. Kuan Wang, Zhijian Liu, Yujun Lin, Ji Lin, and Song Han. Haq: Hardware-aware automated quan-tization with mixed precision. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , 2019. Zhe Wang, Kaixin Xu, Xue Geng, Fen Fang, Mohamed M. Sabry Aly, Xulei Yang, Min Wu, and Weisi Lin. Blob-q: Boosting low bit vit quantization via global optimization on model distortion. In Computer Vision – ECCV 2026 , pp. 385–404. Springer, 2026. Ziwei Wang, Han Xiao, Jiwen Lu, and Jie Zhou. Generalizable mixed-precision quantization via attribution rank preservation. In Proceedings of the IEEE/CVF International Conference on Com-puter Vision , pp. 5271–5280, 2021. Xiuying Wei, Ruihao Gong, Yuhang Li, Xianglong Liu, and Fengwei Yu. Qdrop: Randomly drop-ping quantization for extremely low-bit post-training quantization. In International Conference on Learning Representations , 2022. Bichen Wu, Yanghan Wang, Peizhao Zhang, Yuandong Tian, Peter Vajda, and Kurt Keutzer. Mixed precision quantization of convnets via differentiable neural architecture search. arXiv preprint arXiv:1812.00090 , 2018. 
+
+# A EXPERIMENTAL SETUP AND DATASET DETAILS 
+
+Dataset and preprocessing. All experiments use Imagenette, a 10-class subset of ImageNet. The evaluated networks use ImageNet-pretrained weights and the corresponding ImageNet preprocess-ing; the 10 Imagenette classes are mapped to their ImageNet-1K output indices and the classifier heads are not retrained. Calibration examples are drawn from the training split, whereas predictor evaluation and final allocation evaluation use the validation split, keeping calibration and evaluation data disjoint. 
+
+Architectures and evaluation protocol. ResNet-18 and MobileNetV3-Small are the two primary CNN architectures and contain 21 and 54 quantized convolutional/linear weight tensors, respec-tively. MobileNetV2 is used as an external CNN predictor/interference check. DeiT-Tiny (Touvron et al., 2021) provides a cross-family transformer check; we quantize its 50 convolutional/linear weight tensors (patch projection, attention/MLP projections, and classifier) and include it in the exact-budget allocation study. Table 5 summarizes the calibration and evaluation protocol. 
+
+Precision configurations. Candidate weight precisions are {FP32 , INT8 , INT4 }. For each ar-chitecture, we first retain the three uniform assignments as anchors. Heterogeneous configurations are then generated with a fixed pseudorandom seed by choosing one of the three actions indepen-dently and uniformly for every quantized tensor; duplicate full-network assignments are rejected. The predictor analysis uses 125 unique heterogeneous assignments and excludes the uniform an-chors from rank-correlation calculations. The exact sampled configurations and seeds are retained with the experimental outputs. 12 Table 5: Summary of the experimental protocol. “Predictor eval.” denotes the held-out subset used to measure realized degradation for the heterogeneous configuration study. “Full allocation eval.” denotes re-evaluation of selected mixed-precision configurations on the complete Imagenette validation split.                     
+
+> Architecture Quantized tensors Calibration Predictor eval. Full allocation eval. ResNet-18 21 64 512 3,925 MobileNetV3-Small 54 32 512 3,925 MobileNetV2 –32 512 –DeiT-Tiny 50 32 512 3,925
+
+Table 6: Complete full-validation ResNet-18 exact-budget allocation results on 3,925 Imagenette images. Lower KL and logit MSE are better.                                                                      
+
+> Budget Method Avg. bits KL Logit MSE 8Functional 8.000 2.762 ×10 −39.466 ×10 −3
+> Hessian 8.000 2.762 ×10 −39.466 ×10 −3
+> Grad.-square 7.986 7.837 ×10 −32.610 ×10 −2
+> Uniform INT8 8.000 2.762 ×10 −39.466 ×10 −3
+> 9Functional 8.861 6.48 ×10 −42.25 ×10 −3
+> Hessian 8.861 6.96 ×10 −42.40 ×10 −3
+> Grad.-square 8.861 6.48 ×10 −42.25 ×10 −3
+> 10 Functional 9.913 4.86 ×10 −41.66 ×10 −3
+> Hessian 9.972 4.85 ×10 −41.72 ×10 −3
+> Grad.-square 9.770 5.66 ×10 −41.97 ×10 −3
+> 11 Functional 10.789 3.48 ×10 −41.21 ×10 −3
+> Hessian 10.982 4.47 ×10 −41.59 ×10 −3
+> Grad.-square 10.982 4.91 ×10 −41.76 ×10 −3
+
+Quantization scope. The primary study is weight-only post-training quantization: activations re-main in full precision and no fine-tuning or retraining is performed after quantization. INT8 and INT4 weights use deterministic symmetric per-output-channel fake quantization. The controlled low-bit stress test extends the same operator to INT3 and INT2 for matched substitutions in an oth-erwise INT8 ResNet-18. The exact operator is given in Appendix C. Consequently, reported average bit widths measure parameter-weighted weight precision rather than hardware latency or energy. 
+
+Prediction targets and statistical protocol. Realized compression damage is evaluated using teacher–student KL divergence, logit MSE, change in cross-entropy, and change in Top-1 accuracy relative to the FP32 model. Predictor quality is measured primarily with Spearman rank correlation. Pairwise comparisons between predictors use 5,000 paired bootstrap resamples over the sampled heterogeneous configurations. These intervals characterize stability over the evaluated configura-tion set; they do not represent uncertainty over independently trained models or architecture draws. Final selected allocations for ResNet-18, MobileNetV3-Small, and DeiT-Tiny are re-evaluated on all 3,925 Imagenette validation images. 
+
+# B FULL ALLOCATION RESULTS 
+
+All additive results below use the exact integer parameter-bit constraint. Interaction-aware rows use exact-budget one-/two-layer local refinement initialized from the corresponding additive solution. 13 Table 7: Complete full-validation MobileNetV3-Small exact-budget comparison. “Direct/GGN” denotes configurations shared by the listed direct or CE-GGN criteria when their decisions coincide.                                                                     
+
+> Budget Method Avg. bits KL Logit MSE ∆CE ∆Top-1 8Functional 7.997 0.008976 0.049171 0.027939 0.662 Func.-interaction 7.997 0.008976 0.049171 0.027939 0.662 Direct-KL/logit/GGN/vector 7.996 0.012474 0.064158 0.011990 0.331
+> Uniform INT8 8.000 0.039781 0.221863 0.037192 0.790 9Functional/direct/GGN 8.991 0.000943 0.006319 -0.002452 -0.204 Func.-int./direct-vector 8.982 0.000920 0.006167 -0.002411 -0.153 10 Functional/direct-logit 9.988 0.000652 0.004650 -0.003799 -0.357 Func.-interaction 9.997 0.000632 0.004621 -0.000707 -0.178 Direct-KL / CE-GGN 9.988 0.000651 0.004485 -0.003063 -0.382
+> Direct-vector 9.988 0.000663 0.004673 -0.000510 -0.204 11 Functional/direct/GGN 10.993 0.000516 0.003374 -0.003066 -0.280
+> Func.-int./direct-vector 10.964 0.000493 0.003346 -0.000847 -0.076
+
+Table 8: DeiT-Tiny full-validation exact-budget comparison on 3,925 Imagenette images. Objectives are grouped when they select the same configuration.                                
+
+> Budget Objective(s) Avg. bits KL Logit MSE 8All objectives / Uniform INT8 8.000 0.000587 0.000930 9Func./Func.-int./Direct-logit/vector 8.940 0.000490 0.000765
+> Direct-KL / CE-GGN 8.940 0.000494 0.000765
+> 10 Func./Func.-int./Direct-logit/vector 9.880 0.000460 0.000715 Direct-KL / CE-GGN 9.880 0.000452 0.000707
+> 11 Functional / Func.-int. 10.976 0.000412 0.000640 Direct-KL / CE-GGN 10.976 0.000409 0.000645 Direct-logit / Direct-vector 10.976 0.000420 0.000632
+
+# C QUANTIZATION AND CALIBRATION DETAILS 
+
+For the primary experiments b ∈ { 4, 8}, while the controlled stress test additionally uses b ∈ { 2, 3}.For any integer bit width b ≥ 2 and output channel c, let 
+
+qmax = 2 b−1 − 1, sc = max j |Wc,j |
+
+qmax 
+
+. (23) Weights are quantized and dequantized as 
+
+Qb(Wc,j ) = sc clip 
+
+
+
+round 
+
+ Wc,j 
+
+sc
+
+
+
+, −qmax , q max 
+
+
+
+. (24) FP32 is the identity action. All experiments are weight-only PTQ with full-precision activations and no fine-tuning. C.1 CALIBRATION -SIZE ABLATION 
+
+Table 9 reports the complete calibration-size ablation for additive functional sensitivity. 
+
+# D SEVERITY -C ONTROLLED RANKING 
+
+A high global correlation could arise trivially if both a predictor and the observed damage only track overall compression magnitude. We therefore partition the 125 MobileNetV3-Small hetero-geneous configurations into low/medium/high tertiles using configuration-level summed relative weight SSE, a parameter-space severity variable that does not use the functional scores. The bin sizes are 42/41/42. Table 10 reports within-bin Spearman correlations for the first-order tangent-interference score for the primary and alternate configuration samples. For the primary sample, the low-minus-high 95% paired-bootstrap intervals are [−0.415 , 0.065] 
+
+for KL and [−0.288 , 0.152] for logit MSE; for the alternate sample they are [−0.318 , 0.107] and 14 Table 9: Calibration-size ablation. Values are mean Spearman correlations. ResNet-18 uses 100 subsamples below N = 64 ; MobileNetV3-Small uses 20 subsets below N = 32 .                                         
+
+> Architecture NKL Logit MSE ∆CE ∆Top-1 ResNet-18 40.978 0.977 0.922 0.853 80.984 0.983 0.931 0.864 16 0.987 0.985 0.933 0.866 32 0.990 0.987 0.937 0.871 64 0.991 0.988 0.939 0.873 MobileNetV3-S 40.699 0.756 0.676 0.661 80.697 0.754 0.674 0.658 16 0.706 0.761 0.683 0.666 32 0.705 0.762 0.680 0.662
+
+Table 10: Severity-controlled MobileNetV3-Small correlations. Each entry is Spearman ρ computed within a relative-weight-SSE severity tertile. The alternate sample uses a different configuration draw.                      
+
+> Sample Predictor KL-L KL-M KL-H Logit-L Logit-M Logit-H Primary Func.-int. 0.663 0.760 0.828 0.757 0.778 0.825 Alternate Func.-int. 0.724 0.810 0.812 0.775 0.817 0.819
+
+[−0.242 , 0.142] . The corresponding intervals for ∆CE and ∆Top-1 also cross zero in both samples. Thus the functional ranking remains substantial within severity strata and does not rely only on ordering mild versus severe configurations. 
+
+Budget-local ranking. As a complementary control, we recompute correlations inside narrow average-bit windows centered at 8, 9, 10, and 11 bits. The sample sizes are necessarily modest, so these results are diagnostic rather than a separate significance claim. On ResNet-18, additive functional KL correlations are 0.978 , 0.979 , 0.964 , and 0.988 across the four windows; the corre-sponding logit-MSE correlations are 0.974 , 0.982 , 0.964 , and 0.976 . On MobileNetV3-Small, the problem remains harder within fixed bit ranges, but tangent-interference scoring improves KL corre-lations from 0.812 /0.726 /0.414 /0.742 to 0.854 /0.815 /0.679 /0.819 for the 8/9/10/11-bit windows. Thus the architecture gap and the MobileNetV3 interaction gain are not artifacts of simply ranking low-bit against high-bit configurations. Table 11: Budget-local Spearman correlations within approximately ±1 bit of the indicated center. Small within-window sample sizes make this a diagnostic analysis.                               
+
+> Architecture Predictor 8-bit 9-bit 10-bit 11-bit ResNet-18 Func.-ind. KL 0.978 0.979 0.964 0.988 Func.-ind. logit 0.974 0.982 0.964 0.976 MobileNetV3-S Func.-ind. KL 0.812 0.726 0.414 0.742 Func.-int. KL 0.854 0.815 0.679 0.819 Func.-ind. logit 0.845 0.743 0.468 0.736 Func.-int. logit 0.831 0.770 0.716 0.824
+
+# E ADDITIONAL OUTPUT -G EOMETRY RESULTS 
+
+Table 12 gives the complete additive and tangent-interference comparison between Euclidean output displacement ( M = I) and cross-entropy generalized Gauss–Newton geometry ( M =
+
+Hf ). On ResNet-18, additive functional sensitivity exceeds additive CE-GGN for teacher–student KL by 0.0067 with paired 95% bootstrap CI [0 .0006 , 0.0177] and for logit MSE by 0.0148 
+
+with CI [0 .0060 , 0.0310] . The additive cross-entropy difference is not significant, while CE-GGN is significantly stronger for Top-1 degradation: functional-minus-GGN is −0.0146 with 15 CI [−0.0315 , −0.0019] . In the tangent-interference comparison, functional-minus-GGN is sig-nificant for logit MSE ( +0 .0147 , CI [0 .0058 , 0.0316] ) and favors GGN for Top-1 ( −0.0245 , CI 
+
+[−0.0435 , −0.0072] ); the KL and cross-entropy intervals cross zero. On MobileNetV3-Small, all functional-versus-GGN paired intervals cross zero for both additive and tangent-interference scores. On DeiT-Tiny, additive functional-minus-GGN is +0 .0256 for KL (CI [0 .0015 , 0.0542] )and +0 .0798 for logit MSE (CI [0 .0490 , 0.1230] ), while the ∆CE and ∆Top-1 intervals cross zero. Table 12: Complete output-geometry ablation. Values are Spearman correlations over the 125 het-erogeneous configurations.                                                      
+
+> Architecture Predictor KL Logit MSE ∆CE ∆Top-1 ResNet-18 Func.-ind. 0.9909 0.9879 0.9387 0.8732 GGN-ind. 0.9842 0.9731 0.9431 0.8878 Func.-int. 0.9819 0.9907 0.9173 0.8476 GGN-int. 0.9796 0.9760 0.9290 0.8721 MobileNetV3-S Func.-ind. 0.7050 0.7618 0.6797 0.6622 GGN-ind. 0.7224 0.7656 0.6975 0.6809 Func.-int. 0.7758 0.8023 0.7522 0.7263 GGN-int. 0.7754 0.7946 0.7400 0.6982 DeiT-Tiny Func.-ind. 0.9455 0.9653 0.7093 0.4416 GGN-ind. 0.9199 0.8855 0.6897 0.4080 Func.-int. 0.9214 0.9367 0.6804 0.4560 GGN-int. 0.7157 0.6739 0.5186 0.3610
+
+MobileNetV3 directional-Hessian implementation note. The exact reverse-over-reverse direc-tional block-Hessian baseline used for ResNet-18 cannot be evaluated unchanged on torchvision MobileNetV3-Small in our PyTorch environment because the required second derivative through 
+
+Hardsigmoid is not implemented. We therefore tested a central finite-difference estimate of the same directional cross-entropy curvature without modifying the pretrained architecture. The resulting layer rankings were not sufficiently stable across step sizes: adjacent-step Spearman cor-relations were 0.684 /0.565 for INT8 and 0.846 /0.628 for INT4. We consequently do not use this finite-difference estimate as evidence for a MobileNetV3 Hessian comparison; CE-GGN remains the architecture-compatible loss-curvature comparator in the primary analysis. 
+
+# F DIRECT ISOLATED -O UTPUT AND VECTOR CONTROLS 
+
+The scalar direct baseline quantizes one layer–action pair at a time and measures its nonlinear out-put damage on the calibration set. The vector control additionally stores the exact isolated output difference dl,a (x) and composes these vectors according to Eq. (19). Table 13: Layer–action agreement between functional sensitivity and directly measured isolated-output damage over non-FP32 layer–action pairs.          
+
+> Architecture Pairs Direct KL Direct logit MSE ResNet-18 42 0.9924 0.9985 MobileNetV3-Small 108 0.9927 0.9992
+
+On ResNet-18, direct-vector composition improves over first-order tangent composition for KL by 
+
++0 .0067 (95% CI [0 .0006 , 0.0153] ) and for logit MSE by +0 .0045 ([0 .0009 , 0.0096] ), but does not uniformly improve task-level targets. Relative to scalar direct-logit summation, only the logit-MSE gain is statistically reliable. On MobileNetV3-Small, the vector effect is larger: direct-vector minus direct-logit is +0 .0508 for KL ( [0 .0238 , 0.0839] ), +0 .0473 for logit MSE ( [0 .0194 , 0.0804] ), 
+
++0 .0593 for ∆CE ( [0 .0312 , 0.0919] ), and +0 .0665 for ∆Top-1 ( [0 .0383 , 0.0992] ). Compared with functional tangent interaction, direct-vector is significantly stronger for KL, ∆CE, and ∆Top-1; its logit-MSE interval crosses zero. On DeiT-Tiny, direct-vector exceeds functional tangent interaction by +0 .0600 for KL (CI [0 .0312 , 0.1024] ) and +0 .0440 for logit MSE ( [0 .0144 , 0.0865] ). Relative 16 Table 14: Configuration-level Spearman correlations for first-order and exact isolated-output con-trols.                                                                  
+
+> Architecture Predictor KL Logit MSE ∆CE ∆Top-1 ResNet-18 Func.-ind. 0.9909 0.9879 0.9387 0.8732 Func.-int. 0.9819 0.9907 0.9173 0.8476 Direct KL 0.9917 0.9811 0.9554 0.8967 Direct logit 0.9913 0.9889 0.9427 0.8748 Direct-vector 0.9886 0.9952 0.9285 0.8605 MobileNetV3-S Func.-ind. 0.7050 0.7618 0.6797 0.6622 Func.-int. 0.7758 0.8023 0.7522 0.7263 Direct KL 0.8046 0.7884 0.8059 0.8029 Direct logit 0.7963 0.7991 0.7838 0.7734 Direct-vector 0.8471 0.8464 0.8431 0.8399
+> DeiT-Tiny Func.-ind. 0.9455 0.9653 0.7093 0.4416 Func.-int. 0.9214 0.9367 0.6804 0.4560
+> Direct KL 0.9684 0.9437 0.7061 0.4112 Direct logit 0.9674 0.9873 0.7200 0.4369 Direct-vector 0.9814 0.9807 0.7021 0.4361
+
+to scalar direct-logit, its KL gain is smaller but significant ( +0 .0140 , CI [0 .0013 , 0.0323] ), while the logit-MSE difference is not significant. These controls revise the interpretation of the MobileNetV3 gap. The difficulty is not solely cross-layer interference among first-order tangents. Exact isolated vectors contain within-layer nonlinear corrections, while the jointly compressed network also contains mixed nonlinear terms that neither isolated-vector nor tangent summation represents. Consequently, vector preservation should not be presented as unique to JVPs. 
+
+Same-budget allocation comparison. For ResNet-18, exact additive functional and direct-logit objectives select identical configurations at all reported budgets 8–11; direct-KL and CE-GGN differ only at the tighter high-precision choices. For MobileNetV3-Small, the globally strongest direct-vector ranking is not uniformly the best constrained decision: at B = 10 , functional-interaction achieves lower KL ( 6.32 × 10 −4 vs. 6.63 × 10 −4), whereas direct-KL/CE-GGN achieves lower logit MSE ( 4.49 × 10 −3). DeiT-Tiny shows a similarly close decision-level comparison: all objectives coincide at B = 8 , and at B = 9 –11 only small target-dependent differences separate functional, direct, and CE-GGN allocations. Complete full-validation results are in Appendix B. Table 15: ResNet-18 full-validation exact-budget comparison for functional, direct isolated-output, and CE-GGN additive objectives. Rows are grouped when the objectives select the same configura-tion.                           
+
+> Budget Objective(s) Avg. bits KL Logit MSE 8Functional / Direct-logit / Direct-KL / CE-GGN 8.000 0.002762 0.009466 9Functional / Direct-logit / Direct-KL / CE-GGN 8.861 0.000648 0.002250 10 Functional / Direct-logit 9.913 0.000486 0.001664 Direct-KL / CE-GGN 9.972 0.000485 0.001715 11 Functional / Direct-logit 10.789 0.000348 0.001214 Direct-KL / CE-GGN 10.822 0.000354 0.001197
+
+# G CONTROLLED LOW -B IT VALIDITY BOUNDARY 
+
+We first evaluate isolated layer–action fidelity for INT4, INT3, and INT2 using the same symmetric per-output-channel quantizer. Table 16 shows a monotonic deterioration in first-order accuracy as perturbations grow. 17 Table 16: Isolated low-bit first-order fidelity on ResNet-18 across 21 quantized tensors. Relative error is ∥J∆w − d∥/∥d∥.                 
+
+> Precision JVP-vs-direct MSE ρMedian rel. error Mean rel. error Median cosine INT4 0.9896 0.3785 0.4341 0.9272 INT3 0.8870 0.6733 0.6865 0.7394 INT2 0.6870 1.0395 1.0171 0.3326
+
+To avoid conflating low precision with catastrophic whole-network random quantization, the con-trolled experiment starts from all INT8 and downgrades the same 45 layer subsets to INT4, INT3, or INT2. Fifteen subsets fall in each parameter-mass band: mild (1–5%), moderate (5–12%), and strong (12–22%). Across these matched subsets, KL and logit MSE increase monotonically from INT4 to INT3 to INT2 in all 45 cases; Top-1 is monotone in 44 of 45. Table 17: Controlled low-bit ranking and viability. Functional correlations are computed across the same 45 subsets for each precision.                       
+
+> Precision Func. KL ρFunc. logit ρMild Top-1 Moderate Top-1 Strong Top-1 INT4 0.9937 0.9913 67.77 66.99 63.67 INT3 0.8290 0.9358 59.77 54.30 32.62 INT2 0.3435 0.5199 5.08 0.00 0.00
+
+For INT3, functional ranking remains strong within fixed parameter-mass strata: KL/logit corre-lations are 0.800 /0.943 in the mild band, 0.925 /0.939 in the moderate band, and 0.496 /0.771 in the strong band. Viability also remains meaningful: 93 .3% of mild and 73 .3% of moderate INT3 configurations retain at least half of FP32 Top-1. INT2 is qualitatively different: 13 .3% , 60 .0% , and 
+
+80 .0% of mild/moderate/strong configurations reach zero Top-1, respectively. Exact isolated nonlinear controls increasingly outperform JVP scores as precision decreases. Across INT3 configurations, direct-vector composition reaches ρ = 0 .915 for KL and 0.977 for logit MSE, compared with 0.837 /0.945 for tangent interaction. The paired improvements are +0 .0779 for KL (95% CI [0 .0221 , 0.1791] ) and +0 .0315 for logit MSE (95% CI [0 .0013 , 0.0808] ). For INT2, direct scalar isolated-logit costs reach 0.607 /0.798 , compared with 0.343 /0.520 for additive functional sensitivity; for logit MSE the direct-scalar advantage is +0 .279 with 95% CI [0 .098 , 0.491] . This is consistent with higher-order within-layer and mixed nonlinear effects becoming important outside the local regime. 
+
+# H MOBILE NET V2 E XTERNAL -A RCHITECTURE CHECK 
+
+MobileNetV2 is evaluated as an external predictor-generalization check using the same 125 het-erogeneous FP32/INT8/INT4 configurations, 32 calibration images, and 512 evaluation images as the MobileNetV3-Small predictor study. Additive functional sensitivity remains strongly rank-correlated with all four observed degradation targets. Tangent-interference scoring is slightly lower for every target, but none of the paired tangent-interference-minus-additive differences is statistically distinguishable from zero under 5,000 paired bootstrap resamples. Table 18: MobileNetV2 external-architecture results. ∆ρ = ρint − ρind ; confidence intervals are paired 95% bootstrap intervals over the 125 heterogeneous configurations.                         
+
+> Target ρind ρint ∆ρ95% CI Teacher–student KL 0.9353 0.9283 -0.0071 [−0.0196 ,0.0043]
+> Logit MSE 0.9043 0.8976 -0.0067 [−0.0217 ,0.0069] ∆CE 0.9196 0.9099 -0.0097 [−0.0244 ,0.0031] ∆Top-1 0.9192 0.9138 -0.0054 [−0.0201 ,0.0080]
+
+18 The median configuration-level relative departure from additivity is Rabs = 0 .096 , intermediate between ResNet-18 ( 0.069 ) and MobileNetV3-Small ( 0.140 ). This result separates two claims that would otherwise be conflated: the additive functional metric generalizes well to MobileNetV2, but a larger non-additive term does not by itself imply that tangent-interference ranking will be better. 
+
+# I DEI T-T INY TRANSFORMER CHECK 
+
+We evaluate ImageNet-pretrained DeiT-Tiny as a cross-family transformer check using 50 quantized convolutional/linear weight tensors, 32 calibration images, 512 disjoint predictor-evaluation images, and the same 125 heterogeneous FP32/INT8/INT4 configurations used elsewhere. Additive func-tional sensitivity is strong for the primary function-fidelity targets ( ρ = 0 .9455 for KL and 0.9653 
+
+for logit MSE). It also exceeds additive CE-GGN by +0 .0256 for KL (95% CI [0 .0015 , 0.0542] )and +0 .0798 for logit MSE ( [0 .0490 , 0.1230] ). Table 19: DeiT-Tiny tangent-interference comparison on 125 heterogeneous configurations. ∆ρ =
+
+ρint − ρind .
+
+Target ρind ρint ∆ρ 95% CI Teacher–student KL 0.9455 0.9214 -0.0241 [−0.0519 , −0.0007] 
+
+Logit MSE 0.9653 0.9367 -0.0286 [−0.0548 , −0.0074] ∆CE 0.7093 0.6804 -0.0290 [−0.0602 , 0.0011] ∆Top-1 0.4416 0.4560 +0.0144 [−0.0204 , 0.0509] 
+
+Unlike MobileNetV3-Small, tangent-interference terms significantly reduce KL and logit-MSE ranking on DeiT-Tiny. The median configuration-level departure from additivity is modest, Rabs =0.046 (IQR [0 .022 , 0.092] ). Exact direct-vector composition remains the strongest KL predictor (ρ = 0 .9814 ), reinforcing that nonlinear within-layer corrections can add information beyond the first-order tangent response. Exact-budget allocations are reported in Table 8. 
+
+# J TANGENT -I NTERFERENCE DIAGNOSTICS 
+
+We summarize the configuration-level departure from additivity with 
+
+Rabs = |Sint − Sind |
+
+Sind + ϵ , (25) and, for fixed INT4 actions, normalized pairwise tangent interference with 
+
+Ilk = E[g⊤ 
+
+> l
+
+gk]
+
+pE∥gl∥22 E∥gk∥22
+
+. (26) Table 20: Four-architecture functional-sensitivity summary on 125 heterogeneous configurations.                           
+
+> Architecture F-ind KL F-int KL F-ind logit F-int logit Med. Rabs
+> ResNet-18 0.991 0.982 0.988 0.991 0.069 MobileNetV3-Small 0.705 0.776 0.762 0.802 0.140 MobileNetV2 0.935 0.928 0.904 0.898 0.096 DeiT-Tiny 0.946 0.921 0.965 0.937 0.046
+
+Table 21 reports the corresponding diagnostics. MobileNetV3-Small exhibits the largest median configuration-level departure from additivity and broader pairwise extremes than ResNet-18, while DeiT-Tiny has the smallest median Rabs . Across the four architectures, neither a larger nor a smaller departure from additivity by itself predicts whether tangent-interference scoring will improve rank-ing. 
+
+# K PROFILING -T IME MEASUREMENTS 
+
+All timings below use the same CPU implementation and machine used for the corresponding exper-iments. Direct isolated-output profiling is faster than the current JVP implementation; we therefore 19 Table 21: Tangent-interference diagnostics over the 125 heterogeneous configurations. Pairwise statistics use fixed INT4 actions; they were not computed for the external MobileNetV2 or DeiT-Tiny checks. 
+
+Architecture Median Rabs (IQR) Median |Ilk | Pairwise range ResNet-18 0.069 [0 .031 , 0.133] 0.0368 [−0.302 , 0.218] 
+
+MobileNetV3-Small 0.140 [0 .064 , 0.247] 0.0434 [−0.458 , 0.544] 
+
+MobileNetV2 0.096 [0 .049 , 0.196] – –DeiT-Tiny 0.046 [0 .022 , 0.092] – –
+
+do not claim a profiling-time advantage for JVPs. The directional Hessian timing is listed only for completeness and uses one 8-image calibration batch rather than the full calibration sets used by the other methods. Table 22: Profiling and cached scoring costs. Functional/direct profiling uses 64 calibration images for ResNet-18 and 32 for MobileNetV3-Small and DeiT-Tiny. 
+
+Quantity ResNet-18 MobileNetV3-Small DeiT-Tiny Functional JVP profile (s) 194.07 93.81 191.99 Direct isolated profile (s) 56.89 16.35 77.70 Directional Hessian profile (s) 25.46 † – –Cached scoring, 128 configs (ms) 2.21 3.47 –
+
+> †
+
+One 8-image calibration batch; not a like-for-like full-calibration timing. 
+
+20

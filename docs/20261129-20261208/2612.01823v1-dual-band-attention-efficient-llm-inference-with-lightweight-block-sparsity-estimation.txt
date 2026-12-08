@@ -1,0 +1,769 @@
+Title: Dual-Band Attention: Efficient LLM Inference With Lightweight Block Sparsity Estimation
+
+URL Source: https://arxiv.org/pdf/2612.01823v1
+
+Published Time: Wed, 02 Dec 2026 04:04:45 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+1
+
+# Dual-Band Attention: Efficient LLM Inference With Lightweight Block Sparsity Estimation 
+
+Zheng Liu, Kaixin Huang, Jiaxi Li, Meng Hao, Weizhe Zhang, Senior Member, IEEE, and Hui He 
+
+Abstract —As large language models (LLMs) scale to longer context windows, the quadratic complexity of self-attention creates a severe latency bottleneck during the inference prefill phase. Existing sparse attention methods often struggle to balance computational efficiency with inference accuracy. To address this, we propose Dual-Band Attention (DBA), a training-free, dynamic sparse attention mechanism. DBA employs a lightweight estimator utilizing dual-band sampling and tensor folding to efficiently identify high-importance attention blocks. Further-more, it introduces a Compact Block Mask (CBM) that reduces block mask storage and guides a hardware-aligned block sparse kernel to skip computation and memory accesses for unselected blocks. Evaluations using Llama-3.1-8B-Instruct demonstrate that DBA achieves a 2.07 × whole-model prefill speedup over FlashAttention 2 on an NVIDIA A100 GPU and a 1.82 × speedup over FlashAttention 3 on an NVIDIA H20 GPU, both at a context length of 128K tokens. Compared with dense attention, DBA scores 0.5 points lower on RULER on average across six input lengths and 0.23 points higher on LongBench. Additionally, in HunyuanVideo experiments, DBA achieves frame-level similarity scores comparable to those of XAttention, using dense attention outputs as the reference. Overall, DBA provides a practical solution for accelerating long-context LLM prefill. 
+
+Index Terms —Block sparse attention, GPU kernels, large language models, long context prefill, parallel computing 
+
+I. I NTRODUCTION 
+
+Large language models (LLMs) with long context windows [1]–[3] support applications such as repository-level coding [4]. Long-sequence attention is also central to video generation [5], [6]. However, the core self-attention [7] creates a critical bottleneck during the inference prefill phase, leading to high time-to-first-token (TTFT) [8]. For example, on an NVIDIA A100 GPU, Llama-3.1-8B-Instruct [2] with unoptimized self-attention spends 95.2% of its TTFT on attention computa-tion when processing a 128K-token input. To mitigate this bottleneck, recent work exploits attention sparsity to reduce computation. To illustrate this sparsity, we profile Llama-3.1-8B-Instruct on two prompts from LongBench [9]. Fig. 1 shows the attention density of each layer and head at a target of 97% retained attention mass. The mean densities across layers and heads are 18.2% for Prompt 1 and 23.8% for Prompt 2, indicating the potential for sparse computation. However, sparsity varies across layers, heads, and inputs, motivating dynamic estimation and adjustment of the sparsity 
+
+Corresponding authors: Meng Hao; Weizhe Zhang. 
+
+The authors are with the Faculty of Computing, Harbin Institute of Tech-nology, Harbin, Heilongjiang 150001, China (e-mail: zhengliu@stu.hit.edu.cn; kxhuang@stu.hit.edu.cn; jiaxili@stu.hit.edu.cn; haomeng@hit.edu.cn; wz-zhang@hit.edu.cn; hehui@hit.edu.cn ). 1 4 8 12 16 20 24 28 32 
+
+> Head
+> 14812 16 20 24 28 32
+> Layer
+> Density of Attention Target Mass=97%, Avg=18.2%
+> 0.0 0.2 0.4 0.6 0.8 1.0
+
+(a) Prompt 1 1 4 8 12 16 20 24 28 32  
+
+> Head
+> 14812 16 20 24 28 32
+> Layer
+> Density of Attention Target Mass=97%, Avg=23.8%
+> 0.0 0.2 0.4 0.6 0.8 1.0
+
+(b) Prompt 2 
+
+Fig. 1. Layer- and head-wise attention density of Llama-3.1-8B-Instruct for two LongBench prompts at a target of 97% retained attention mass. Each cell shows the attention density of a head in a specific layer. 0 1000 2000 3000 4000 
+
+> Key Position
+> 01000 2000 3000 4000
+> Query Position
+> Top-95%
+> Layer 0 - Head 30
+
+(a) Vertical 0 1000 2000 3000 4000  
+
+> Key Position
+> 01000 2000 3000 4000
+> Query Position
+> Top-95%
+> Layer 1 - Head 10
+
+(b) Local 0 1000 2000 3000 4000  
+
+> Key Position
+> 01000 2000 3000 4000
+> Query Position
+> Top-95%
+> Layer 31 - Head 26
+
+(c) Diagonal 
+
+Fig. 2. Representative attention patterns across layers and heads of Llama-3.1-8B-Instruct [2]. 
+
+pattern. An efficient sparse attention method must be content-aware to capture input-dependent semantics, lightweight to minimize sparsity estimation overhead, and hardware-aligned to achieve wall-clock speedups. However, existing methods often struggle to balance these criteria. Early approaches [10], [11] rely on predefined sparsity patterns. Although Reformer [12] and Clustered Attention [13] adapt attention computation to the input, their hashing or clustering steps introduce additional computational overhead. In their basic forms, LM-Infinite [14] and StreamingLLM [15] improve efficiency by restricting attention to initial and recent tokens, limiting direct access to the middle context. Recent studies [16]–[19] show that high attention scores often form geometric patterns, as shown in Fig. 2. MInference [16] dynamically selects sparse indices for each input, but assigns each head a fixed pattern type through offline profiling. FlexPrefill [17] uses the last query block to determine each head’s sparsity pattern online, but the pattern may be different for previous query blocks. XAttention [18] estimates block importance by summing scores along the anti-diagonal of each arXiv:2612.01823v1 [cs.LG] 1 Dec 2026 2Anti-Diagonal Sampling XAttention Key vectors Dual-Band Sampling DBA (ours) Query vectors Key vectors Query vectors Blind Spot Captured Pattern Sampled     
+
+> Fig. 3. Comparison of XAttention and DBA sampling patterns in an 8×8
+> attention patch. Each square represents an attention score, with blue squares marking sampled positions. XAttention samples one position per row and column, whereas DBA samples two. Red lines indicate unsampled diagonals (blind spots), while green lines illustrate patterns intersected by the samples. XAttention has seven blind spots, whereas DBA only has two. High attention scores along these blind spots can lead to underestimated block importance.
+
+attention patch. It samples one entry per row and column, so it intersects horizontal and vertical patterns that span a patch, as shown in Fig. 2a. For diagonal patterns (Fig. 2c), coverage depends on the offset. In the 8 × 8 patch shown in Fig. 3, the sampled positions satisfy i + j = 7 . A diagonal i − j = δ
+
+with an even offset δ therefore contains no sampled position. The red lines mark examples of these blind spots. When high scores lie along such a diagonal, they do not contribute to the sampled sum, which can lead XAttention to underestimate the importance of the corresponding block. Finally, FlashAttention [20]–[22] provides an efficient dense attention baseline, but its dense kernels do not exploit content-dependent sparsity. To address these bottlenecks, we propose Dual-Band Atten-tion (DBA), a lightweight, dynamic, and training-free method to accelerate long-context prefilling, as depicted in Fig. 4. First, a dual-band importance estimator captures attention patterns and efficiently generates a block mask. We formu-late the sampling as a constrained optimization problem that maximizes diagonal coverage to reduce blind spots, subject to uniform row and column sampling and regular strides compatible with tensor folding. Tensor folding combines query and key vectors to reduce the number of dot products. An exhaustive search over candidate strides and starting positions identifies the dual-band sampling strategy. Second, we design a Compact Block Mask (CBM) based on the compressed sparse row (CSR) format [23] to reduce block mask storage. Third, we implement a hardware-aligned block sparse kernel. Guided by the CBM, the kernel prefetches and processes only selected key/value blocks, avoiding memory transfers and computation for masked blocks. In summary, our main contributions are as follows: 1) We propose a dynamic dual-band importance estimator that uses tensor folding to efficiently identify important attention blocks for each input. 2) We design a CBM to significantly reduce block mask memory usage during long context inference. 3) We implement a hardware-aligned block sparse kernel guided by the CBM to skip memory transfers and com-putation for masked tiles. Our DBA method achieves a 
+
+2.07 × whole-model prefill speedup over FlashAttention 2 for Llama-3.1-8B-Instruct at a context length of 128K tokens on an NVIDIA A100. II. B ACKGROUND AND MOTIVATION 
+
+A. Self-Attention Mechanism 
+
+Self-attention [7] captures semantic dependencies between tokens. Let X ∈ RN ×dmodel denote the input sequence, where 
+
+N is the sequence length and dmodel is the hidden dimension. For one attention head, let Q, K, V ∈ RN ×d denote the projected query, key, and value matrices, respectively, where 
+
+d is the head dimension. The output is computed as: 
+
+O(Q, K, V) = Softmax 
+
+ QK ⊤
+
+√d
+
+
+
+V = AV ,
+
+where A ∈ RN ×N is the attention matrix and softmax is applied row-wise. Causal masking is omitted from the notation but applied before softmax. This work focuses on the prefill phase. Computing QK ⊤ and AV requires O(N 2d) FLOPs per head. In a conventional implementation, explicitly storing the score and attention matrices also requires O(N 2) memory and incurs repeated data transfers between high-bandwidth memory (HBM) and on-chip SRAM. 
+
+B. Hardware-Aligned Attention 
+
+FlashAttention [20]–[22] combines online softmax [24] with data tiling to avoid storing the full attention matrix in HBM, reducing memory usage and data transfers. For a given query tile Qi, it initializes a running row-max vector mi = −∞ , a running sum of exponentials ℓi = 0, and an unnormalized output accumulator Oi = 0. For each key/value tile pair 
+
+(Kj , Vj ), let Si,j = QiK⊤ 
+
+> j
+
+/√d denote the raw scores and 
+
+Pi,j the unnormalized exponential weights. The online updates are: 
+
+mnew  
+
+> i
+
+= max ( mi, rowmax (Si,j )) ,
+
+Pi,j = exp ( Si,j − mnew  
+
+> i
+
+) ,
+
+ℓnew  
+
+> i
+
+= exp ( mi − mnew  
+
+> i
+
+) ⊙ ℓi + rowsum (Pi,j ),
+
+Onew  
+
+> i
+
+= diag (exp( mi − mnew  
+
+> i
+
+)) Oi + Pi,j Vj .
+
+After all key/value tiles have been processed, the output is normalized as: 
+
+Oi ← diag (ℓi)−1Oi.
+
+Although FlashAttention reduces I/O overhead, its dense for-mulation does not exploit content-dependent sparsity to skip low-importance blocks. 
+
+C. Block Sparse Attention 
+
+Block sparse attention [25] computes only selected attention blocks to reduce FLOPs. This approach integrates naturally with FlashAttention’s tiled computation. The sequence is par-titioned into chunks of B tokens, dividing A into NB × NB
+
+blocks, where NB = N/B (assume that N is divisible by B). 3a. Patch-level Dual-Band Sampling    
+
+> 𝑩 𝒑 = 8, 𝒏 𝒔 = 2
+
+8.19 ………………  
+
+> b. Calculate Local Score by Tensor Folding
+> 15.2 1.9
+
+… 0.6 2.1 21.8 … 1.4   
+
+> ………
+> 3.7 0.2 15.1
+
+…  
+
+> c. Row-wise Softmax Normalization
+> 0.22 0.03
+
+… 0.01 0.03 0.3 … 0.02   
+
+> ………
+> 0.18 0.01 0.72
+
+…  
+
+> 𝑩/𝑩 𝒑 patches per row Attention Block Size ( 𝑩 ) = 128 d. Aggregate for Block Importance 1.
+
+Dual-Band Importance Estimator           
+
+> 0.8 3.8 4.9 0.3 6.7 8.19 0.0 0.0 0.0 0.0
+
+Cumulative threshold 𝝉 
+
+> Naive block sparse mask
+
+2. Compact Block Mask (CBM)          
+
+> 0121320432
+
+…       
+
+> Column Indices (37 elements)
+> 0124725 30 37
+
+…     
+
+> Row Pointers (11 elements)
+> …
+> Thread Blocks Valid K indices Q tiles K tiles
+> 0121851…
+> 982…
+> V tiles
+
+3. Block Sparse Kernel 
+
+> ……Load once
+> …
+> Tiled MMA on Tensor Core For each block For each attention head
+> …
+> Async. load K V Attention Matrix
+
+Fig. 4. Architecture of Dual-Band Attention, from importance estimation to the hardware-aligned kernel. 
+
+Selected blocks are indicated by a mask MB ∈ { 0, 1}NB ×NB .The corresponding token-level mask MS is defined as: 
+
+MS [i, j ] = 
+
+(
+
+0, if MB [⌊i/B ⌋, ⌊j/B ⌋] = 1 ,
+
+−∞ , otherwise. The masked output is then computed as: 
+
+O(Q, K, V, MB ) = Softmax 
+
+ QK ⊤
+
+√d + MS
+
+
+
+V.
+
+Pruning attention blocks changes the softmax normalization. In online softmax, scores far below the running row maximum produce small exponential weights. However, small individual weights do not guarantee negligible output error, because the total discarded attention mass also matters. This motivates estimating block importance and omitting blocks expected to contribute little to the attention output. Efficient block sparse attention must balance three objec-tives: 
+
+min 
+
+> MB
+
+∥O(Q, K, V) − O(Q, K, V, MB )∥ ,
+
+min  
+
+> MB
+> NB−1
+
+X 
+
+> i=0
+> NB−1
+
+X
+
+> j=0
+
+MB [i, j ],
+
+min 
+
+> MB
+
+Test (MB ) + Texec (MB ).Test includes importance estimation and mask preparation, while Texec is the sparse attention execution time. To achieve a speedup, the estimation and mask preparation overhead must be smaller than the execution time saved relative to dense attention. The challenge is to identify important blocks accu-rately at low cost and execute the sparse attention efficiently. III. M ETHODOLOGY 
+
+Fig. 4 illustrates the three DBA components: (1) a dual-band importance estimator that identifies important attention blocks using dual-band sampling and tensor folding; (2) a CBM that stores the block mask in CSR format; and (3) a hardware-aligned block sparse kernel that uses the CBM to skip memory accesses and computation for unselected blocks. 
+
+A. Dual-Band Importance Estimator 
+
+The estimator operates at two levels. First, it samples raw query-key dot products within small attention patches of size Bp × Bp, with Bp ∈ { 8, 16 , 32 }, to estimate patch importance. Second, it normalizes and aggregates the patch scores to estimate the importance of larger attention blocks of size B × B, typically with B = 128 . We formulate sampling layout selection as a constrained optimization prob-lem. Let G ∈ { 0, 1}Bp×Bp denote the sampling matrix and 
+
+Ci = {j | Gi,j = 1} the sampled columns in row i.We maximize diagonal coverage subject to uniform row and column sampling and a regular sampling stride. The following three criteria define the design: 1) Uniform Row and Column Sampling : Sampling more positions in some rows or columns would overemphasize high-score patterns at those locations. To avoid this positional bias, each row and column contains exactly 
+
+ns sampled positions: 
+
+> Bp−1
+
+X
+
+> j=0
+
+Gi,j = ns ∀i, 
+
+> Bp−1
+
+X
+
+> i=0
+
+Gi,j = ns ∀j. 
+
+This gives equally strong stripes spanning any row or column the same contribution to the sampled sum. 2) Regular Sampling Layout : To support regular memory access and the tensor folding described below, we re-strict sampling in each row to consecutive columns and use a fixed cyclic shift between row starts: 
+
+Ci = {si + t | t = 0 , . . . , n s − 1},si = ( s0 + iS ) mod Bp, 0 ≤ si ≤ Bp − ns.4
+
+Algorithm 1 Exhaustive Search for a Sampling Layout                                                                            
+
+> Require: Patch size Bp∈ { 8,16 ,32 };ns= 2 adjacent samples per row
+> Ensure: Feasible layout with maximum diagonal coverage 1: D⋆← − 1
+> 2: for S= 0 , . . . , B p−1do
+> 3: for s0= 0 , . . . , B p−2do
+> 4: si←(s0+iS ) mod Bpfor i= 0 , . . . , B p−1
+> 5: if si≤Bp−2for every row ithen
+> 6: Ci← { si, s i+ 1 }for every row i
+> 7: if each column is sampled exactly twice then
+> 8: D←S
+> i{i−j|j∈ C i}
+> 9: if D > D ⋆then
+> 10: D⋆←D,C⋆←(Ci)i
+> 11: end if
+> 12: end if
+> 13: end if
+> 14: end for
+> 15: end for
+> 16: return C⋆
+
+Here, S ∈ { 0, . . . , B p −1} is the cyclic row-to-row shift, and s0 ∈ { 0, . . . , B p − ns} is the starting column of the first row. 3) Maximized Diagonal Coverage : Subject to the two constraints above, we search over S and s0 to maximize the number of diagonals intersected by the samples: 
+
+max 
+
+> S,s 0
+> Bp−1
+
+[
+
+> i=0
+
+{i − j | j ∈ C i} .
+
+We set ns = 2 to increase coverage while maintaining the pairwise structure used for tensor folding. Algorithm 1 exhaustively searches the feasible layouts. This search depends only on Bp and is performed offline. For Bp ∈ { 8, 16 , 32 },the optimal parameters are S = s0 = Bp − 2, yielding the 
+
+dual-band sampling layout: 
+
+Ci =
+
+
+
+Bp − 2 − 2
+
+
+
+i mod Bp
+
+2
+
+
+
+, B p − 1 − 2
+
+
+
+i mod Bp
+
+2
+
+ 
+
+.
+
+Within the first half of the patch, successive query rows sample nonoverlapping pairs of adjacent key columns in reverse order. The second half repeats this sequence, so rows i and i + Bp/2
+
+sample the same key columns, enabling the tensor folding described below. This sampling layout requires no model-specific profiling; the estimated scores and selected blocks adapt to the input. For Bp = 8, dual-band sampling intersects 13 of the 15 diagonals, whereas anti-diagonal sampling intersects 8diagonals (Fig. 3). Fig. 5 further illustrates the design criteria. The layout in Fig. 5(b) samples every position in the first row and column but only one position in each remaining row and column, introducing positional bias. Main-diagonal sampling in Fig. 5(c) provides uniform sampling but covers only one diagonal. The irregular layout in Fig. 5(d) covers all diagonals, but lacks the repeated key-column pairs used for tensor folding. Next, we compute the raw patch scores with tensor folding ,as shown in Algorithm 2. For query patch m and key patch (a)                 
+
+> ✅Uniform Sampling ( 𝑛 != 2 )
+> ✅Diagonal Coverage (13)
+> ✅Regular Layout ( 𝑆 = 6 )(b)
+> ❌Uniform Sampling
+> ✅Diagonal Coverage (15)
+> ❌Regular Layout (c)
+> ✅Uniform Sampling ( 𝑛 != 1 )
+> ❌Diagonal Coverage (1)
+> ✅Regular Layout ( 𝑆 = 1 )(d)
+> ✅Uniform Sampling ( 𝑛 != 2 )
+> ✅Diagonal Coverage (15)
+> ❌Regular Layout
+> Fig. 5. Sampling layouts illustrating the design criteria. (a) Dual-band sampling. (b) Uneven row and column sampling. (c) Main-diagonal sampling. (d) An irregular layout with complete diagonal coverage.
+
+n, let qi and kj denote their local query and key vectors. The sampled sum is 
+
+Im,n =
+
+> Bp−1
+
+X
+
+> i=0
+
+X
+
+> j∈C i
+
+q⊤ 
+
+> i
+
+kj .
+
+Tensor folding combines these sampled points in two steps. First, the two sampled dot products within each row share the same query vector, allowing the adjacent key vectors to be summed before multiplication. For 0 ≤ i < B p/2, we define 
+
+eki = kBp−2−2i + kBp−1−2i.
+
+Second, query rows i and i + Bp/2 sample the same key-column pair. Their contributions can therefore be combined by summing the corresponding query vectors: 
+
+eqi = qi + qi+Bp/2.
+
+By distributivity, the four sampled dot products in each query-key group reduce to one folded dot product, giving 
+
+Im,n =
+
+> Bp/2−1
+
+X
+
+> i=0
+
+eq⊤ 
+
+> i
+
+eki.
+
+Tensor folding thus reduces the number of dot products per patch from 2Bp to Bp/2.Flattening the folded query and key vectors allows scores for multiple patch pairs to be computed by dense matrix multipli-cation. Our fused Triton [26] implementation combines vector folding and matrix multiplication without materializing the folded tensors in global memory. The query and key pairs are accessed using fixed strides. With the head dimension stored contiguously, these regular vector accesses support coalesced global-memory loads. Finally, we divide each raw patch score Im,n by 2Bp
+
+√d
+
+to average and scale the sampled dot products. For causal attention, scores with n > m are set to −∞ . We then apply softmax over the key-patch dimension and sum the normalized scores of the (B/B p)2 patches within each attention block to 5
+
+Algorithm 2 Dual-Band Tensor Folding                                                                     
+
+> Require: Q,K∈RN×d; even patch size Bpdividing N
+> Ensure: Raw patch-score matrix I∈R(N/B p)×(N/B p)
+> 1: for all query and key patch pairs (m, n )in parallel do
+> 2: Acc m,n ←0
+> 3: for i= 0 , . . . , B p/2−1do
+> 4: kidx ←nB p+Bp−2−2i
+> 5: ksum ←K[kidx ,:] + K[kidx + 1 ,:]
+> 6: qsum ←Q[mB p+i, :] + Q[mB p+i+Bp/2,:]
+> 7: Acc m,n ←Acc m,n +q⊤
+> sum ksum
+> 8: end for
+> 9: Im,n ←Acc m,n
+> 10: end for 01000 2000
+> Key Position
+> 0500 1000 1500 2000
+> Query Position
+> (a) Attention High Scores
+> 01000 2000
+> Key Position
+> 0500 1000 1500 2000
+> (b) DBA Estimator Result
+> Fig. 6. Attention pattern and DBA block selection for a head of Llama-3.1-8B-Instruct. (a) High attention weights. (b) The block mask produced by DBA, with dark blocks retained and light blocks omitted.
+
+obtain its importance Wu,v . For each query-block row u, we select key blocks in descending order of importance until their cumulative estimated mass reaches at least a fraction τ of the row total: X
+
+> v∈S u
+
+Wu,v ≥ τ X
+
+> v
+
+Wu,v .
+
+The selected sets Su define the block mask MB , with 
+
+MB [u, v ] = 1 if and only if v ∈ S u. Fig. 6 visualizes the resulting block mask for a head of Llama-3.1-8B-Instruct. To evaluate selection agreement, we construct a reference estimator by averaging all B2 
+
+> p
+
+scaled dot products in each patch, followed by the same softmax normalization and block aggregation. For each query-block row, XAttention and the reference select the same number of blocks as DBA using their respective scores. Across all 1024 heads of Llama-3.1-8B-Instruct, DBA reduces the mean number of false-positive blocks relative to the reference from 4.20 for XAttention to 2.69, a reduction of approximately 36%. 
+
+B. Block Mask Compression 
+
+For long sequences, storing MB in a fixed-size mask incurs substantial memory overhead. Each query-block row reserves 
+
+NB = N/B slots for key blocks, with unused slots padded, resulting in N 2 
+
+> B
+
+entries per batch item and head. After importance-based selection, we reorder the retained blocks by decreasing index for kernel traversal. We store these ordered indices in a compact block mask (CBM) using the compressed sparse row (CSR) format. The CBM consists of two index arrays: column indices C, which concatenate the ordered key-block indices row by row, and row pointers R,which store global offsets delimiting each row’s interval in C.Q tile K & V tiles CBM guided block sparse kernel Skip Masked Tiles Unmasked Ignored    
+
+> Δ = 𝑗 !"#$ − 𝑗 %&''
+> Asynchronous Loading & Computing Time
+> 𝑄𝐾 (
+> Load K[next] Load V O = PV 𝑄𝐾 (
+> V
+> P
+> Fig. 7. CBM-guided main loop of the FA2-based sparse kernel. Loading the current value tile overlaps with score computation, while prefetching the next selected key tile overlaps with online softmax and output accumulation.
+
+We construct R from prefix sums of the per-row selected block counts, with offsets adjusted across batch items and heads, and pack the corresponding column indices into C. For batch item 
+
+b, head h, and query-block row u, the selected key blocks are 
+
+Sb,h,u = {C[k] | R[b, h, u ] ≤ k < R[b, h, u + 1] } .
+
+For each batch item and head, the CBM stores one column index per selected block and NB + 1 row pointers. Its storage is O((1 − s)N 2 
+
+> B
+
++ NB ), where s is the fraction of masked entries in the full NB × NB block mask (i.e. sparsity). For example, in Fig. 4, the row pointers for query block 3 delimit the interval [4 , 7) in C. The entries in this interval are 3, 2, 0,specifying the block traversal order. When the kernel processes block 2, the next entry directs prefetching to block 0, skipping the masked block 1. Thus, the CBM both reduces mask storage and guides the sparse kernel’s traversal and prefetching. 
+
+C. Block Sparse Kernel 
+
+Our block sparse kernel builds on FlashAttention 2 [21]. It retains FA2’s tiled computation, online softmax, and asyn-chronous data movement, while using the CBM to determine the key/value tile traversal order and prefetch addresses. The CBM-guided main loop skips masked tiles while preserving the overlap between memory loading and computation. Algorithm 3 outlines the kernel, and Fig. 7 illustrates its main-loop pipeline. Each thread block (CTA) processes one query tile Qi ∈ RBr ×d for a fixed batch item and head. The CBM records blocks of size B, while the kernel uses query and key/value tile sizes Br and Bc, both dividing B. Query tile 
+
+i accesses CBM row u = ⌊iB r /B ⌋. Each selected key-block index v expands into B/B c key-tile indices: 
+
+j = v(B/B c) + t, t = 0 , . . . , B/B c − 1.
+
+The kernel traverses these tiles in decreasing order of the key-tile index j, subject to causal and sequence-length bounds. The CTA loads Qi into shared memory and initializes the online softmax states. It first processes boundary tiles using FA2’s elementwise causal and sequence boundary masking, together with CBM checks, then enters the CBM-guided sparse main loop. For the current key tile Kjcurr , the CTA asynchronously loads the corresponding value tile Vjcurr while computing 
+
+QiK⊤ 
+
+> jcurr
+
+. The CBM supplies the next selected key tile index 
+
+jnext , giving the displacement ∆ = jnext − jcurr . Once the current value tile is available, the CTA uses this displacement and the tensor strides to address and asynchronously prefetch the next key tile. This prefetch overlaps with the online softmax update and Pi,j curr Vjcurr accumulation. After all 6
+
+selected tiles have been processed, the CTA normalizes Oi
+
+and writes it to HBM. CBM traversal uses uniform control flow within each CTA. The query tile, batch index, and head are fixed, so all threads use the same row bounds, tile indices, and displacements. The kernel retains FA2’s tile copy mapping and coalesced memory accesses. Tile-level traversal decisions are shared by all threads in the CTA, while the number of processed tiles can vary across CTAs. To examine the effect of CBM-guided traversal on resource usage and control flow, we profile FA2 and our block sparse kernel using Nsight Compute on an NVIDIA A100. We use FP16 causal attention with a sequence length of 128K, batch size 1, and 32 heads. The sparse kernel uses a randomly generated block mask shared across heads, with a target sparsity of 50% within the causal region. Both kernels use (Br , B c, d ) = (128 , 64 , 128) , four warps per CTA, 255 registers per thread, and 64 KiB of dynamic shared memory: 32 KiB for Q and 16 KiB each for K and V. Register and shared-memory limits allow two resident CTAs per SM for both kernels, corresponding to a theoretical occupancy of 12.5%. Achieved occupancy is 12.47% for FA2 and 12.46% for DBA. Branch-target uniformity is 99.97% and 99.95%, respectively, with both kernels averaging 32 active threads per executed warp instruction. Nsight Compute reports DRAM throughput at 41.65% of peak for FA2 and 32.82% for DBA, and L2 throughput at 66.28% and 50.13%, respectively. The matched resource usage, comparable occupancy, and high branch-target uniformity indicate that CBM-guided traversal preserves these execution characteristics in the profiled con-figuration. IV. E XPERIMENTS 
+
+A. Setup 1) Models: We evaluate DBA on natural language pro-cessing (NLP) and video generation tasks. For NLP, we use Llama-3.1-8B-Instruct [2], a decoder-only Transformer with grouped-query attention (GQA) and a 128K-token context window. For video generation, we apply DBA to the attention layers of HunyuanVideo [5], which uses a 13B diffusion Transformer (DiT) [27] with a hybrid dual-stream and single-stream architecture, together with a causal 3D variational autoencoder. 
+
+2) Baselines: We use FlashAttention 2 (FA2) [21] on the A100 and FlashAttention 3 (FA3) [22] on the H20 as dense attention baselines. The DBA sparse kernel is derived from FA2 on both GPUs. We compare DBA against three dynamic sparse attention baselines: MInference [16], FlexPrefill [17], and XAttention [18]. MInference uses the vertical-slash pattern with vertical and slash sizes of 512 and 2048, respectively, and FlexPrefill uses γ = 0 .95 and τ = 0 .1. DBA and XAttention use the same head-specific cumulative thresholds in these timing experiments. 
+
+3) Benchmarks and Metrics: We measure mask-generation speedup over XAttention and sparse attention execution speedup over the corresponding dense baseline. We also compare the storage requirements of the CBM and the fixed-size index table across sparsity levels. Single-layer and whole-model prefill speedups are reported for input lengths from 
+
+Algorithm 3 FA2-Based Block Sparse Attention                                                                                                                                                                              
+
+> Require: Q,K,V∈RN×dfor a fixed batch item band head h; CBM
+> {C,R}; mask block size B; tile sizes Br, B c
+> Ensure: Output O∈RN×d
+> 1: Let σK, σ Vbe the byte strides between consecutive key and value tile starting addresses; ptr K,ptr Vdenote byte addresses. 2: for i= 0 , . . . , ⌈N/B r⌉ − 1in parallel do
+> 3: Load query tile Qiinto shared memory. 4: Initialize Oi←0,ℓi←0,mi← −∞ .5: u← ⌊ iB r/B ⌋.6: Read block indices from C[R[b, h, u ] : R[b, h, u + 1]] .7: Expand the selected blocks into descending key-tile indices and apply causal and sequence-length bounds. 8: Process boundary tiles using FA2 masking with CBM checks, updating the online softmax states and prefetching the first remaining selected key tile, if any. 9: Let Ji= ( j0, . . . , j L−1)be the remaining selected key-tile sequence. 10: if L > 0then
+> 11: Initialize ptr K,ptr Vto the addresses of Kj0,Vj0.12: end if
+> 13: for k= 0 , . . . , L −1do
+> 14: jcurr ←jk.15: cp_async_wait<0> ;__syncthreads() .16: Issue cp.async for Vjcurr from ptr V.17: cp_async_fence .18: Si,j curr ←QiK⊤
+> jcurr /√d.19: cp_async_wait<0> ;__syncthreads() .20: if k+ 1 < L then
+> 21: jnext ←jk+1 .22: ∆←jnext −jcurr .23: ptr K←ptr K+ ∆ σK,ptr V←ptr V+ ∆ σV.24: Issue cp.async for Kjnext from ptr K.25: cp_async_fence .26: end if
+> 27: mnew
+> i←max  mi,rowmax( Si,j curr ).28: αi←exp( mi−mnew
+> i).29: Pi,j curr ←exp( Si,j curr −mnew
+> i).30: ℓi←αi⊙ℓi+ rowsum( Pi,j curr ).31: Oi←diag( αi)Oi+Pi,j curr Vjcurr .32: mi←mnew
+> i.33: end for
+> 34: Oi←diag( ℓi)−1Oi.35: Write Oito HBM. 36: end for
+
+4K to 128K tokens. For whole-model timing, we measure the prefill forward pass at batch size 1 with use_cache=False .We evaluate NLP task performance on the synthetic long-context benchmark RULER [28] and the real-world long-context tasks in LongBench [9], using the same decoding procedure across attention methods. For video generation, we use 12 prompts from VBench [29]. We generate 129-frame videos at a resolution of 720 × 1280 using 50 denoising steps. We report PSNR, SSIM, and LPIPS using videos generated with dense attention as references. 
+
+4) Hardware and Software: We conduct the efficiency experiments on NVIDIA A100-80GB (312 TFLOPS FP16) and H20-96GB (148 TFLOPS FP16) GPUs, using CUDA 12.1 and 12.4, respectively. The software environment includes Python 3.12, PyTorch 2.4, and Triton 3.0. 
+
+B. Inference Efficiency 1) Mask Generation Speedup: We compare the mask-generation latency of DBA with that of the Triton-enabled XAttention implementation across sequence lengths and patch sizes on the A100 and H20. Speedup is measured as the ratio of XAttention latency to DBA latency at the same patch size. 74K 8K 16K 32K 64K 128K 
+
+Sequence Length     
+
+> 24
+> Speed Up  Causal
+> 4K 8K 16K 32K 64K 128K
+
+Sequence Length     
+
+> 2.5 5.0 7.5 Non-Causal
+> Patch Size 8 Patch Size 16 Patch Size 32 XAtten (1.0x)
+
+(a) Causal (left) and non-causal (right) speedups on A100. 4K 8K 16K 32K 64K 128K 
+
+Sequence Length     
+
+> 246
+> Speed Up  Causal
+> 4K 8K 16K 32K 64K 128K
+
+Sequence Length 
+
+> 2.5 5.0 7.5
+> Non-Causal
+
+(b) Causal (left) and non-causal (right) speedups on H20.           
+
+> Fig. 8. Mask-generation speedup of DBA over XAttention on (a) A100 and (b) H20 for patch sizes Bp∈ { 8,16 ,32 }. The dashed line at 1×indicates equal latency. 64K 128K 256K 512K
+
+Sequence Length  
+
+> 10 1
+> 10 2
+> 10 3
+> Memory Usage (MB)
+> 32 128 512 2048 3.26 12.93 51.43 205.29
+> Simple Mask CBM (s = 0.5) CBM (s = 0.7) CBM (s = 0.9)
+> Fig. 9. Mask storage of the fixed-size mask and the CBM across sequence lengths and sparsity levels. The y-axis uses a logarithmic scale.
+
+As shown in Fig. 8, DBA achieves its largest speedups at shorter sequence lengths. At 4K, the peak speedups across the tested patch sizes are 5.40 × for causal attention and 7.01 × for non-causal attention on the A100. The corresponding peaks on the H20 are 5.94 × and 8.82 ×, respectively. At 128K, non-causal speedups reach 1.88 × on the A100 and 1.66 × on the H20. For causal attention at 128K, speedups range from 0.76 ×
+
+to 0.85 × on the A100 and from 0.85 × to 1.01 × on the H20. DBA therefore incurs higher latency in some 128K causal configurations, while remaining close to XAttention on the H20 at patch sizes 8 and 16. Overall, DBA uses twice as many sampling positions per patch as XAttention while achieving lower mask-generation latency in most tested configurations. 
+
+2) Mask Compression Ratio: Fig. 9 compares the storage requirements of the CBM and the fixed-size mask across sequence lengths and sparsity levels. For a sequence length of 512K, batch size 1, 32 heads, and block size B = 128 , the fixed-size mask requires 2.15GB. At a sparsity of s ≈ 0.9,the CBM requires 215.26MB, reducing mask storage by approximately 90%. For fixed sequence length, block size, and sparsity, the absolute memory savings increase linearly with batch size and head count. 4K 8K 16K 32K 64K 128K 
+
+Sequence Length   
+
+> 2.5 5.0 7.5
+> Speed Up  Causal
+> 4K 8K 16K 32K 64K 128K
+
+Sequence Length 
+
+> 2.5 5.0 7.5
+> Non-Causal
+> DBA (s=0.3) DBA (s=0.5) DBA (s=0.7) DBA (s=0.9) FlashAttn (1.0x)
+
+(a) Causal (left) and non-causal (right) speedups on A100. 4K 8K 16K 32K 64K 128K 
+
+Sequence Length     
+
+> 2.5 5.0
+> Speed Up  Causal
+> 4K 8K 16K 32K 64K 128K
+
+Sequence Length 
+
+> 2.5 5.0
+> Non-Causal
+
+(b) Causal (left) and non-causal (right) speedups on H20. 
+
+> Fig. 10. Speedup of DBA’s block sparse attention, including CBM conversion, over (a) FlashAttention 2 on A100 and (b) FlashAttention 3 on H20. The baseline is indicated by the dashed line.
+
+3) Kernel Speedup: We measure the speedup of DBA’s block sparse attention over FlashAttention 2 on the A100 and FlashAttention 3 on the H20. The measured latency includes conversion to the CBM and sparse attention execution. Fig. 10 shows substantial speedups at high sparsity on both GPUs. At a sequence length of 128K and s ≈ 0.9,DBA achieves an 8.62 × speedup in the causal setting on the A100, reducing latency from 702.74ms to 81.57ms, and an 8.87 × speedup in the non-causal setting, from 1351.95ms to 152.41ms. Under the same sequence length and sparsity setting on the H20, the speedups over FlashAttention 3 are 6.05 × and 6.27 × for causal and non-causal attention, respectively. At 4K and s ≈ 0.3, the speedups are 1.04 × and 1.10 ×
+
+on the A100, and 0.76 × and 0.89 × on the H20, for causal and non-causal attention, respectively. At low sparsity, fewer tiles can be skipped, limiting the computation savings available to offset CBM conversion and sparse traversal. The H20 comparison also uses the Hopper-optimized FA3 baseline, while our sparse kernel retains FA2’s computation pipeline. At 
+
+s ≈ 0.3, it remains slower than FA3 across all tested sequence lengths. At higher sparsities of s ≈ 0.7 and s ≈ 0.9, our kernel achieves speedups across all tested lengths in both attention modes on both GPUs. 
+
+4) Single-Layer Speedup: We evaluate the single-layer at-tention speedup across the early (Layer 1), middle (Layer 12), and late (Layer 25) stages of Llama-3.1-8B-Instruct. The measurements include sparsity estimation and sparse attention computation on precomputed Q, K, and V. DBA and XAtten-tion use the same head-specific cumulative thresholds. Table I compares DBA against the baselines on the A100 and H20. MInference and FlexPrefill exhibit limited efficiency at shorter sequence lengths. However, on the H20 at 128K tokens, MInference achieves speedups of 7.16 × and 7.20 × at Layers 8
+
+TABLE I SINGLE -LAYER ATTENTION SPEEDUPS AT LAYERS 1, 12, AND 25 OF LLAMA -3.1-8B-I NSTRUCT , RELATIVE TO FLASH ATTENTION 2 ON A100 AND 
+
+FLASH ATTENTION 3 ON H20. N UMBERS IN PARENTHESES DENOTE THE SAMPLING STRIDE FOR XA TTENTION AND PATCH SIZE Bp FOR DBA. F OR EACH 
+
+GPU, LAYER , AND SEQUENCE LENGTH , THE HIGHEST AND SECOND -HIGHEST SPEEDUPS ARE SHOWN IN BOLD AND UNDERLINED , RESPECTIVELY .Layer Method A100 Speedup H20 Speedup 4K 8K 16K 32K 64K 128K 4K 8K 16K 32K 64K 128K 1MInference 0.02 0.06 0.17 0.47 1.09 3.79 0.04 0.14 0.36 0.93 2.09 7.16 
+
+FlexPrefill 0.18 0.33 0.91 2.13 3.96 3.19 0.34 0.63 1.55 3.45 6.29 3.96 XAttn (8) 0.46 1.10 2.19 3.20 4.29 5.15 0.70 1.43 2.26 3.11 4.35 5.17 XAttn (16) 0.46 1.14 2.39 3.64 5.21 6.71 0.68 1.44 2.40 3.31 4.88 6.12 DBA (8) 0.77 1.57 2.62 3.68 4.82 5.78 1.06 2.01 2.87 3.70 5.04 5.91 DBA (16) 0.76 1.72 3.03 4.18 5.94 7.50 1.04 2.02 2.99 3.97 5.68 6.94 12 MInference 0.02 0.06 0.18 0.52 1.18 3.64 0.04 0.13 0.39 1.07 2.35 7.20 
+
+FlexPrefill 0.17 0.30 0.66 1.13 1.70 2.81 0.31 0.48 0.90 1.44 2.12 4.08 XAttn (8) 0.46 1.02 2.00 2.78 3.76 4.91 0.60 1.14 1.82 2.36 3.40 4.74 XAttn (16) 0.46 1.06 2.22 3.21 4.57 6.42 0.60 1.16 1.93 2.57 3.88 5.71 DBA (8) 0.72 1.41 2.33 3.11 4.18 5.42 0.87 1.47 2.15 2.69 3.80 5.30 DBA (16) 0.76 1.54 2.70 3.56 5.06 7.06 0.86 1.52 2.29 2.95 4.32 6.31 25 MInference 0.02 0.07 0.17 0.43 0.99 2.63 0.04 0.13 0.34 0.86 1.96 4.34 FlexPrefill 0.18 0.34 0.90 2.18 4.13 3.66 0.35 0.64 1.58 3.49 6.48 5.38 
+
+XAttn (8) 0.46 1.15 2.06 2.84 3.47 3.99 0.65 1.29 1.90 2.34 2.92 3.34 XAttn (16) 0.46 1.17 2.21 3.16 4.06 4.57 0.63 1.26 1.90 2.42 3.11 3.67 DBA (8) 0.74 1.63 2.54 3.23 3.84 4.30 0.98 1.75 2.30 2.72 3.25 3.58 DBA (16) 0.75 1.76 2.84 3.57 4.44 4.96 0.98 1.72 2.31 2.80 3.45 3.88 TABLE II SPARSITY RATIOS (%) OF DBA AND XA TTENTION AT EARLY (1), MIDDLE 
+
+(12), AND LATE (25) LAYERS OF LLAMA -3.1-8B-I NSTRUCT .Layer Method 4K 8K 16K 32K 64K 128K 1XAttn (8) 70.18 77.73 82.89 86.43 91.41 93.50 DBA (8) 74.11 80.08 84.17 87.13 91.65 93.60 XAttn (16) 44.30 54.32 63.09 70.13 80.21 84.05 DBA (16) 52.16 59.47 66.46 72.14 80.91 83.09 12 XAttn (8) 66.29 77.57 84.55 88.52 94.09 96.84 DBA (8) 72.20 81.35 87.44 91.21 94.67 96.97 XAttn (16) 39.84 49.37 60.08 67.08 77.26 86.80 DBA (16) 49.25 54.28 64.87 69.98 78.08 86.76 25 XAttn (8) 66.38 73.56 77.26 80.36 88.21 90.38 DBA (8) 70.31 75.20 80.22 83.52 87.85 89.90 XAttn (16) 57.23 64.34 69.39 74.23 79.59 81.82 DBA (16) 62.24 66.24 70.07 74.41 79.39 80.26 
+
+1 and 12, respectively. Under the same conditions, DBA (Bp = 16 ) achieves 6.94 × and 6.31 × speedups. DBA consistently outperforms the corresponding XAtten-tion configuration across all tested layers, sequence lengths, and GPUs. At 128K tokens on the A100, DBA ( Bp = 16 )achieves speedups of 7.50 × and 7.06 × at Layers 1 and 12, respectively. At Layer 25 and the same sequence length, DBA (Bp = 16 ) achieves 4.96 × on the A100 and 3.88 × on the H20, compared with 4.57 × and 3.67 ×, respectively, for XAttention with a sampling stride of 16. Table II compares the sparsity ratios of DBA and XAttention under the same head-specific cumulative thresholds. Both methods exhibit increasing spar-sity with sequence length. Together with Table I, these results show that DBA achieves higher single-layer attention speedups at comparable sparsity levels for long sequences. 
+
+5) Model Prefill Speedup: We measure the model prefill forward pass at batch size 1 with use_cache=False . As shown in Fig. 11, at 4K tokens on the A100, MInference and FlexPrefill achieve speedups of 0.23 × and 0.72 ×, respectively, relative to FlashAttention 2. On the H20, their speedups relative to FlashAttention 3 are 0.40 × and 0.85 ×, respectively. DBA ( Bp = 16 ) maintains performance closely comparable to the dense baselines, achieving speedups of 0.98 × on the A100 and 0.97 × on the H20. DBA’s speedup increases with sequence length on both GPUs. At 128K tokens on the A100, DBA (Bp = 16 )achieves a 2.07 × speedup, slightly exceeding XAttention with a sampling stride of 16 ( 2.05 ×) and outperforming MInference (1.85 ×) and FlexPrefill ( 1.71 ×). On the H20 at 128K tokens, MInference achieves a 2.20 × speedup. DBA ( Bp = 16 )achieves 1.82 ×, compared with 1.79 × for XAttention with a sampling stride of 16. These full-model speedups are lower than the attention kernel and single-layer gains because feedforward layers, linear projections, and other non-attention operations remain unchanged. Fig. 12 shows the prefill latency breakdown of DBA ( Bp = 16 ) and FlashAttention 2 on the A100 at batch size 1. At 128K tokens, DBA spends 4.07s on sparse attention and 1.42s on mask generation, compared with 21.69s for dense attention. Feedforward latency remains approximately 6s for both methods, limiting the overall speedup. 
+
+C. Inference Accuracy 1) NLP Tasks: We replace the dense attention in Llama-3.1-8B-Instruct with sparse methods during prefill and evaluate on RULER and LongBench using greedy decoding. DBA and XAttention use the same head-specific cumulative thresholds from XAttention’s Minimum Threshold Prediction (MTP) [18]. Table III presents the results on RULER. DBA ( Bp = 16 )achieves the highest average score (88.55) among the eval-uated sparse configurations. It outperforms XAttention and 94K 8K 16K 32K 64K128K 
+
+Sequence Length 
+
+0.5 1.0 1.5 2.0 
+
+> Speed Up
+
+A100 
+
+4K 8K 16K 32K 64K128K 
+
+Sequence Length 
+
+0.5 1.0 1.5 2.0 2.5 
+
+H20 
+
+> MInference FlexPrefill XAttn 8 XAttn 16 DBA 8 DBA 16 Full Attention (1.0x)
+
+Fig. 11. Full-model prefill speedup of Llama-3.1-8B-Instruct relative to FlashAttention 2 on A100 (left) and FlashAttention 3 on H20 (right), at batch size 1. FA2 DBA 16 FA2 DBA 16 FA2 DBA 16 
+
+Sequence Length      
+
+> 05000 10000 15000 20000 25000 30000 35000
+> Latency (ms)
+> 32K 64K 128K
+> Total 3757.3 Total 2953.4 Total 10161.9 Total 6459.4 Total 31598.6 Total 15304.1
+> Linear Projection Feed-Forward Attention Mask Generation Unattributed
+> 1431.5 1366.7 1436.5 422.2 2941.3 5289.0 2945.1 1166.0 6020.5
+> 21694.0
+> 5973.7 4074.7 417.6 1419.5
+
+Fig. 12. Prefill latency breakdown of Llama-3.1-8B-Instruct on A100 at batch size 1, comparing DBA ( Bp = 16 ) with FlashAttention 2. Unattributed denotes all other components not explicitly measured. 
+
+closely matches the dense baseline (89.06). Based on these results, we use Bp = 16 in subsequent evaluations. For new models, a global threshold τ can be applied across all heads without head-specific calibration. Fig. 13 shows the trade-off between RULER score and total prefill attention time for DBA ( Bp = 16 ) at 128K tokens. In this experiment, higher global thresholds improve the average score at the cost of increased attention time. For example, τ = 0 .95 yields a score of 70.99, compared with 72.61 for the MTP configuration, while increasing total prefill attention time by 12.9%. We further evaluate DBA on real-world tasks in LongBench. As shown in Table IV, DBA ( Bp = 16 ) achieves the highest average score across these tasks (45.66), surpassing the evalu-ated sparse baselines and slightly exceeding the dense baseline (45.43). 
+
+2) Video Generation: We use HunyuanVideo [5] with dense attention to generate reference videos for 12 prompts selected from VBench [29]. For each prompt, the model generates a 129-frame video at 720 × 1280 resolution over 50 denoising steps. We then apply DBA or XAttention to the non-causal attention in the DiT backbone, using a patch size of Bp = 16 
+
+for DBA and a sampling stride of 16 for XAttention. The dense and sparse runs use the same prompt and random 0.70 0.75 0.80 0.85 0.90 0.95 1.00 
+
+Threshold 
+
+55 60 65 70 75  
+
+> Score
+> 53.2 58.5 62.3 65.2 71.0 73.3 74.1 72.6 Score MTP Score Latency MTP Latency
+
+5000 10000 15000 20000 25000 30000   
+
+> Latency (s)
+> 6262 7554 8653 10420 13846 17045 27241 12261
+
+Fig. 13. RULER score and total prefill attention time for DBA ( Bp = 16 )at 128K tokens across global cumulative thresholds. Scores are averaged over tasks, and attention time is summed over all 1300 samples. Stars denote the MTP configuration and are positioned at its mean head-specific threshold. TABLE III LLAMA -3.1-8B-I NSTRUCT SCORES ON RULER. T HE BEST AND SECOND -BEST SPARSE RESULTS ARE BOLDED AND UNDERLINED ,
+
+> RESPECTIVELY
+
+. P ARENTHESES DENOTE THE PATCH SIZE Bp FOR DBA  
+
+> AND SAMPLING STRIDE FOR
+
+XA TTENTION .4K 8K 16K 32K 64K 128K Avg. Full 96.15 93.88 93.40 90.66 86.18 74.08 89.06 MInf 96.08 94.02 93.27 89.85 84.87 65.32 87.24 Flex 95.31 93.86 92.58 90.16 84.34 74.96 88.54 XAttn(8) 95.63 93.86 92.91 90.47 81.53 70.36 87.46 XAttn(16) 96.12 94.14 93.36 90.71 82.90 70.60 87.97 DBA(8) 95.29 93.76 92.69 90.82 82.52 71.16 87.71 DBA(16) 96.13 94.33 93.23 91.09 83.92 72.61 88.55 
+
+seed for each comparison. Following the warm-up schedule in XAttention [18], both methods use dense attention for the first five denoising steps. They then switch to their respective sparse attention mechanisms for the remaining 45 steps, using the same cumulative threshold of τ = 0.9. We compute PSNR, SSIM, and LPIPS between corresponding frames of each sparse attention video and its dense attention reference, and average the frame-level scores across the 12 videos. As shown in Table V, DBA achieves slightly higher SSIM and lower LPIPS than XAttention, with comparable PSNR. V. R ELATED WORK 
+
+Sparse attention reduces computation by limiting token interactions. Longformer [11] combines local windows with selected global positions, while BigBird [10] also includes ran-dom interactions. Sparse Transformer [30] uses sparse factor-izations of attention, and Mistral 7B [31] uses sliding-window attention. The connections in these methods are determined by token positions or a predefined pattern. Content-based methods, such as Reformer [12] and Routing Transformer [32], use hashing or clustering to determine which tokens interact. Clustered Attention [13] approximates attention by grouping similar queries and reusing attention computed for their cluster centroids. Several dynamic sparse attention methods specifically target prefill. MInference [16] assigns head-specific pattern types offline and constructs sparse indices online. FlexPrefill [17] determines the sparse pattern and selects attention indices at runtime, while SeerAttention [19] trains a gate to predict 10 
+
+TABLE IV LLAMA -3.1-8B-I NSTRUCT SCORES ON LONG BENCH . DBA USES Bp = 16 , AND XA TTENTION USES A SAMPLING STRIDE OF 16. T HE BEST AND SECOND -BEST SPARSE RESULTS ARE BOLDED AND UNDERLINED , RESPECTIVELY .Multi-Doc QA Single-Doc QA MuSiQue DuReader HotpotQA 2WikiMQA MField-en MField-zh Qasper Narrative Full 31.52 34.09 55.47 45.18 55.45 62.29 45.06 29.71 MInference 30.00 34.00 55.58 46.79 54.50 62.02 45.88 29.29 FlexPrefill 29.87 34.58 56.51 42.66 55.14 60.87 44.68 28.36 XAttn 30.64 33.66 55.10 46.12 55.06 61.68 43.91 29.57 
+
+DBA 31.70 34.05 55.50 45.43 56.14 61.95 45.24 29.52 Few Shot Summarization Coding Avg. SAMSum TREC TriviaQA LSHT GovReport QMSum MultiNews VCSUM LCC RepoBench Full 43.46 72.50 91.14 45.50 35.07 25.32 27.15 17.19 52.41 49.24 45.43 MInference 43.80 72.50 91.80 47.00 35.19 25.18 27.05 17.30 52.42 47.79 45.45 FlexPrefill 43.73 69.00 89.39 40.00 34.81 25.10 27.21 17.14 53.77 54.12 44.83 XAttn 43.92 71.50 92.30 46.50 35.31 25.12 27.17 17.13 52.31 50.12 45.40 DBA 44.25 71.50 92.29 45.50 35.15 25.08 27.03 17.24 53.94 50.45 45.66 
+
+TABLE V VIDEO GENERATION FIDELITY OF DBA AND XA TTENTION IN 
+
+HUNYUAN VIDEO ACROSS 12 VB ENCH PROMPTS , USING A FIVE -STEP DENSE -ATTENTION WARM -UP AND τ = 0 .9. D ENSE -ATTENTION VIDEOS SERVE AS THE REFERENCES .PSNR ( ↑) SSIM ( ↑) LPIPS ( ↓)XAttention 21.75 0.7591 0.2328 DBA 21.72 0.7603 0.2323 
+
+important blocks. XAttention [18] estimates block importance by summing scores sampled along the anti-diagonal of each patch. Other methods restrict retained or accessed context. StreamingLLM [15] and LM-Infinite [14] retain initial tokens and a recent window, while InfLLM [33] combines local attention with retrieval from a block level context memory. During decoding, H2O [34] retains recent tokens and heavy hitters, while Scissorhands [35] prioritizes tokens that have remained important across generation steps. Quest [36] ranks KV pages using query dependent scores derived from page level key statistics and reads the selected pages. SparQ [37] uses the query components with the largest magnitudes to select which dimensions of the cached keys to read for approximate scoring. It then fetches the full key and value vectors for the selected token positions. System level methods address other costs in long context inference. PagedAttention [38] allocates the KV cache in physical blocks to reduce fragmentation and enable cache sharing. Flash-Decoding [39] parallelizes decoding attention over chunks of the KV sequence and merges the partial results. FlashDecoding++ [40] uses a unified maximum to avoid synchronization among partial softmax computations. VI. C ONCLUSION 
+
+In this paper, we introduced Dual-Band Attention (DBA), a training-free, dynamic sparse attention method for efficient long-context prefill. DBA combines dual-band sampling with tensor folding to identify important attention blocks at low cost. Its Compact Block Mask (CBM) reduces mask stor-age and guides a hardware-aligned block sparse kernel to skip memory transfers and computation for masked tiles. On Llama-3.1-8B-Instruct at 128K tokens, DBA achieves whole-model prefill speedups of 2.07 × over FlashAttention 2 on the NVIDIA A100 and 1.82 × over FlashAttention 3 on the NVIDIA H20. Compared with dense attention, DBA scores approximately 0.5 points lower on RULER on average across six input lengths and 0.23 points higher on LongBench. In HunyuanVideo, DBA achieves frame-level similarity scores comparable to those of XAttention, using dense attention outputs as the reference. Future work will focus on reducing mask-generation overhead, adapting DBA to decoding, and integrating it into inference engines such as vLLM. We will also integrate CBM-guided block traversal into FlashAttention 3’s pipeline to improve efficiency on Hopper GPUs. ACKNOWLEDGMENTS 
+
+This work was supported by the Open Research Fund of Pengcheng Laboratory (No. 2025KF1A0020), the National Natural Science Foundation of China (Grant Nos. 62202123 and 62402141), and the Joint Funds of the National Natural Science Foundation of China (Grant No. U22A2036). REFERENCES [1] A. Singh, A. Fry, A. Perelman, A. Tart, A. Ganesh, A. El-Kishky, A. McLaughlin, A. Low, A. Ostrow, A. Ananthram et al. , “OpenAI GPT-5 system card,” arXiv preprint arXiv:2601.03267 , 2026. [Online]. Available: https://arxiv.org/abs/2601.03267 [2] A. Grattafiori, A. Dubey, A. Jauhri, A. Pandey, A. Kadian, A. Al-Dahle, A. Letman, A. Mathur, A. Schelten, A. Vaughan et al. , “The Llama 3 herd of models,” arXiv preprint arXiv:2407.21783 , 2024. [Online]. Available: https://arxiv.org/abs/2407.21783 [3] G. Comanici, E. Bieber, M. Schaekermann, I. Pasupat, N. Sachdeva, I. Dhillon, M. Blistein, O. Ram, D. Zhang, E. Rosen et al. , “Gemini 2.5: Pushing the frontier with advanced reasoning, multimodality, long context, and next generation agentic capabilities,” arXiv preprint arXiv:2507.06261 , 2025. [Online]. Available: https://arxiv.org/abs/2507. 06261 [4] R. Bairi, A. Sonwane, A. Kanade, V. D. C., A. Iyer, S. Parthasarathy, S. Rajamani, B. Ashok, and S. Shet, “CodePlan: Repository-level coding using LLMs and planning,” Proc. ACM Softw. Eng. , vol. 1, no. FSE, Jul. 2024. [Online]. Available: https://doi.org/10.1145/3643757 11 
+
+[5] W. Kong, Q. Tian, Z. Zhang, R. Min, Z. Dai, J. Zhou et al. ,“HunyuanVideo: A systematic framework for large video generative models,” arXiv preprint arXiv:2412.03603 , 2025. [Online]. Available: https://arxiv.org/abs/2412.03603 [6] Y. Liu, K. Zhang, Y. Li, Z. Yan, C. Gao, R. Chen, Z. Yuan, Y. Huang, H. Sun, J. Gao et al. , “Sora: A review on background, technology, limitations, and opportunities of large vision models,” 
+
+arXiv preprint arXiv:2402.17177 , 2024. [Online]. Available: https: //arxiv.org/abs/2402.17177 [7] A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, Ł. Kaiser, and I. Polosukhin, “Attention is all you need,” in Advances in Neural Information Processing Systems ,I. Guyon, U. V. Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and R. Garnett, Eds., vol. 30. Curran Associates, Inc., 2017. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/2017/file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf [8] Y. Fu, “Challenges in deploying long-context transformers: A theoretical peak performance analysis,” arXiv preprint arXiv:2405.08944 , 2024. [Online]. Available: https://arxiv.org/abs/2405.08944 [9] Y. Bai, X. Lv, J. Zhang, H. Lyu, J. Tang, Z. Huang, Z. Du, X. Liu, A. Zeng, L. Hou, Y. Dong, J. Tang, and J. Li, “LongBench: A bilingual, multitask benchmark for long context understanding,” in Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , L.-W. Ku, A. Martins, and V. Srikumar, Eds. Bangkok, Thailand: Association for Computational Linguistics, Aug. 2024, pp. 3119–3137. [Online]. Available: https://aclanthology.org/2024.acl-long.172/ [10] M. Zaheer, G. Guruganesh, K. A. Dubey, J. Ainslie, C. Alberti, S. Ontanon, P. Pham, A. Ravula, Q. Wang, L. Yang, and A. Ahmed, “Big Bird: Transformers for longer sequences,” in 
+
+Advances in Neural Information Processing Systems , H. Larochelle, M. Ranzato, R. Hadsell, M. Balcan, and H. Lin, Eds., vol. 33. Curran Associates, Inc., 2020, pp. 17 283–17 297. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2020/file/c8512d142a2d849725f31a9a7a361ab9-Paper.pdf [11] I. Beltagy, M. E. Peters, and A. Cohan, “Longformer: The long-document transformer,” arXiv preprint arXiv:2004.05150 , 2020. [Online]. Available: https://arxiv.org/abs/2004.05150 [12] N. Kitaev, L. Kaiser, and A. Levskaya, “Reformer: The efficient trans-former,” in International Conference on Learning Representations , 2020. [Online]. Available: https://openreview.net/forum?id=rkgNKkHtvB [13] A. Vyas, A. Katharopoulos, and F. Fleuret, “Fast transformers with clustered attention,” in Advances in Neural Information Processing Systems , H. Larochelle, M. Ranzato, R. Hadsell, M. Balcan, and H. Lin, Eds., vol. 33. Curran Associates, Inc., 2020, pp. 21 665– 21 674. [Online]. Available: https://proceedings.neurips.cc/paper files/ paper/2020/file/f6a8dd1c954c8506aadc764cc32b895e-Paper.pdf [14] C. Han, Q. Wang, H. Peng, W. Xiong, Y. Chen, H. Ji, and S. Wang, “LM-Infinite: Zero-shot extreme length generalization for large language models,” in Proceedings of the 2024 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies (Volume 1: Long Papers) ,K. Duh, H. Gomez, and S. Bethard, Eds. Mexico City, Mexico: Association for Computational Linguistics, 2024, pp. 3991–4008. [Online]. Available: https://aclanthology.org/2024.naacl-long.222/ [15] G. Xiao, Y. Tian, B. Chen, S. Han, and M. Lewis, “Efficient streaming language models with attention sinks,” in International Conference on Learning Representations , B. Kim, Y. Yue, S. Chaudhuri, K. Fragkiadaki, M. Khan, and Y. Sun, Eds., vol. 2024, 2024, pp. 21 875– 21 895. [Online]. Available: https://proceedings.iclr.cc/paper files/paper/ 2024/file/5e5fd18f863cbe6d8ae392a93fd271c9-Paper-Conference.pdf [16] H. Jiang, Y. Li, C. Zhang, Q. Wu, X. Luo, S. Ahn, Z. Han, A. H. Abdi, D. Li, C.-Y. Lin, Y. Yang, and L. Qiu, “MInference 1.0: Accelerating pre-filling for long-context LLMs via dynamic sparse attention,” in 
+
+Advances in Neural Information Processing Systems , A. Globerson, L. Mackey, D. Belgrave, A. Fan, U. Paquet, J. Tomczak, and C. Zhang, Eds., vol. 37. Curran Associates, Inc., 2024, pp. 52 481–52 515. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2024/file/5dfbe6f5671e82c76841ba687a8a9ecb-Paper-Conference.pdf [17] X. Lai, J. Lu, Y. Luo, Y. Ma, and X. Zhou, “FlexPrefill: A context-aware sparse attention mechanism for efficient long-sequence inference,” in 
+
+The Thirteenth International Conference on Learning Representations ,2025. [Online]. Available: https://openreview.net/forum?id=OfjIlbelrT [18] R. Xu, G. Xiao, H. Huang, J. Guo, and S. Han, “XAttention: Block sparse attention with antidiagonal scoring,” in Proceedings of the 42nd International Conference on Machine Learning , ser. Proceedings of Machine Learning Research, A. Singh, M. Fazel, D. Hsu, S. Lacoste-Julien, F. Berkenkamp, T. Maharaj, K. Wagstaff, and J. Zhu, Eds., vol. 267. PMLR, 13–19 Jul 2025, pp. 69 819–69 831. [Online]. Available: https://proceedings.mlr.press/v267/xu25ag.html [19] Y. Gao, Z. Zeng, D. Du, S. Cao, P. Zhou, J. Qi, J. Lai, H. So, T. Cao, F. Yang, and M. Yang, “SeerAttention: Self-distilled attention gating for efficient long-context prefilling,” in Advances in Neural Information Processing Systems , D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz, M. Ghassemi, and N. Chen, Eds., vol. 38, Main Conference. Curran Associates, Inc., 2025, pp. 55 846–55 869. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2025/file/50e9dbc4ab68d94f15261ddc26c8ca2b-Paper-Conference.pdf [20] T. Dao, D. Fu, S. Ermon, A. Rudra, and C. R´ e, “FlashAttention: Fast and memory-efficient exact attention with IO-awareness,” in 
+
+Advances in Neural Information Processing Systems , S. Koyejo, S. Mohamed, A. Agarwal, D. Belgrave, K. Cho, and A. Oh, Eds., vol. 35. Curran Associates, Inc., 2022, pp. 16 344–16 359. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2022/file/67d57c32e20fd0a7a302cb81d36e40d5-Paper-Conference.pdf [21] T. Dao, “FlashAttention-2: Faster attention with better parallelism and work partitioning,” in The Twelfth International Conference on Learning Representations , 2024. [Online]. Available: https: //openreview.net/forum?id=mZn2Xyh9Ec [22] J. Shah, G. Bikshandi, Y. Zhang, V. Thakkar, P. Ramani, and T. Dao, “FlashAttention-3: Fast and accurate attention with asynchrony and low-precision,” in Advances in Neural Information Processing Systems , A. Globerson, L. Mackey, D. Belgrave, A. Fan, U. Paquet, J. Tomczak, and C. Zhang, Eds., vol. 37. Curran Associates, Inc., 2024, pp. 68 658–68 685. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2024/file/7ede97c3e082c6df10a8d6103a2eebd2-Paper-Conference.pdf [23] J. L. Greathouse and M. Daga, “Efficient sparse matrix-vector multiplication on GPUs using the CSR storage format,” in SC ’14: Proceedings of the International Conference for High Performance Computing, Networking, Storage and Analysis , 2014, pp. 769–780. [Online]. Available: https://ieeexplore.ieee.org/document/7013050 [24] M. Milakov and N. Gimelshein, “Online normalizer calculation for softmax,” arXiv preprint arXiv:1805.02867 , 2018. [Online]. Available: https://arxiv.org/abs/1805.02867 [25] J. Qiu, H. Ma, O. Levy, W.-t. Yih, S. Wang, and J. Tang, “Blockwise self-attention for long document understanding,” in 
+
+Findings of the Association for Computational Linguistics: EMNLP 2020 , T. Cohn, Y. He, and Y. Liu, Eds. Online: Association for Computational Linguistics, nov 2020, pp. 2555–2565. [Online]. Available: https://aclanthology.org/2020.findings-emnlp.232/ [26] P. Tillet, H. T. Kung, and D. Cox, “Triton: an intermediate language and compiler for tiled neural network computations,” in Proceedings of the 3rd ACM SIGPLAN International Workshop on Machine Learning and Programming Languages , ser. MAPL 2019. New York, NY, USA: Association for Computing Machinery, 2019, pp. 10–19. [Online]. Available: https://doi.org/10.1145/3315508.3329973 [27] W. Peebles and S. Xie, “Scalable diffusion models with transformers,” in Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , October 2023, pp. 4195–4205. [Online]. Available: https: //openaccess.thecvf.com/content/ICCV2023/html/Peebles Scalable Diffusion Models with Transformers ICCV 2023 paper.html [28] C.-P. Hsieh, S. Sun, S. Kriman, S. Acharya, D. Rekesh, F. Jia, and B. Ginsburg, “RULER: What’s the real context size of your long-context language models?” in First Conference on Language Modeling , 2024. [Online]. Available: https://openreview.net/forum?id=kIoBbc76Sy [29] Z. Huang, Y. He, J. Yu, F. Zhang, C. Si, Y. Jiang, Y. Zhang, T. Wu, Q. Jin, N. Chanpaisit, Y. Wang, X. Chen, L. Wang, D. Lin, Y. Qiao, and Z. Liu, “VBench: Comprehensive benchmark suite for video generative models,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , June 2024, pp. 21 807–21 818. [Online]. Available: https://openaccess.thecvf.com/ content/CVPR2024/html/Huang VBench Comprehensive Benchmark Suite for Video Generative Models CVPR 2024 paper.html [30] R. Child, S. Gray, A. Radford, and I. Sutskever, “Generating long sequences with sparse transformers,” arXiv preprint arXiv:1904.10509 ,2019. [Online]. Available: https://arxiv.org/abs/1904.10509 [31] A. Q. Jiang, A. Sablayrolles, A. Mensch, C. Bamford, D. S. Chaplot, D. de las Casas, F. Bressand, G. Lengyel, G. Lample, L. Saulnier, L. R. Lavaud, M.-A. Lachaux, P. Stock, T. L. Scao, T. Lavril, T. Wang, T. Lacroix, and W. E. Sayed, “Mistral 7B,” arXiv preprint arXiv:2310.06825 , 2023. [Online]. Available: https://arxiv.org/abs/2310.06825 12 
+
+[32] A. Roy, M. Saffar, A. Vaswani, and D. Grangier, “Efficient content-based sparse attention with routing transformers,” Transactions of the Association for Computational Linguistics , vol. 9, pp. 53–68, 2021. [Online]. Available: https://aclanthology.org/2021.tacl-1.4/ [33] C. Xiao, P. Zhang, X. Han, G. Xiao, Y. Lin, Z. Zhang, Z. Liu, and M. Sun, “InfLLM: Training-free long-context extrapolation for LLMs with an efficient context memory,” in Advances in Neural Information Processing Systems , A. Globerson, L. Mackey, D. Belgrave, A. Fan, U. Paquet, J. Tomczak, and C. Zhang, Eds., vol. 37. Curran Associates, Inc., 2024, pp. 119 638–119 661. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2024/file/d842425e4bf79ba039352da0f658a906-Paper-Conference.pdf [34] Z. Zhang, Y. Sheng, T. Zhou, T. Chen, L. Zheng, R. Cai, Z. Song, Y. Tian, C. R´ e, C. Barrett, Z. A. Wang, and B. Chen, “H2O: Heavy-hitter oracle for efficient generative inference of large language models,” in Advances in Neural Information Processing Systems , A. Oh, T. Naumann, A. Globerson, K. Saenko, M. Hardt, and S. Levine, Eds., vol. 36. Curran Associates, Inc., 2023, pp. 34 661–34 710. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2023/file/6ceefa7b15572587b78ecfcebb2827f8-Paper-Conference.pdf [35] Z. Liu, A. Desai, F. Liao, W. Wang, V. Xie, Z. Xu, A. Kyrillidis, and A. Shrivastava, “Scissorhands: Exploiting the persistence of importance hypothesis for LLM KV cache compression at test time,” in Advances in Neural Information Processing Systems , A. Oh, T. Naumann, A. Globerson, K. Saenko, M. Hardt, and S. Levine, Eds., vol. 36. Curran Associates, Inc., 2023, pp. 52 342–52 364. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2023/file/a452a7c6c463e4ae8fbdc614c6e983e6-Paper-Conference.pdf [36] J. Tang, Y. Zhao, K. Zhu, G. Xiao, B. Kasikci, and S. Han, “QUEST: Query-aware sparsity for efficient long-context LLM inference,” in 
+
+Proceedings of the 41st International Conference on Machine Learning ,ser. Proceedings of Machine Learning Research, R. Salakhutdinov, Z. Kolter, K. Heller, A. Weller, N. Oliver, J. Scarlett, and F. Berkenkamp, Eds., vol. 235. PMLR, 21–27 Jul 2024, pp. 47 901–47 911. [Online]. Available: https://proceedings.mlr.press/v235/tang24l.html [37] L. Ribar, I. Chelombiev, L. Hudlass-Galley, C. Blake, C. Luschi, and D. Orr, “SparQ attention: Bandwidth-efficient LLM inference,” in 
+
+Proceedings of the 41st International Conference on Machine Learning ,ser. Proceedings of Machine Learning Research, R. Salakhutdinov, Z. Kolter, K. Heller, A. Weller, N. Oliver, J. Scarlett, and F. Berkenkamp, Eds., vol. 235. PMLR, 21–27 Jul 2024, pp. 42 558–42 583. [Online]. Available: https://proceedings.mlr.press/v235/ribar24a.html [38] W. Kwon, Z. Li, S. Zhuang, Y. Sheng, L. Zheng, C. H. Yu, J. Gonzalez, H. Zhang, and I. Stoica, “Efficient memory management for large language model serving with PagedAttention,” in Proceedings of the 29th Symposium on Operating Systems Principles , ser. SOSP ’23. New York, NY, USA: Association for Computing Machinery, 2023, pp. 611–626. [Online]. Available: https://doi.org/10.1145/3600006.3613165 [39] T. Dao, D. Haziza, F. Massa, and G. Sizov, “Flash-Decoding for long-context inference,” Princeton NLP Group, Oct. 2023. [Online]. Available: https://princeton-nlp.github.io/flash-decoding/ [40] K. Hong, G. Dai, J. Xu, Q. Mao, X. Li, J. Liu, K. Chen, Y. Dong, and Y. Wang, “FlashDecoding++: Faster large language model inference with asynchronization, flat GEMM optimization, and heuristics,” in Proceedings of Machine Learning and Systems , P. Gibbons, G. Pekhimenko, and C. D. Sa, Eds., vol. 6, 2024, pp. 148–161. [Online]. Available: https://proceedings.mlsys.org/paper files/paper/ 2024/file/5321b1dabcd2be188d796c21b733e8c7-Paper-Conference.pdf 
+
+Zheng Liu received the B.S. and M.Eng. degrees in electrical and computer engineering from the University of Illinois at Urbana-Champaign, USA, in 2020. He is currently pursuing the Ph.D. degree with the School of Computer Science and Technology, Harbin Institute of Technology, Harbin, China. His research focuses on artificial intelligence, particu-larly on accelerating large language model inference and optimizing attention mechanisms. 
+
+Kaixin Huang received the B.S. degree in computer science and technology from Northeastern Univer-sity, China, in 2025. He is currently pursuing a master’s degree in cyberspace security at Harbin Institute of Technology, Harbin, China. His research interests include high-performance computing, large language model inference optimization, and perfor-mance optimization for parallel computing. 
+
+Jiaxi Li received the B.S. degree in computer science and technology from Harbin Institute of Technology, Harbin, China, in 2026. He is cur-rently pursuing a master’s degree with the School of Computer Science and Technology, Harbin Institute of Technology. His research interests include high-performance computing and artificial intelligence, with a focus on systems for efficient large language model inference. 
+
+Meng Hao received the B.S. and Ph.D. degrees in computer science and engineering from Harbin Institute of Technology, Harbin, China, in 2014 and 2021, respectively. He is currently an associate professor with the Faculty of Computing, Harbin In-stitute of Technology. His research interests include high-performance computing, performance model-ing, and performance optimization for parallel com-puting. 
+
+Weizhe Zhang (Senior Member, IEEE) received the B.Eng., M.Eng., and Ph.D. degrees in com-puter science and technology from Harbin Institute of Technology, Harbin, China, in 1999, 2001, and 2006, respectively. He is currently a professor with the School of Computer Science and Technology, Harbin Institute of Technology, and is also affiliated with Peng Cheng Laboratory, Shenzhen, China. He has authored or coauthored more than 100 aca-demic papers in journals, books, and conference proceedings. His research interests include parallel computing, distributed computing, cloud and grid computing, and computer networks. 
+
+Hui He received the B.Eng., M.Eng., and Ph.D. degrees in computer science and technology from Harbin Institute of Technology, Harbin, China, in 1997, 1999, and 2006, respectively. She is currently a professor with the School of Cyberspace Science, Harbin Institute of Technology. Her research inter-ests include distributed computing, the Internet of Things, and big data analysis.

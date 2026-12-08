@@ -1,0 +1,3175 @@
+Title: Preserving Regularity in Finite-Precision Transformer Approximation
+
+URL Source: https://arxiv.org/pdf/2612.04218v1
+
+Published Time: Thu, 03 Dec 2026 03:59:22 GMT
+
+Number of Pages: 50
+
+Markdown Content:
+# Preserving Regularity in Finite-Precision Transformer Approximation 
+
+Yuling Jiao 1,2 , Huazhen Lin 3,4 , Yuchen Luo 1, Wei Shao 5, and Jerry Zhijian Yang 1
+
+> 1
+
+School of Mathematics and Statistics, Wuhan University 
+
+> 2
+
+School of Artificial Intelligence, Wuhan University 
+
+> 3
+
+Center of Statistical Research and School of Statistics, Southwestern University of Finance and Economics 
+
+> 4
+
+New Cornerstone Science Laboratory, Chengdu 
+
+> 5
+
+Huawei Technologies Ltd. 
+
+Abstract 
+
+Quantitative Transformer approximation theory predominantly treats weights as uncon-strained real numbers, leaving a gap between theoretical guarantees and the finite-precision representations used in low-bit deployment. Quantization can also increase a model’s sensitivity to small input perturbations even when the approximation error remains small. We study whether finite-precision Transformers can simultaneously achieve accurate approximation, controlled storage complexity, and preservation of a prescribed regularity bound. For 0 < λ ⩽ 1, we construct a finite-precision Transformer for matrix-valued targets on [0 , 1] d×n whose compo-nents satisfy ∥fpq ∥C0,λ ⩽ L, while preserving the prescribed componentwise ℓ1-Hölder bound 
+
+L. The hidden weights of its underlying feature network take values in {0, ±1, ± 12 } and are target-independent, while target dependence is confined to the output coefficients. For D = dn ,the resulting Transformer achieves uniform error ε with O(ε−D/λ ) nonzero parameters and a common O(log(1 /ε ))-bit fixed-point format for all parameters. For fixed d, n, L, and λ, the worst-case total storage bound is optimal in ε up to a log(1 /ε ) factor among fixed-architecture finite-bit parameterizations of this target class. These guarantees concern parameter storage under exact forward evaluation. As an application, empirical risk minimization with m samples over a structured finite-precision Transformer class achieves expected squared prediction risk 
+
+O((log( em )/m )2λ/ (2 λ+D)) under sub-Gaussian noise, matching the classical Hölder minimax exponent up to a logarithmic factor, and the same rate bound holds when the estimator is constrained to satisfy the prescribed ℓ1-Hölder bound. 
+
+Keywords: Finite-precision Transformers; Hölder regularity preservation; Kuhn triangulation; quantized approximation; nonparametric regression. 1arXiv:2612.04218v1 [cs.LG] 2 Dec 2026 1 Introduction 
+
+Transformer architectures underpin modern large language models and many multimodal foun-dation models, making their approximation capabilities an important subject of theoretical study. Recent results establish explicit depth and parameter bounds for Hölder classes (He et al., 2026) and Sobolev targets (Jiao et al., 2026), together with nonparametric regression guarantees (Lai and Sun, 2026). However, these results treat stored parameters as unconstrained real numbers, so architectural complexity alone does not determine the precision or storage needed to achieve a given accuracy. Accurate approximation also does not by itself ensure that the approximant preserves the target’s regularity, which controls its sensitivity to input perturbations. This leaves an important question: can standard Transformers simultaneously achieve accurate approximation, controlled parameter storage, and preservation of a prescribed regularity bound under finite-precision parameterization? Making stored precision explicit requires more than counting parameters. Feedforward approxi-mation theory addresses this issue through quantized weights and encodable parameter classes, which provide finite representations of network parameters (Ding et al., 2019; Gühring and Raslan, 2021). Limited weight precision can itself become the principal constraint on approximation (Ou et al., 2024), while bit-complexity analyses relate approximation accuracy to the information required to encode a network (Mao and Xu, 2026). For standard Transformers approximating Hölder targets, however, a corresponding guarantee that also preserves the prescribed regularity bound remains, to our knowledge, unavailable. Achieving finite-precision approximation while preserving the prescribed regularity faces two fundamental obstacles. First, quantizing hidden weights can perturb intermediate representations and propagate errors through subsequent layers (Sakr et al., 2017; Ding et al., 2019; Frantar et al., 2023; Baek, 2026), complicating the control of both approximation error and output regularity (Lin et al., 2019). Second, parameter discretization can violate the prescribed regularity bound even for structured interpolants. On a fine mesh, quantizing coefficients can steepen local slopes, and the resulting perturbation to the Hölder seminorm is amplified by a factor that grows with the mesh resolution. At the resolution needed for ε-accuracy, an O(ε) bound on coefficient errors yields only an O(1) bound on the seminorm perturbation. Direct quantization therefore does not by itself guarantee the target bound L.In this paper, we construct an explicit finite-precision Transformer for matrix-valued Hölder targets on [0 , 1] d×n, with flattened dimension D = dn and componentwise bound ∥fpq ∥C0,λ ⩽ L,that simultaneously controls approximation accuracy, parameter storage, and output regularity. Our construction avoids the first obstacle by design, since its hidden parameters are exactly representable in a common fixed-point format and quantization affects only the target-dependent 2output coefficients. This leaves only the second obstacle, which we address directly. Our main contributions are summarized below. • Exact Transformer embedding and storage bounds. We construct a single-attention-layer, single-head Transformer whose underlying feature network uses target-independent hidden weights in {0, ±1, ± 12 }, while target dependence is confined to the embedded output-coefficient matrix (Theorem 4.1). Under exact real-arithmetic forward evaluation, all scalar parameters share a common uniform fixed-point format. For uniform approximation error ε,the nonzero parameter count Mnz , the common bit-width wε, and the total stored-value bit complexity satisfy 
+
+Mnz = O(ε−D/λ ), wε = O(log(1 /ε )) , Bits val = O(ε−D/λ log(1 /ε )) (Theorem 5.2), matching the worst-case Ω( ε−D/λ ) bit lower bound up to a log(1 /ε ) factor for fixed ( d, n, L, λ ) (Remark 5.5). • Regularity-preserving finite-precision approximation. Direct fixed-point quantization of the output coefficients achieves uniform error ε but guarantees only the relaxed seminorm bound L+τε with τε = Θ(1) for fixed ( D, L, λ ). Contracting the coefficients before quantization creates a regularity margin, and roughly doubling the fractional bit-width in the schedule reduces the perturbation so that this margin absorbs it, preserving [( T (ρ, fp)  
+
+> ε
+
+)pq ]λ, 1 ⩽ L with the same asymptotic upper-bound orders for Mnz , wε, and Bits val (Corollary 5.4). • Nonparametric regression with quantized Transformers. The fixed-point parameteriza-tion defines a structured finite hypothesis class TN,s whose statistical complexity is controlled by its log-cardinality. With m samples under sub-Gaussian noise, empirical risk minimization over TN,s achieves expected squared prediction risk O((log( em )/m )2λ/ (2 λ+D)), matching the classical minimax exponent of Stone (1982) up to a logarithmic factor (Theorem 6.1), and the same rate bound holds over a regularity-constrained subclass (Proposition 6.2). 
+
+# 2 Related Work 
+
+Quantitative Transformer approximation. Transformer approximation theory has progressed from universality (Yun et al., 2020; Kajitsuka and Sato, 2024) to explicit rates for Hölder (He et al., 2026) and Sobolev targets (Jiao et al., 2026) and regression guarantees (Lai and Sun, 2026), generally under real-valued parameters. For looped Transformers, Xu and Sato (2025, Theorem 3.6) additionally bound weight magnitude and bit complexity. Table 1 contrasts these guarantees with ours. 3ReLU conversion and functional regularity. Hu et al. (2026, Theorem 4.1) give a generic conversion from bounded ReLU networks to softmax-attention architectures. Their result concerns architectural simulation, whereas our analysis additionally tracks stored parameter precision and functional regularity. In another direction, Furuya et al. (2026, Theorem 8) establish qualitative universal approximation for in-context Transformers under prescribed query- and context-Lipschitz constraints on P(Ω) × Ω, whereas our setting focuses on finite-dimensional Kuhn interpolants with explicit bit-width bounds. In our construction, we embed the Kuhn-triangulation ReLU interpolant of Hong and Kratsios (2024) into a single-attention-layer Transformer via an exact algebraic identity which, before coefficient quantization, preserves the target Hölder bound L and every valid componentwise ℓ1-modulus, while refining the scalar conversion of Lai and Sun (2026, Lemma 8) to token-specific matrix outputs (Appendix C). 
+
+Quantized and encodable approximation. While classical quantitative approximation theory for deep ReLU networks characterizes architectural complexity under unconstrained real parameters (Yarotsky, 2017), prior work on quantized and encodable networks shows that approximation guarantees depend on both the network architecture and the information stored in the weights (Ding et al., 2019; Gühring and Raslan, 2021; Ou et al., 2024; Mao and Xu, 2026). This literature does not address whether a standard Transformer can retain a prescribed regularity bound under finite-precision parameterization. In the standard Transformer setting considered here, we jointly bound the number of nonzero parameters and their fixed-point precision, while additionally controlling the regularity of the resulting approximant. 
+
+Finite-precision computation versus stored representation. A separate line of work studies Transformers whose computation is restricted to finite arithmetic precision. Merrill and Sabharwal (2023b,a) characterize computational expressivity under logarithmic precision, Chakrabarti et al. (2026) study expressivity thresholds across precision bit-widths, and Nowak et al. (2026) formalize memory semantics and compositionality under causal masking. Numerical inference stability and precision thresholds have also been investigated for arithmetic reasoning (Feng et al., 2025), mixed-precision stability (Budzinskiy et al., 2025), and layerwise risk (Baek, 2026). In our setting, parameter values are stored at explicitly bounded precision, whereas forward evaluation is idealized as exact real arithmetic. 
+
+# 3 Preliminaries 
+
+Notation. We write [ k] := {1, . . . , k } for k ∈ N+, with N := N+ ∪ { 0}, and |S| for the cardinality of a finite set S. Bold uppercase and lowercase letters denote matrices and vectors, respectively. 4Table 1: Stored-precision and prescribed-regularity guarantees in closely related Transformer approximation results. 
+
+Work / setting Stored precision Prescribed regularity Hu et al. (2026) 
+
+ReLU-to-attention conversion 
+
+– –Xu and Sato (2025) 
+
+Looped Transformers 
+
+O(δ−(n+1) d) bits/weight a –Lai and Sun (2026) 
+
+Standard Transformers; Cs,λ targets 
+
+– –Jiao et al. (2026) 
+
+Standard Transformers; Hölder/Sobolev targets 
+
+– –He et al. (2026) 
+
+Standard Transformers; Hölder targets 
+
+– –
+
+This paper 
+
+Standard Transformers; Hölder targets 
+
+O(log(1 /ε )) bits/parameter ✓
+
+A dash indicates that the cited result does not establish the corresponding guarantee. Stored precision counts bits per parameter under exact evaluation. 
+
+> a
+
+Xu and Sato (2025, Theorem 3.6) use mesh size δ and denote the sequence length by N , written as n here. Their bit complexity is the maximum number of bits required to represent a model weight. 
+
+For x ∈ Rd, ∥x∥p denotes the ℓp-norm ( p ∈ [1 , ∞]). For X = ( xij ) ∈ Rd×n, X:,j and Xi, : denote its 
+
+j-th column and i-th row, ∥X∥F its Frobenius norm, and In the n × n identity matrix. Row-major flattening X(flt) := ( x11 , . . . , x 1n, x 21 , . . . , x dn )⊤ ∈ RD (D := dn ) satisfies ∥X∥F = ∥X(flt) ∥2. For a scalar function g, ∥g∥L∞(Ω) := sup x∈Ω |g(x)| (abbreviated as ∥g∥∞). We use standard asymptotic notation O(·) and Θ( ·) (or ≍). Appendix A indexes all notation. 
+
+Target functions and regularity. We consider inputs from [0 , 1] D. A scalar target function belongs to the Hölder space C0,λ ([0 , 1] D), 0 < λ ⩽ 1, with norm 
+
+|f |C0,λ := sup 
+
+> x,y∈[0 ,1] D
+> x̸=y
+
+|f (x) − f (y)|∥x − y∥λ
+
+> 2
+
+, ∥f ∥C0,λ := max {∥f ∥∞, |f |C0,λ 
+
+}. (1) For a matrix-valued target f : [0 , 1] d×n → Rd×n (D = dn ), every scalar component fpq satisfies 
+
+∥fpq ∥C0,λ ⩽ L under row-major flattening. We assume L > 0, since L = 0 is trivial. The regularity-preserving approximant we build on states its guarantees in terms of an ℓ1-modulus of regularity. We therefore recall this notion. 
+
+Definition 3.1 (Modulus of regularity, Hong and Kratsios (2024, v4, Definition 3.1, p. 9)) . Afunction ω : [0 , τ ] → [0 , ∞) is a modulus of regularity for f : Ω → R with respect to a norm ∥ · ∥ if it is nondecreasing, concave, ω(0) = 0, and |f (x) − f (y)| ⩽ ω(∥x − y∥) for all x, y ∈ Ω. Here τ is any number at least the diameter of Ω. 5Because ∥x − y∥2 ⩽ ∥x − y∥1, every Hölder target with ∥fpq ∥C0,λ ⩽ L also satisfies [ fpq ]λ, 1 ⩽ L,where for any scalar function g on [0 , 1] D we define the ℓ1-Hölder seminorm [g]λ, 1 := sup 
+
+> x,y∈[0 ,1] D
+> x̸=y
+
+|g(x) − g(y)|∥x − y∥λ
+
+> 1
+
+,
+
+which corresponds to the ℓ1-modulus ωH (t) = Lt λ. This ℓ1-seminorm is the regularity measure controlled in our main results. 
+
+MLP and feedforward block conventions. Throughout, MLP (Multilayer Perceptron) and 
+
+FNN (Feedforward Neural Network) are used synonymously for a vector-to-vector network, distin-guished from a Feedforward (FF) block in a Transformer that applies a shared columnwise map to each token. An MLP h : Rdin → Rdout with ∆ ⩾ 2 affine maps is h = A∆ ◦ σR ◦ A∆−1 ◦ · · · ◦ σR ◦ A1,where Aℓ(z) = W (ℓ)z+b(ℓ) has output dimension wℓ (w∆ = dout ) for ℓ ∈ [∆], and σR(u) = max {0, u }
+
+is applied elementwise. Its affine-map depth is ∆, its maximum hidden width is max 1⩽ℓ⩽∆−1 wℓ,and its stored parameter count is the number of nonzero entries in ( W (ℓ), b(ℓ))∆
+
+> ℓ=1
+
+. A Feedforward block FF F : Rdin ×n → Rdout ×n with ∆ affine maps applies such an MLP columnwise to Z ∈ Rdin ×n,with shared weights and biases broadcast as b(ℓ)11×n, so that [ FF F (Z)] :,j = h(Z:,j ) for j ∈ [n]. 
+
+Kuhn interpolation and underlying MLP. For an integer N ⩾ 1, consider the uniform grid 
+
+{0, 1/N, . . . , 1}D on [0 , 1] D. Throughout, we use the parity-reflected Kuhn triangulation (Kuhn, 1960; Hong and Kratsios, 2024): on each grid cell indexed by u ∈ { 0, . . . , N − 1}D, coordinate 
+
+i is reflected whenever ui is odd, and the resulting cube is subdivided into D! simplices along coordinate-permutation vertex chains (Appendix D.2). Enumerate the grid vertices as v1, . . . , vGN ,where GN = ( N + 1) D. For each vertex vk, the associated Kuhn hat function hk,N is continuous, affine on each simplex of the Kuhn triangulation, equals one at vk, and vanishes at all other grid vertices. These hat functions are nonnegative and form a partition of unity on [0 , 1] D. Ordering the target components row-major as fr := fpq for r = ( p − 1) n + q ∈ [D], following Hong and Kratsios (2024, Theorem 4.1) (Hong–Kratsios, hereafter HK), each component fr is approximated by its 
+
+piecewise-affine Kuhn interpolant 
+
+Φr(x) = 
+
+> GN
+
+∑
+
+> k=1
+
+W (∆)  
+
+> r,k
+
+hk,N (x), W (∆)  
+
+> r,k
+
+= fr(vk),
+
+where the underlying hat functions {hk,N } are realized by a deep MLP. 
+
+Transformer architecture. We adopt the Transformer framework of Lai and Sun (2026) and define a Transformer T : Rdin ×n → Rdout ×n of length K by T = F(K) 
+
+> F F
+
+◦ F(K) 
+
+> SA
+
+◦ F(K−1)  
+
+> F F
+
+◦ · · · ◦ 
+
+6F(1)  
+
+> SA
+
+◦ F(0)  
+
+> F F
+
+◦ FEB , initialized by an affine embedding FEB (X) := W EB X + BEB =
+
+XIn
+
+ ∈
+
+R(din +n)×n that appends the fixed one-hot positional code In. Set d0 := din + n and dK+1 := dout .Each feedforward block F(k) 
+
+> F F
+
+: Rdk ×n → Rdk+1 ×n has affine-map depth Rk and width Wk. Each self-attention layer F(k) 
+
+> SA
+
+: Rdk ×n → Rdk ×n with Hk heads and head dimension Sk is given by 
+
+F(k)
+
+> SA
+
+(Z) = Z + ∑Hk 
+
+> h=1
+
+W (k,h ) 
+
+> O
+
+W (k,h ) 
+
+> V
+
+Z σS
+
+(Z⊤(W (k,h ) 
+
+> K
+
+)⊤W (k,h ) 
+
+> Q
+
+Z), where σS denotes column-wise softmax. Our construction specializes to din = dout = d and length K = 1 with a single head (H1 = 1), structured as T = Fpost ◦ F SA ◦ F diag ◦ FEB , where Fdiag := F(0)  
+
+> F F
+
+diagonalizes the input, F SA := F(1) 
+
+> SA
+
+, and Fpost := F(1)  
+
+> F F
+
+evaluates the target network. The network structure is characterized by its dimension vector dim( T ) := ( din , d 0, . . . , d K , d out )and size tuple size( T ) := ((R0, W 0), (H1, S 1), . . . , (RK , W K )). The entries of dim( T ) specify the feature dimensions of the token representations, with d0 after embedding and dout at the output. Here Rk and Wk denote the affine-map depth and maximum hidden width of F(k) 
+
+> F F
+
+, and Hk
+
+and Sk the number of heads and head size of F(k)
+
+> SA
+
+. We denote by BEB , B SA , B F F ⩾ 0 the uniform magnitude bounds on the entries of the embedding, attention, and feedforward blocks, respectively, and by MEB , M SA , M F F their stored nonzero parameter counts, with total stored nonzeros Mnz := MEB + MSA + MF F .
+
+# 4 Transformer Approximation with Discrete Hidden Weights 
+
+A standard obstacle in parameter quantization is that perturbing hidden weights alters in-termediate representations, causing quantization errors to accumulate across layers (Sakr et al., 2017; Nagel et al., 2020; Frantar et al., 2023) and degrading regularity by amplifying perturbations across depth (Lin et al., 2019). We avoid this obstacle by design, using target-independent discrete feature-extraction parameters and fixed structural scaling and gating constants. Target dependence enters strictly through the coefficient matrix W (∆) . Because the Kuhn interpolant is evaluated through exact algebraic identities, the network directly inherits the approximation error bound and regularity guarantees of the unquantized interpolant. Theorem 4.1 formalizes this result before we introduce coefficient quantization in Section 5. 
+
+Theorem 4.1 (Transformer Approximation with Discrete Hidden Weights) . Let 0 < λ ⩽ 1, L > 0,
+
+D := dn , and let f : [0 , 1] d×n → Rd×n have components fpq ∈ C0,λ ([0 , 1] D) satisfying ∥fpq ∥C0,λ ⩽ L
+
+and sharing a common ℓ1-modulus of regularity ω : [0 , D ] → [0 , ∞). For every ε ∈ (0 , 1) , there exists a Transformer T ε : Rd×n → Rd×n such that the following hold. 1. Architecture and exact realization. T ε = Fpost ◦ FSA ◦ Fdiag ◦ FEB is a length 
+
+K = 1 , single-head ( H1 = 1 ) Transformer computing the piecewise-affine Kuhn inter-
+
+7X  
+
+> [0 ,1]
+> d×n
+> FEB
+> {0,1}
+
+XIn                                                        
+
+> (d+n)×n
+> Fdiag
+> {0,±1}
+> diag( X)
+> Drows
+> In(n)
+> 0D×n
+> Drows
+> (2 D+n)×n
+> FSA (1 head)
+> WQ=WK=0,{0,1}
+> residual avg 1
+> n11 ⊤
+> diag( X)
+> (discarded)
+> In
+> 1
+> nX(flt) 1⊤
+> Drows
+> (2 D+n)×n
+> (a) Scale
+> c=nN
+> →NX(flt)
+> (b) Shared HK MLP
+> {0,±1,±12}, int. biases
+> →hN(X(flt) )
+> (c) Coeffs
+> |W(∆)
+> rk |⩽L
+> →Φ(X(flt) )
+> ReLU Gate
+> 2A, −A(A=⌈L⌉)
+> →select token q
+> shared affine + ReLU layer
+> Fpost (depth ∆+2 , width max {W+n, D +n})carried positional code In(identity channels)
+> Tε(X)
+> ∈Rd×n
+> redistrib.
+> {0,1},−A
+> [·]pq =Φ r(X(flt) )
+> Target-independent discrete / integer parameters (exactly representable) Carried Incode Only target-dependent W(∆) (quantized in Sec. 5)
+
+Figure 1: Single-attention-layer, single-head Transformer T ε = Fpost ◦ FSA ◦ Fdiag ◦ FEB in Theorem 4.1. All routing, attention, scaling, HK feature, and gating parameters (slate blue) and carried positional channels 
+
+In (teal) are target-independent and exactly representable. Target dependence enters only through W (∆) 
+
+(coral), the sole parameter family quantized in Section 5, which shares one gating affine layer with the ReLU gate. 
+
+polant [T ε(X)] p,q = Φ (p−1) n+q(X(flt )) for all X ∈ [0 , 1] d×n on the uniform grid of resolution 
+
+N = Θ (D(L/ε )1/λ ) (GN = ( N + 1) D). Its block dimensions, affine-map depths, and widths are summarized in Table 2 (with ∆ ⩽ ⌈log 2 D⌉ + 5 and W ⩽ 8DG N ), following the conventions of Section 3. 2. Approximation and regularity preservation. For every component p ∈ [d] and q ∈ [n],
+
+∥(T ε)pq − fpq ∥L∞([0 ,1] d×n) ⩽ ε, [( T ε)pq ]λ, 1 ⩽ L, 
+
+and for all inputs X, Y ∈ [0 , 1] d×n, T ε preserves the prescribed common ℓ1-modulus: 
+
+|(T ε)pq (X) − (T ε)pq (Y )| ⩽ ω(∥X(flt ) − Y (flt )∥1
+
+).
+
+3. Discrete hidden weights and entrywise bounds. All parameters other than the embedded HK output-coefficient matrix W (∆) ∈ [−L, L ]D×GN are target-independent and take the discrete values listed in Table 2 (with gating offset A := ⌈L⌉). The uniform entrywise magnitude bounds of the embedding, attention, and feedforward blocks satisfy BEB = 1 , BSA = 1 , and 
+
+BF F = max {nN, 2A}.4. Parameter count. The blockwise stored nonzero parameter counts satisfy MEB = d + n =
+
+O(D), MSA = O(D), and MF F = O(D(N + 1) D). For fixed D, L, and λ, the total stored nonzeros therefore scale as Mnz = MEB + MSA + MF F = O(ε−D/λ ), while both MEB and 
+
+MSA remain independent of the target accuracy ε.
+
+Proof sketch. Choosing the grid resolution N = ⌈(D/ 2)( L/ε )1/λ ⌉ = Θ (D(L/ε )1/λ ) ensures that the Kuhn interpolation error is bounded by ε. For the parity-reflected Kuhn triangulation, Hong and Kratsios (2024, Theorem 4.1) guarantees that this interpolant preserves the prescribed modulus 
+
+ω. We realize this interpolant inside the Transformer in three stages (illustrated in Figure 1). 8Table 2: Blockwise dimensions, stored parameter sets, and nonzero counts of T ε in Theorem 4.1 ( D = dn ,
+
+GN = ( N + 1) D , A = ⌈L⌉, ∆ ⩽ ⌈log 2 D⌉ + 5, W ⩽ 8DG N ). Stage labels (a)–(c) match Figure 1.                                                       
+
+> Block Size / Dimensions Stored Weights & Biases Nonzeros
+> Target-independent blocks (exact in the common fixed-point format)
+> FEB (embed) (d+n)×n{0,1}d+n
+> Fdiag (FF) depth 2, width 2 D+n{0,±1}O(D)
+> FSA (attn) 1 head, dim D{0,1}O(D)
+> Fpost (FF) depth ∆+2, (a) Scale & carry: c=nN ,InO(DG N)width max {W+n, D +n}(b) HK (1st): {0,±1}, bias {0,±1, . . . , ±N}
+> (b) HK (inner): {0,±12}, bias 0 (+1 penult.)
+> Gate & redistrib.: {0,1,2A}, bias −A
+> Target-dependent output coefficients (embedded in the gating layer of Fpost )
+> (c) W(∆) D×GNentries in [ −L, L ]⩽DG N
+
+(i) Embedding and diagonalization . Append the fixed one-hot positional code In to X in n auxiliary channels, and let Fdiag place xpq in row ( p − 1) n + q of column q. (ii) Gathering and MLP evaluation .Uniform attention FSA averages the columns to X(flt) /n . Multiplying by nN yields N X(flt) , and the feedforward layers evaluate the HK network identically across all tokens while the auxiliary channels carry the positional code. (iii) Gating and output routing . Since every token receives the full D-dimensional MLP output, the network uses the carried positional code to route the correct components to each token. Adding an offset A = ⌈L⌉ allows a ReLU gate to retain the entries assigned to token q while zeroing out all others. The final affine layer subtracts A and redistributes these entries, recovering the d × n matrix of interpolant values exactly: [ T ε(X)] p,q = Φ (p−1) n+q(X(flt) ). Lemma C.5 establishes this exact output identity, transferring both the Hölder bound and modulus preservation to T ε. Appendices C and D provide the parameter matrices and complete proofs. 
+
+Remark 4.2 (Compatibility with residual feedforward layers) . The feedforward blocks in our construction do not include skip connections around intermediate ReLU layers. If an architectural formulation strictly requires residual connections across every hidden layer, the technique of Jiao et al. (2026, Lemma A.1) can embed any token-wise network into strictly residual layers. Because this transformation introduces only auxiliary weights in {0, ±1}, it preserves our discrete parameter set without requiring higher precision, altering only the width and depth constants. 
+
+# 5 Finite-Precision Approximation and Regularity 
+
+With all hidden and routing weights restricted to discrete sets and the scaling and gating constants determined by ( n, N, L ) in Theorem 4.1, only the target-dependent coefficient matrix 
+
+W (∆) remains to be quantized. While direct quantization controls uniform error, preserving output 9regularity also requires controlling how coefficient perturbations amplify the ℓ1-Hölder seminorm. Section 5.1 analyzes this amplification and introduces pre-quantization coefficient contraction to retain the target bound L, and Section 5.2 converts these bounds into uniform fixed-point storage guarantees (Theorem 5.2 and Corollary 5.4). 
+
+5.1 Regularity Bounds for Coefficient Perturbations 
+
+For a target component f , let ak = f (vk) be the nodal value at grid node vk, and let qk
+
+be a quantized coefficient with error ek = qk − ak. The perturbation on the Kuhn interpolant is EN := ∑GN 
+
+> k=1
+
+ekhk,N . While the partition of unity immediately bounds the uniform error by 
+
+∥E N ∥∞ ⩽ δ when |ek| ⩽ δ, bounding the ℓ1-Hölder seminorm requires controlling gradients across Kuhn simplices. Lemma 5.1 establishes these bounds and tracks the preserved regularity after multiplying the coefficients by 1 − ρ before quantization. 
+
+Lemma 5.1 (Uniform and Hölder Bounds under Coefficient Perturbations) . Fix N ∈ N+ and 
+
+0 < λ ⩽ 1. For any coefficient errors |ek| ⩽ δ with δ ⩾ 0, the perturbation EN := ∑GN 
+
+> k=1
+
+ekhk,N on 
+
+[0 , 1] D satisfies 
+
+∥E N ∥∞ ⩽ δ, [EN ]λ, 1 ⩽ 2δN λ. (2) 
+
+Let L > 0, ∥f ∥C0,λ ([0 ,1] D ) ⩽ L, and let Φ = ∑GN 
+
+> k=1
+
+akhk,N with ak = f (vk), and let η ⩾ 0 satisfy 
+
+∥Φ − f ∥∞ ⩽ η. If 0 ⩽ ρ < 1 and the perturbed coefficients qk satisfy |qk| ⩽ L and |qk − (1 − ρ)ak| ⩽ δ,then Φq := ∑GN 
+
+> k=1
+
+qkhk,N satisfies 
+
+∥Φq∥∞ ⩽ L, 
+
+∥Φq − f ∥∞ ⩽ η
+
+︸︷︷︸ 
+
+> interpolation error
+
++ ρL 
+
+︸︷︷︸ 
+
+> contraction cost
+
++ δ︸︷︷︸ 
+
+> coefficient perturbation
+
+, (3) [Φ q]λ, 1 ⩽ (1 − ρ)L
+
+︸ ︷︷ ︸
+
+> contracted seminorm
+
++ 2δN λ
+
+︸ ︷︷ ︸ 
+
+> seminorm perturbation
+
+. (4) Figure 2 illustrates the geometric intuition behind Lemma 5.1: direct quantization can steepen local slopes. Consecutive vertices of a Kuhn simplex are only 1 /N apart in one coordinate, so perturbing coefficients by at most δ can shift an edge difference by up to 2 δ and steepen the edge slope by up to 2 δN . Combining this slope bound with ∥E N ∥∞ ⩽ δ yields the 2 δN λ seminorm penalty in (2), leaving the uncontracted case ( ρ = 0) with only the relaxed bound [Φ q]λ, 1 ⩽ L + 2 δN λ.Pre-contraction resolves this issue. Scaling the coefficients by 1 − ρ lowers the base seminorm bound to (1 − ρ)L, leaving a margin ρL that absorbs the penalty whenever 2 δN λ ⩽ ρL . The cost is a uniform bias of at most ρL in (3). Corollary 5.4 keeps this bias at ρL = η ⩽ ε/ 3 and chooses enough fractional bits in Section 5.2 so that 2 δN λ ⩽ η.10 (a) Uncontracted ( ρ = 0 )            
+
+> Interpolant value
+> vkvk+1
+> grid spacing 1/N
+> −δ
+> ak
+> +δ
+> ak+1
+> Φq : slope  L + 2 δN
+> Φ: slope L
+> Slope penalty: +2 δN
+> Exceeds target bound L
+> [Φ q]λ, 1≤L+ 2 δN λ(bound > L )
+
+(b) Pre-contraction by 1 − ρ                        
+
+> vkvk+1
+> grid spacing 1/N
+> original Φ(slope L)
+> −δ
+> +δ
+> bias cost
+> ≤ρL
+> slope margin ρL
+> (1 −ρ)Φ : slope (1 −ρ)L
+> Φq(slope ≤L)Margin ρL absorbs 2δN λ
+> Uniform bias cost ≤ρL
+> [Φ q]λ, 1≤(1 −ρ)L+ 2 δN λ≤L
+
+Figure 2: Schematic worst-case coefficient perturbations ( |ek| ⩽ δ) along a Kuhn simplex edge of spacing 1/N , illustrating Lemma 5.1 for λ = 1. (a) Without contraction ( ρ = 0), opposite-sign perturbations ±δ raise the edge slope by up to 2 δN , leaving only [Φ q ]λ, 1 ⩽ L + 2 δN λ. (b) Pre-contracting by 1 − ρ creates a slope margin ρL that absorbs 2 δN λ whenever 2 δN λ ⩽ ρL , preserving [Φ q ]λ, 1 ⩽ L at uniform bias cost at most ρL .
+
+5.2 Uniform Fixed-Point Quantization and Storage Bounds 
+
+Building on the perturbation bounds of Section 5.1, we quantize the output coefficients on a uniform fixed-point grid and derive bit-width bounds for stored parameters. Given a dynamic range bound R > 0 and a fractional-bit budget s ∈ N+, define 
+
+Ds(R) := 2 −sZ ∩ [−R, R ] = {2−sk : k ∈ Z, |k| ⩽ ⌊2sR⌋}, (5) which contains at most 2 s+1 (R + 1) rational points. For any scalar value z ∈ [−R, R ], truncation toward zero is defined by 
+
+Qs(z) := 2 −s sgn( z)⌊2s|z|⌋, sgn(0) = 0 . (6) By definition, the quantized value satisfies Qs(z) ∈ D s(R), |Qs(z)| ⩽ |z|, and |Qs(z) − z| < 2−s.This guarantees that the truncation error on every quantized coefficient is bounded by 2 −s, directly matching the perturbation tolerance δ analyzed in Lemma 5.1. 
+
+Common fixed-point format. Let Θ val (T ) denote the collection of all scalar parameters in T .When these parameters take values in Dsfp (B) for a dynamic range bound B ⩾ 1, each entry requires at most w = 1 + sfp + ⌈log 2(B + 1) ⌉ bits, covering one sign bit, sfp fractional bits, and the necessary dynamic range. Storing the Mnz (T ) nonzero parameters thus requires Bits val (T ) = Mnz (T )w bits, representing the storage footprint of the parameter values without structural indexing overhead. Applying this quantization scheme to Theorem 4.1 yields our main finite-precision approximation 11 guarantee. 
+
+Theorem 5.2 (Finite-Precision Transformer Approximation with Controlled Regularity Bounds) .
+
+Let D = dn , L > 0, and 0 < λ ⩽ 1. Let f : [0 , 1] d×n → Rd×n have components fpq satisfying 
+
+∥fpq ∥C0,λ ⩽ L under row-major flattening. For 0 < ε < 1, set 
+
+η = ε
+
+2 , N =
+
+⌈ D
+
+2
+
+( 2Lε
+
+)1/λ ⌉
+
+, sfp =
+
+⌈
+
+log 2
+
+2
+
+ε
+
+⌉
+
+. (7) 
+
+Quantizing the output coefficients in Theorem 4.1 as Qfp  
+
+> rk
+
+= Qsfp (fr(vk)) yields a finite-precision Transformer T fp  
+
+> ε
+
+satisfying the following properties. 1. Approximation and regularity. For every p ∈ [d] and q ∈ [n], ∥(T fp  
+
+> ε
+
+)pq − fpq ∥L∞ ⩽ ε,
+
+∥(T fp  
+
+> ε
+
+)pq ∥L∞ ⩽ L, and [( T fp  
+
+> ε
+
+)pq ]λ, 1 ⩽ L + τε with τε := 2 1−sfp N λ.2. Common fixed-point representation. All scalar parameters satisfy Θval (T fp  
+
+> ε
+
+) ⊆ 2−sfp Z ∩
+
+[−Bε, B ε] and admit representations of a common bit-width wε = 1 + sfp + ⌈log 2(Bε + 1) ⌉,where Bε = max {nN, 2⌈L⌉} .3. Complexity orders. 
+
+Mnz (T fp  
+
+> ε
+
+) = O(ε−D/λ ), wε = O(log(1 /ε )) , Bits val (T fp  
+
+> ε
+
+) = O(ε−D/λ log(1 /ε )) .
+
+Remark 5.3 (Uniform format versus layer-wise codebook encoding) . Theorem 5.2 places all parameters in one global fixed-point format for uniform accounting. The construction also admits an optional layer-wise codebook encoding (Proposition D.1): the target-independent hidden feature and attention weights require at most two code bits per entry in layer-specific codebooks, while 
+
+c = nN and A = ⌈L⌉ can be value-shared. Only the first-layer grid biases and output coefficients require higher resolution, a split related in spirit to mixed-precision quantization. While Theorem 5.2 controls uniform error with a fractional-bit count sfp ≍ log 2(1 /ε ), direct truncation leaves a seminorm-perturbation bound τε = 2 1−sfp N λ = Θ(1) (Appendix D.3), so the target bound L is no longer guaranteed. Retaining the exact bound L rather than the relaxed bound 
+
+L + τε requires absorbing this perturbation. By combining the coefficient contraction of Lemma 5.1 with roughly twice the fractional bits, Corollary 5.4 restores the bound L without changing the asymptotic parameter count or storage orders. 
+
+Corollary 5.4 (Quantized Approximation Preserving the Target Hölder Bound) . Under the Hölder assumptions of Theorem 4.1, fix 0 < ε < 1 and set 
+
+η = min {ε, L }
+
+3 , ρ = ηL , N =
+
+⌈ D
+
+2
+
+( Lη
+
+)1/λ ⌉
+
+, sfp =
+
+⌈
+
+log 2
+
+( 2N λ
+
+η
+
+)⌉ 
+
+.
+
+12 Quantizing the contracted coefficients as Q(ρ, fp)  
+
+> rk
+
+= Qsfp ((1 − ρ)fr(vk)) produces a finite-precision Transformer T (ρ, fp)  
+
+> ε
+
+whose components satisfy 
+
+∥(T (ρ, fp)  
+
+> ε
+
+)pq − fpq ∥L∞ ⩽ ε, [( T (ρ, fp)  
+
+> ε
+
+)pq ]λ, 1 ⩽ L, ∥(T (ρ, fp)  
+
+> ε
+
+)pq ∥L∞ ⩽ (1 − ρ)L
+
+for all p ∈ [d] and q ∈ [n]. This parameter schedule uses sfp = 2 log 2(1 /ε ) + O(1) fractional bits and preserves the same proved upper-bound orders: 
+
+Mnz (T (ρ, fp)  
+
+> ε
+
+) = O(ε−D/λ ), wε = O(log(1 /ε )) , Bits val (T (ρ, fp)  
+
+> ε
+
+) = O(ε−D/λ log(1 /ε )) .
+
+Remark 5.5 (Storage lower bound) . For fixed D, L, and λ, metric-entropy bounds for the Hölder ball BL := {f : [0 , 1] D → R : ∥f ∥C0,λ ⩽ L} (Kolmogorov and Tikhomirov, 1959) imply that any fixed rule mapping bit strings to approximating functions (a fixed decoder in the sense of Ou et al. (2024), such as a fixed-architecture quantized network) requires Ω( ε−D/λ ) bits in the worst case to approximate every f ∈ B L within L∞ error ε (Ou et al., 2024; Mao and Xu, 2026); the same bound extends to matrix-valued targets (Appendix D.3). In our construction, for fixed ( d, n, L, λ ) and prescribed ε, the architecture and active parameter slots are target-independent. Encoding these 
+
+O(ε−D/λ ) parameters in a fixed order (including zero output coefficients, so no positional indices are stored) uses O(ε−D/λ log(1 /ε )) bits in total. Both Theorem 5.2 and Corollary 5.4 therefore match the worst-case lower bound up to a log(1 /ε ) factor, with Corollary 5.4 additionally preserving the bound L.Structural assumptions can still improve constructive bounds. For example, Yun et al. (2020, Section 4.4) obtain an n!-fold reduction in parameter count from permutation equivariance relative to a flattened residual-network construction under Lp approximation (1 ⩽ p < ∞). Reducing the worst-case storage exponent in 1 /ε , however, requires a target class with a lower metric-entropy exponent (Mao and Xu, 2026). 
+
+# 6 Nonparametric Regression with Finite-Precision Transformers 
+
+We now study the statistical performance of the finite-precision Transformer class constructed above. 
+
+Regression model. Let ( Xi, Y i)mi=1 be i.i.d. pairs in [0 , 1] d×n × Rd×n generated by 
+
+Y i = f 0(Xi) + ξi, i = 1 , . . . , m. (8) 13 Fix L > 0 and λ ∈ (0 , 1], and assume that each component of the unknown regression function 
+
+f 0 : [0 , 1] d×n → Rd×n satisfies ∥(f0)pq ∥C0,λ ⩽ L. The noise matrices ξi ∈ Rd×n are conditionally mean-zero and sub-Gaussian with parameter σ2 under the Frobenius inner product: 
+
+E[ξi | Xi] = 0d×n, E[exp (⟨u, ξi⟩F
+
+) | Xi
+
+] ⩽ exp 
+
+( σ2
+
+2 ∥u∥2
+
+> F
+
+)
+
+a.s. , ∀u ∈ Rd×n. (9) We evaluate predictors using the squared Frobenius loss ℓ(T ; X, Y ) := ∥T (X)−Y ∥2 
+
+> F
+
+. The prediction performance is measured by the population risk ∥T −f 0∥2  
+
+> L2(PX)
+
+:= EX ∥T (X) − f 0(X)∥2 
+
+> F
+
+evaluated on an independent test covariate X ∼ PX , with empirical risk 1
+
+> m
+
+∑mi=1 ∥T (Xi) − Y i∥2 
+
+> F
+
+on the training sample. 
+
+Structured finite-precision hypothesis class. For grid resolution N ∈ N+ and fractional precision s ∈ N+, we define a finite hypothesis class TN,s of quantized Transformers by separating the parameters of Section 4 into fixed structural components and variable discrete entries: • Fixed structural blocks. The prefix FSA ◦ F diag ◦ F EB and the scaling and gating constants (nN , 2 A, −A with A = ⌈L⌉) inside Fpost are fixed to their constructive values (allowing the prefix to vary over its discrete sets adds only O(D) to log |T N,s |). • Variable discrete parameters. Within Fpost , an internal configuration ϑ ∈ P N,s specifies (i) the active hidden weights on the support MN (|M N | ⩽ MF F = O(DG N )), taking values in {0, ±1} in the first hidden layer and {0, ±1/2} in internal hidden layers, and (ii) the first-layer grid biases in {− N, . . . , N }, while the output matrix Q varies in Ds(L)D×GN with 
+
+Ds(L) = 2 −sZ ∩ [−L, L ]. The finite set PN,s contains the constructive choice ϑ⋆N .Let T ϑ,Q denote the resulting Transformer, and append the elementwise clipping operator Π A(z) := min {A, max {− A, z }} to keep predictions in [ −A, A ]d×n. The resulting finite-precision hypothesis class is 
+
+TN,s := {ΠA ◦ T ϑ,Q : ϑ ∈ P N,s , Q ∈ D s(L)D×GN }. (10) 
+
+Theorem 6.1 (Nonparametric Regression with Quantized Transformers) . In the regression setting above, let the sample size be m ⩾ 2. For the class TNm,s m in (10) , choose grid resolution Nm := 
+
+⌈ D 
+
+> 2
+
+( m 
+
+> log( em )
+
+) 12λ+D ⌉ and fractional-bit count sm := ⌈ λ 
+
+> 2λ+D
+
+log 2 m⌉. Then any measurable empirical risk minimizer ˆT m ∈ T Nm,s m for the squared Frobenius loss satisfies 
+
+E
+
+∥∥∥ ˆT m − f 0
+
+∥∥∥2  
+
+> L2(PX)
+
+= O
+
+( log( em )
+
+m
+
+) 2λ
+
+> 2λ+D
+
+ . (11) The unconstrained ERM in Theorem 6.1 need not preserve the Hölder bound L of Corollary 5.4. 14 Imposing this bound retains the risk upper-bound order. 
+
+Proposition 6.2 (Regularity-Constrained Empirical Risk Minimization) . In the setting of Theo-rem 6.1, retain Nm and set 
+
+cD,L,λ := max 
+
+> {
+
+0, log 2 
+
+> (
+
+21−λ(D + 2) 2λ
+
+LD λ
+
+> )}
+
+, s′ 
+
+> m
+
+:=  
+
+> ⌈
+
+2λ
+
+2λ + D log 2 m + cD,L,λ 
+
+> ⌉
+
+.
+
+Define 
+
+Hm := {T ∈ T Nm,s ′ 
+
+> m
+
+: [( T )pq ]λ, 1 ⩽ L and ∥(T )pq ∥L∞ ⩽ L for all p ∈ [d], q ∈ [n]}.
+
+Then Hm is nonempty and s′ 
+
+> m
+
+= O(log m) for fixed (D, L, λ ). Any measurable empirical risk minimizer ˜T m ∈ H m for the squared Frobenius loss satisfies (11) with ˆT m replaced by ˜T m.
+
+Remark 6.3 (Convergence rate, complexity balance, and metric scope) . Whereas continuous analyses bound capacity via metric entropy or VC-dimension over real parameter sets (He et al., 2026; Jiao et al., 2026; Lai and Sun, 2026), our fixed-point parameterization yields finite classes with log |H m| ⩽ log |T Nm,s ′ 
+
+> m
+
+| = O(DG Nm log m) for fixed ( D, L, λ ). For the constructive comparison element in Theorem 6.1, the fractional precision sm keeps the truncation error negligible relative to the spatial interpolation error at resolution Nm, while balancing the approximation error against the discrete capacity term m−1 log |T Nm,s m | produces the logarithmic factor in (11). The resulting risk upper bound matches the classical λ-Hölder minimax exponent (Stone, 1982) up to a logarithmic factor, as in the real-valued analysis of Lai and Sun (2026). In Proposition 6.2, coefficient contraction at precision s′ 
+
+> m
+
+= O(log m) yields a comparison element in Hm with error O(N −λm ), retaining the same approximation and complexity orders (Appendix E.4). The bound L is preserved in the ℓ1 metric. The Euclidean target assumption implies the ℓ1
+
+bound required by the HK interpolant. Conversely, since ∥x∥1 ⩽ √D ∥x∥2, any T ∈ H m satisfying [( T )pq ]λ, 1 ⩽ L also satisfies the Euclidean Hölder bound |(T )pq |C0,λ ⩽ Dλ/ 2L. The Hölder exponent 
+
+λ is unchanged, while the guaranteed Euclidean constant grows by Dλ/ 2.
+
+# 7 Conclusion 
+
+This paper establishes explicit approximation and regularity-preservation guarantees for finite-precision Transformers approximating matrix-valued C0,λ targets. By embedding Kuhn interpolants into a single-attention-layer architecture with discrete hidden weights, our construction achieves uniform error ε using O(ε−D/λ ) nonzero parameters and a common O(log(1 /ε ))-bit fixed-point format, while preserving the prescribed ℓ1-Hölder bound L. Pre-quantization coefficient contraction absorbs the N λ-amplification of perturbations without increasing asymptotic parameter or bit 15 complexity. For nonparametric regression, empirical risk minimization over this structured finite-precision class matches the classical Hölder minimax exponent up to a logarithmic factor, including when constrained to satisfy the bound L.While our analysis focuses on stored parameter precision under exact evaluation and uniform attention, natural directions for future work include (i) extending guarantees to full-network activa-tion quantization, (ii) obtaining comparable approximation, bit-width, and regularity guarantees with content-adaptive attention, and (iii) developing computationally tractable estimators for the structured finite-precision class with risk bounds comparable to those of exact empirical risk minimization. 
+
+# References 
+
+Jinwoo Baek. Numerical fragility in Transformers: A layer-wise theory for risk estimation and selective stabilization. In Proceedings of The 29th International Conference on Artificial Intelligence and Statistics , volume 300 of Proceedings of Machine Learning Research , pages 4987–4995. PMLR, 2026. URL https://proceedings.mlr.press/v300/baek26a.html .Stanislav Budzinskiy, Wenyi Fang, Longbin Zeng, and Philipp Petersen. Numerical stability analysis of large language models. arXiv preprint arXiv:2503.10251 , 2025. URL https://arxiv.org/ abs/2503.10251 .Sayak Chakrabarti, Toniann Pitassi, and Josh Alman. Every bit counts: A theoretical study of precision-expressivity tradeoffs in quantized Transformers. arXiv preprint arXiv:2602.02707 , 2026. URL https://arxiv.org/abs/2602.02707 .Yukun Ding, Jinglan Liu, Jinjun Xiong, and Yiyu Shi. On the universal approximability and complexity bounds of quantized ReLU neural networks. In 7th International Conference on Learning Representations , 2019. URL https://openreview.net/forum?id=SJe9rh0cFX .Guhao Feng, Kai Yang, Yuntian Gu, Xinyue Ai, Shengjie Luo, Jiacheng Sun, Di He, Zhenguo Li, and Liwei Wang. How numerical precision affects arithmetical reasoning capabilities of LLMs. In Findings of the Association for Computational Linguistics: ACL 2025 , pages 46–85. Association for Computational Linguistics, 2025. doi: 10.18653/v1/2025.findings-acl.3. URL 
+
+https://aclanthology.org/2025.findings-acl.3/ .Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. GPTQ: Accurate quantization for generative pre-trained transformers. In The Eleventh International Conference on Learning Representations , 2023. URL https://openreview.net/forum?id=tcbBPnfwxS .16 Takashi Furuya, Davide Murari, and Carola-Bibiane Schönlieb. Approximation theory for Lipschitz continuous Transformers. arXiv preprint arXiv:2602.15503 , 2026. URL https://arxiv.org/ abs/2602.15503 .Ingo Gühring and Mones Raslan. Approximation rates for neural networks with encodable weights in smoothness spaces. Neural Networks , 134:107–130, 2021. doi: 10.1016/j.neunet.2020.11.010. URL https://doi.org/10.1016/j.neunet.2020.11.010 .Xin He, Yuling Jiao, Xiliang Lu, and Jerry Zhijian Yang. Approximation error upper and lower bounds for Hölder class with Transformers. In Proceedings of the 43rd International Conference on Machine Learning , Proceedings of Machine Learning Research. PMLR, 2026. URL https: //openreview.net/forum?id=mWBxEAq9lv . arXiv:2605.07463. Ruiyang Hong and Anastasis Kratsios. Bridging the gap between approximation and learning via optimal approximation by ReLU MLPs of maximal regularity. arXiv preprint arXiv:2409.12335 ,2024. URL https://arxiv.org/abs/2409.12335 .Jerry Yao-Chieh Hu, Mingcheng Lu, Yi-Chen Lee, and Han Liu. Transformer approximations from ReLUs. arXiv preprint arXiv:2604.24878 , 2026. URL https://arxiv.org/abs/2604.24878 .Yuling Jiao, Yanming Lai, Defeng Sun, Yang Wang, and Bokai Yan. Approximation bounds for Transformer networks with application to regression. In Proceedings of the 43rd International Conference on Machine Learning , Proceedings of Machine Learning Research. PMLR, 2026. URL 
+
+https://openreview.net/forum?id=u7qkL3ryE4 .Tokio Kajitsuka and Issei Sato. Are Transformers with one layer self-attention using low-rank weight matrices universal approximators? In The Twelfth International Conference on Learning Repre-sentations , 2024. URL https://openreview.net/forum?id=nJnky5K944 . arXiv:2307.14023. A. N. Kolmogorov and V. M. Tikhomirov. ε-entropy and ε-capacity of sets in function spaces. 
+
+Uspekhi Matematicheskikh Nauk , 14(2):3–86, 1959. English translation in Selected Works of A. N. Kolmogorov, Vol. III , ed. A. N. Shiryayev, pp. 86–170, Springer, 1993. Harold W. Kuhn. Some combinatorial lemmas in topology. IBM Journal of Research and Devel-opment , 4(5):518–524, 1960. doi: 10.1147/rd.45.0518. URL https://doi.org/10.1147/rd.45. 0518 .Yanming Lai and Defeng Sun. Standard Transformers achieve the minimax rate in nonparametric regression with Cs,λ targets. arXiv preprint arXiv:2602.20555 , 2026. URL https://arxiv.org/ abs/2602.20555 .17 Ji Lin, Chuang Gan, and Song Han. Defensive quantization: When fragile meets robust. In 7th International Conference on Learning Representations , 2019. URL https://openreview.net/ forum?id=ryetZ20ctX .Tong Mao and Jinchao Xu. Do neural networks really beat the curse of dimensionality? A bit-complexity view. arXiv preprint arXiv:2608.01357 , 2026. URL https://arxiv.org/abs/2608. 01357 .William Merrill and Ashish Sabharwal. A logic for expressing log-precision Transformers. In 
+
+Advances in Neural Information Processing Systems , volume 36, pages 35787–35812, 2023a. URL 
+
+https://openreview.net/forum?id=uR8TtWCIsr .William Merrill and Ashish Sabharwal. The parallelism tradeoff: Limitations of log-precision Transformers. Transactions of the Association for Computational Linguistics , 11:531–545, 2023b. doi: 10.1162/tacl_a_00562. URL https://doi.org/10.1162/tacl_a_00562 .Markus Nagel, Rana Ali Amjad, Mart van Baalen, Christos Louizos, and Tijmen Blankevoort. Up or down? Adaptive rounding for post-training quantization. In Proceedings of the 37th International Conference on Machine Learning , volume 119 of Proceedings of Machine Learning Research , pages 7197–7206. PMLR, 2020. URL https://proceedings.mlr.press/v119/nagel20a.html .Franz Nowak, Ryan Cotterell, and Reda Boumasmoud. A compositional theory of causally masked Transformers. arXiv preprint arXiv:2607.26988 , 2026. URL https://arxiv.org/abs/2607. 26988 .Weigutian Ou, Philipp Schenkel, and Helmut Bölcskei. Three quantization regimes for ReLU networks. arXiv preprint arXiv:2405.01952 , 2024. doi: 10.48550/arXiv.2405.01952. URL 
+
+https://arxiv.org/abs/2405.01952 .Charbel Sakr, Jungwook Choi, Zhuo Wang, Kailash Gopalakrishnan, and Naresh Shanbhag. Analyt-ical guarantees on numerical precision of deep neural networks. In Proceedings of the 34th Interna-tional Conference on Machine Learning , volume 70 of Proceedings of Machine Learning Research ,pages 3007–3016. PMLR, 2017. URL https://proceedings.mlr.press/v70/sakr17a.html .Charles J. Stone. Optimal global rates of convergence for nonparametric regression. The Annals of Statistics , 10(4):1040–1053, 1982. doi: 10.1214/aos/1176345969. URL https://doi.org/10. 1214/aos/1176345969 .Kevin Xu and Issei Sato. On expressive power of looped Transformers: Theoretical analysis and enhancement via timestep encoding. In Proceedings of the 42nd International Conference on 
+
+18 Machine Learning , volume 267 of Proceedings of Machine Learning Research , pages 69613–69646. PMLR, 2025. URL https://proceedings.mlr.press/v267/xu25x.html .Dmitry Yarotsky. Error bounds for approximations with deep ReLU networks. Neural Networks , 94: 103–114, 2017. doi: 10.1016/j.neunet.2017.07.002. URL https://doi.org/10.1016/j.neunet. 2017.07.002 .Chulhee Yun, Srinadh Bhojanapalli, Ankit Singh Rawat, Sashank J. Reddi, and Sanjiv Kumar. Are Transformers universal approximators of sequence-to-sequence functions? In The Eighth International Conference on Learning Representations , 2020. URL https://openreview.net/ forum?id=ByxRM0Ntvr .19 A Notation Reference and Architectural Conventions 
+
+Tables 3, 4, and 5 collect the main notation used throughout the paper. Each entry includes the symbol, its type or dimensions, a brief description, and the section or equation where it is first defined. 
+
+Table 3: Notation reference, Part I: dimensions, matrix operations, and function spaces. 
+
+Symbol Type / Dimension Description & First Definition Matrix spaces and representations 
+
+d, n ; D N+ Token dimension, sequence length, and flattened dimension D = dn (§3) 
+
+X Rd×n Input token matrix in [0 , 1] d×n (§3) 
+
+X(flt) Rdn Row-major flattening 
+
+˜X R(d+n)×n Augmented input, (12) 
+
+Z R(2 dn +n)×n Intermediate output of F F F, 1
+
+∥g∥L∞,ℓ ∞(Ω) scalar Supremum of the entrywise maximum norm on Ω (§C.4) 
+
+ui RD i-th standard unit basis vector in RD , (20) 
+
+In Rn×n Fixed one-hot positional code block appended to the input (12) diag( X) Rdn ×n Vertical stack of the diagonal blocks diag( Xi, :), 
+
+i ∈ [d] (Lemma C.1) 
+
+Function spaces and regularity 
+
+C0,λ (Ω) Banach space Hölder space, (1) [g]λ, 1 seminorm Hölder seminorm on [0 , 1] D using the ℓ1 metric (§3) 
+
+ω [0 , τ ] → [0 , ∞) Modulus of regularity for τ ⩾ diam ℓ1 (Ω) (Def. 3.1) 
+
+Sets and asymptotic notation 
+
+|S| N Cardinality of a finite set S (§3) 
+
+O(·) asymptotic bound Asymptotic upper bound: |an| ⩽ C|bn| for constant C > 0 (§3) Θ( ·), ≍ asymptotic order Same-order scaling: c1|bn| ⩽ |an| ⩽ c2|bn| for constants c1, c 2 > 0 (§3) 
+
+20 Table 4: Notation reference, Part II: Transformer architecture and the Kuhn-triangulation MLP. 
+
+Symbol Type / Dimension Description & First Definition Transformer architecture 
+
+FF F Rdin ×n → Rdout ×n Feedforward block (column-wise) 
+
+F(k) 
+
+> SA
+
+Rdk ×n → Rdk ×n Self-attention layer with skip connection 
+
+FEB Rdin ×n → Rd0×n Affine embedding layer 
+
+T Rdin ×n → Rdout ×n Full Transformer 
+
+K N+ Transformer length; number of self-attention stages 
+
+din , d k, d out N+ Channel dimensions in dim( T ) = ( din , d 0, . . . , d K , d out ), k = 0 , . . . , K Rk, Wk N+ Affine-map depth and maximum hidden width of F (k) 
+
+> F F
+
+, k = 0 , . . . , K Hk, Sk N+ Number of heads and head size of F (k)
+
+> SA
+
+,
+
+k = 1 , . . . , K BEB , B F F , B SA [0 , ∞) Weight bounds (embedding, FF, SA) 
+
+MEB , M F F , M SA ;
+
+Mnz 
+
+N Blockwise and total stored-nonzero counts (§3, §4, §5.2) Θval (T ) set Set of stored scalar parameter values in T (§5.2) Bits val (T ) N Total bit count of stored scalar parameter values (§5.2) 
+
+w N+ Uniform fixed-point bit-width per scalar (§5.2) 
+
+sfp N+ Fractional-bit count for dyadic quantization (§5.2, Theorem 5.2) 
+
+A N+ Gating constant ⌈L⌉, (17) 
+
+σR R → R⩾0 ReLU activation 
+
+σS Rn×n → (0 , 1] n×n Column-wise softmax, ( σS (A)) ij = eAij 
+
+∑nk=1 eAkj 
+
+Kuhn-triangulation MLP (Theorem B.1, Prop. B.2) 
+
+Φ, ˜Φ; Φ, ˜Φ RD → R; RD → RD Global ReLU realizations of the scalar and vector-valued final-/integer-grid HK approximants. Their Kuhn-hat identities are used on [0 , 1] D and [0 , N ]D , respectively Φr , ˜Φr RD → R Scalar components of Φ, ˜Φ (vector-valued stacking convention in §B.1) ∆ N+, ∆ − 1 ⩽ ⌈log 2 D⌉ + 4 Affine-map count; Hong–Kratsios depth is ∆ − 1
+
+W N+, ⩽ 8D(N + 1) D Width of the Kuhn-triangulation MLP 
+
+wℓ (1 ⩽ ℓ ⩽ ∆ − 1) N+, wℓ ⩽ W Width of hidden layer ℓ (§3) 
+
+N N+ Grid parameter, N = Θ( D(L/ε )1/λ )
+
+21 Symbol Type / Dimension Description & First Definition 
+
+GN N+, ( N + 1) D Number of Kuhn-hat functions at grid resolution N (vector-valued stacking convention in §B.1) 
+
+vk [0 , 1] D Grid vertices vk ∈ { 0, 1/N, . . . , 1}D ,
+
+k = 1 , . . . , G N (§3) 
+
+W (1) Rw1×D , w1 ⩽ W Stored first-layer weights, entries in {0, ±1}
+
+W (ℓ) (2 ⩽ ℓ ⩽ ∆ − 1) Rwℓ×wℓ−1 , wℓ ⩽ W HK internal hidden weights, entries in 
+
+{0, ±1/2}
+
+W (∆) RD×(N +1) D
+
+Coefficient matrix over Kuhn hat functions, max r,k |W (∆)  
+
+> r,k
+
+| ⩽ L
+
+b(1) Rw1 First-layer biases, entries in {0, ±1, . . . , ±N }
+
+b(ℓ) (2 ⩽ ℓ ⩽ ∆ − 1) Rwℓ , wℓ ⩽ W Comparison biases zero; HK penultimate hidden biases +1 (Prop. B.2) 
+
+b(∆) RD MLP output bias (= 0)ˆhk [0 , N ]D → [0 , 1] Integer-grid Kuhn hat function ˆh [0 , N ]D → [0 , 1] GN Vector of integer-grid Kuhn hat functions (vector-valued stacking convention in §B.1) 
+
+hk,N ; hN [0 , 1] D → [0 , 1]; [0 , 1] D → [0 , 1] GN
+
+Kuhn hat function and stacked hat vector on the final domain [0 , 1] D , hk,N (x) = ˆhk(N x)
+
+Table 5: Notation reference, Part III: FNN-to-Transformer conversion, self-attention, and generalization. 
+
+Symbol Type / Dimension Description & First Definition FNN-to-Transformer conversion (§C) 
+
+Fdiag = FF F, 1 =
+
+F(0) 
+
+> F F
+
+R(d+n)×n → R(2 dn +n)×n Diagonalization block (Lemma C.1) 
+
+FSA = F(1)  
+
+> SA
+
+R(2 dn +n)×n → R(2 dn +n)×n Gathering SA (Lemma C.2) 
+
+T Rd×n → Rd×n Converted Transformer, length K = 1 (Lemma C.5) 
+
+T fp  
+
+> ε
+
+Rd×n → Rd×n Finite-precision Transformer with direct truncation (Theorem 5.2) 
+
+T (ρ, fp)  
+
+> ε
+
+Rd×n → Rd×n Finite-precision Transformer with coefficient contraction (Corollary 5.4) 
+
+Fpost = F(1)  
+
+> F F
+
+R(2 dn +n)×n → Rd×n Post-attention feedforward block (Lemma C.4) 
+
+Self-attention weights (Lemma C.2) 
+
+W Q, W K Rdn ×(2 dn +n) Query/Key matrices (= 0)
+
+W V Rdn ×(2 dn +n) Value matrix, entries in {0, 1}
+
+W O R(2 dn +n)×dn Output matrix, entries in {0, 1}
+
+22 Symbol Type / Dimension Description & First Definition Generalization (§6) 
+
+F finite set Data-independent function class in Theorem E.1 
+
+T ϑ,Q Rd×n → Rd×n Transformer parameterized by internal configuration ϑ and output matrix Q (§6, (10); §E.3) 
+
+TN,s finite set Clipped structured finite-precision Transformer class {ΠA ◦ T ϑ,Q } (§6, (10)) 
+
+ϑ; ϑ⋆N ∈ P N,s Internal parameter configuration and constructive choice (§6, §E.3) 
+
+PN,s finite set Finite set of allowable internal parameter configurations (§6, (10); §E.3) 
+
+Q; Q⋆ Ds(L)D×GN Discrete output matrix and truncated constructive matrix (§6, Lemma E.3) 
+
+Qs R → 2−sZ Deterministic dyadic quantizer truncating toward zero, (6) 
+
+Ds(R) ⊂ [−R, R ] Fixed-point codebook 2 −sZ ∩ [−R, R ] (§5.2, (5)) 
+
+Nm, s m N+, N+ Balanced grid resolution and fractional-bit count schedules (Theorem 6.1) 
+
+GNm N+ Grid cardinality ( Nm + 1) D
+
+MN , |M N | set, N Support of nonzero hidden MLP weights, and its cardinality (§6, §E.3) 
+
+Mbias ,N N Number of first-layer grid biases (§E.3) ΠA R → [−A, A ] Componentwise clipping map with A = ⌈L⌉ (§6, §E.3) 
+
+T ∗; T ⋆ ∈ F ; ∈ T Nm,s m Reference predictor in F; constructive quantized approximant Π A ◦ T ϑ⋆Nm ,Q ⋆m
+
+(Theorem E.1, §E.3) 
+
+T N,Q ⋆ Rd×n → Rd×n Constructive Transformer with truncated output coefficients (Lemma E.3) ˆT m ∈ T Nm,s m Empirical risk minimizer over the finite-grid Transformer class (Theorem 6.1) 
+
+∥ · ∥ L2(PX ) seminorm Population L2(PX ) seminorm 
+
+∥ · ∥ m; ⟨· , ·⟩ m seminorm; bilinear form Empirical L2 seminorm and inner product (§E.1) 
+
+f 0 [0 , 1] d×n → Rd×n True regression function 
+
+ξi Rd×n Noise matrix, sub-Gaussian( σ2)
+
+23 Symbol Type / Dimension Description & First Definition    
+
+> σ2[0 ,∞)Conditional sub-Gaussian parameter
+
+# B Theoretical Background 
+
+B.1 The Hong–Kratsios (2024) approximation and its parameter realization 
+
+B.1.1 The interpolant and its regularity 
+
+For a scalar target f : [0 , 1] D → R and N ∈ N+, recall the Kuhn hat functions {hk,N }GN 
+
+> k=1
+
+and the continuous piecewise-affine interpolant Φ( x) = ∑GN 
+
+> k=1
+
+f (vk)hk,N (x) on [0 , 1] D from Section 3. Hong and Kratsios (2024, Theorem 4.1) establishes that this canonical interpolant preserves the prescribed ℓ1-modulus of regularity of f and can be realized by a ReLU MLP with the explicit structural bounds restated below. 
+
+Theorem B.1 (Hong and Kratsios, 2024, Theorem 4.1) . Let f : [0 , 1] D → R and let ω : [0 , D ] →
+
+[0 , ∞) be a modulus of regularity for f with respect to the ℓ1 metric, in the sense of Definition 3.1. For any N ∈ N+, there exists a ReLU MLP Φ : RD → R represented by ∆ affine maps, with 
+
+∆ − 1 ⩽ ⌈log 2 D⌉ + 4 , width at most 8D(N + 1) D, and at most 16 D(N + 1) D nonzero parameters, such that 
+
+∥f − Φ∥L∞([0 ,1] D ) ⩽ ω 
+
+> (
+
+D
+
+2N
+
+> )
+
+,
+
+and Φ interpolates f on the uniform grid {0, 1 
+
+> N
+
+, . . . , 1}D. The same ω is a modulus of regularity for 
+
+Φ on [0 , 1] D with respect to the same ℓ1 metric. 
+
+We call the ReLU realization specified below a Kuhn-triangulation MLP . We use ∆ for its number of affine maps and W for its hidden width. The network is defined on RD, while the interpolation and regularity guarantees above concern its restriction to [0 , 1] D.
+
+B.1.2 Input scaling and stored parameters 
+
+To characterize the network parameters, we first construct the hat-function network on the integer grid {0, . . . , N }D, denoted by ˜Φ : RD → R. Evaluating ˜Φ at z = N x yields the desired interpolant on [0 , 1] D. Decoupling this input scaling ensures that the first-layer weights belong to a fixed finite set. 
+
+Proposition B.2 (Parameter Realization of the HK Approximant) . The interpolant supplied by 
+
+24 Theorem B.1 admits the integer-grid realization 
+
+> ˜
+
+Φ( z) = W (∆) σR(· · · σR(W (1) z + b(1) ) · · · ) + b(∆) ,
+
+with Φ( x) = ˜Φ( N x), the same depth and width upper bounds as in that theorem, and O(DG N )
+
+nonzero parameters, where GN = ( N + 1) D. In this realization: (i) W (∆) consists of the target samples f (vk) on the N -grid in [0 , 1] D. All hidden weight matrices and all biases are target-independent. (ii) The HK penultimate hidden layer has b(∆ −1) = 1GN ×1, the intermediate comparison layers have b(l) = 0 for 2 ⩽ l ⩽ ∆ − 2, and the final linear combination has b(∆) = 0.(iii) For l = 2 , . . . , ∆ − 1, W (l) 
+
+> i,j
+
+∈ { 0, ±1/2}.(iv) W (1)  
+
+> ij
+
+∈ { 0, ±1}, max i,j |W (∆)  
+
+> ij
+
+| ⩽ max k |f (vk)|, and the first-layer bias vector b(1) has dimen-sion 2DG N for D ⩾ 2 (and 4GN for D = 1 ), with all entries being integer grid coordinates of magnitude at most N .
+
+Proof. Theorem 4.1 of Hong and Kratsios (2024) supplies the interpolation and regularity guarantees. We now describe a realization of the same interpolant with the stated parameter values, using the source’s explicit formulas (Hong and Kratsios, 2024, v4, Eqs. (7.15)–(7.16), pp. 46–47). 
+
+Computing a single hat function. For an integer grid vertex y, the integer-grid hat function is ˆhy(z) = σR
+
+> (
+
+1 − max    
+
+> i:yieven
+
+|zi − yi| − max    
+
+> i:yiodd
+
+|zi − yi|
+
+> )
+
+, y ∈ { 0, . . . , N }D,
+
+where the maximum of an empty group is zero. The two maxima group the coordinate distances according to whether yi is even or odd. For y = N vk, we denote this hat function by ˆhk. The first layer computes σR(zi − yi) and σR(yi − zi), whose sum is |zi − yi|. It therefore uses only weights 
+
+W (1)  
+
+> ij
+
+∈ { 0, ±1} and integer biases b(1)  
+
+> r
+
+∈ { 0, ±1, . . . , ±N }, with the active entries for vertex y taking values in {− yi, y i}.
+
+Computing the maximum terms via a binary comparison tree. Each of the two maximum terms is computed via repeated pairwise comparisons. For two inputs a, b , the four ReLU features 
+
+u(a, b ) = 
+
+> (
+
+σR 
+
+> (a+b
+> 2
+> )
+
+, σ R 
+
+> (−a−b
+> 2
+> )
+
+, σ R 
+
+> (a−b
+> 2
+> )
+
+, σ R 
+
+> (−a+b
+> 2
+> ))
+
+satisfy max {a, b } = u1 − u2 + u3 + u4. Put κ = ⌈log 2 D⌉. For D ⩾ 2, arrange the comparisons in a balanced binary tree for each parity group, padding the leaves with zeros to 2 κ leaves. This preserves the maximum because the leaf values are nonnegative. The first comparison takes the Layer-1 absolute-value sums as inputs, and each later comparison takes the four-feature sums. Since the two inputs occupy disjoint channels, the coefficients do not overlap or accumulate into integers, 25 so the substitution produces only weights W (l) 
+
+> ij
+
+∈ { 0, ±1/2} and zero biases b(l) = 0.
+
+Constructing the hat function with half-weights. The outer ReLU subtracts the two maxima from 1, so its bias must be +1. Directly feeding the final comparison features into this outer ReLU would require coefficients in {± 1}, violating the target set {0, ±1/2}. To avoid this without adding a layer, duplicate each feature in the last comparison layer by copying its affine row and bias. A feature 
+
+u that would contribute to the hat function with coefficient c ∈ { 0, ±1} is then represented by two identical copies, each with coefficient c/ 2; the identity ( c/ 2) u + ( c/ 2) u = cu preserves the hat function without adding a layer. For D = 1, no comparison tree is needed: duplicate the two first-layer features and use four weights −1/2 with bias +1 to obtain σR(1 − | z1 − y1|). The unit bias is present in the source’s Eq. (7.16) and its count of 2 D + 1 bias entries per hat function before Eq. (7.20), p. 48. We retain this bias from the explicit construction, despite the zero-intermediate-bias statement in Proposition 4.1(ii) of Hong and Kratsios (2024). This establishes statements (ii) and (iii) of Proposition B.2. 
+
+Layer-by-layer architecture. Table 6 summarizes the layer-by-layer structure of the scalar integer-grid network ˜Φ : RD → R.                                                                            
+
+> Table 6: Layer-by-layer architecture of the scalar Kuhn-triangulation MLP ˜Φ.
+> Layer Function / Operation Width Bound Weight Set Bias Set
+> 0Input state z∈RDD——
+> Case D⩾2(κ=⌈log 2D⌉⩾1):
+> 1Differences σR(±(zi−yi)) ⩽2DG N{0,±1}{0,±1, . . . , ±N}
+> 2. . . κ Comparison trees ⩽8DG N{0,±1/2}{0}
+> κ+ 1 Terminal comparison & du-plication
+> ⩽16 GN⩽8DG N{0,±1/2}{0}
+> Case D= 1 (κ= 0 ):
+> 1Differences & intra-layer du-plication 4GN{0,±1}{0,±1, . . . , ±N}
+> Common terminal stages:
+> κ+ 2 Hat basis evaluation: ˆhk(z)GN{0,±1/2}{+1 }
+> ∆ = κ+ 3 Output ∑
+> kW(∆)
+> kˆhk(z)1{f(vk)}GN
+> k=1 {0}
+
+Network size and output. For D ⩾ 2, the two comparison trees have width at most 4 · 2κ < 8D per hat subnetwork before duplication. Their duplicated final comparison layer has at most 16 ⩽ 8D
+
+features per hat subnetwork. For D = 1, the first layer has four features per hat function. The hidden depth is at most κ + 2, within the bound of Theorem B.1. Before duplication, each hat subnetwork uses O(D) tree nodes, each with at most four features and at most eight incoming entries per feature after substitution. Incomplete or empty parity groups (which have maximum zero) 26 are padded with inactive zero leaves to 2 κ positions, depth-aligning all GN subnetworks without corrupting active signals. Computing all GN hat functions in parallel gives maximum hidden width 
+
+W ⩽ 8DG N and O(DG N ) nonzeros, including terminal duplication and the unit biases. Finally, the output layer forms a linear combination of the hat functions with scalar coefficients 
+
+W (∆)  
+
+> k
+
+= f (vk) and no additive constant. This gives (i) and the zero output bias in (ii). All preceding weights and biases depend solely on ( D, N ). The first layer contains at most 2 D bias entries per hat subnetwork for D ⩾ 2, or four after duplication for D = 1, establishing the dimension counts in (iv). 
+
+B.1.3 Vector-valued stacking convention 
+
+For a target f with flattened scalar components ( fr)Dr=1 , compute the hat functions once and use one output-coefficient row for each component. Write ˆh(z) := ( ˆh1(z), . . . , ˆhGN (z)) ⊤ for the shared integer-grid hat vector on [0 , N ]D. Stacking the output rows of the scalar network gives the global ReLU MLP ˜Φ = ( ˜Φr)Dr=1 : RD → RD. On [0 , N ]D, it satisfies 
+
+> ˜
+
+Φ(z) = W (∆) ˆh(z), W (∆)  
+
+> r,k
+
+= fr(vk),
+
+where W (∆) ∈ RD×GN is the matrix of sampled target values. This is the vector-valued integer-grid Kuhn-triangulation MLP used in Appendix C. Define the global final-domain map Φ = (Φ r)Dr=1 : RD → RD by Φ(x) := ˜Φ(N x). For x ∈ [0 , 1] D,set hk,N (x) := ˆhk(N x) and hN (x) := ( h1,N (x), . . . , h GN ,N (x)) ⊤. Then Φ(x) = W (∆) hN (x) on [0 , 1] D. Both hat vectors are nonnegative partitions of unity on their respective cubes. All components share the same hidden layers, so only the output-coefficient matrix depends on the target. 
+
+# C FNN-to-Transformer Conversion 
+
+We prove the conversion by refining Lemma 8 of Lai and Sun (2026). The proof has three steps: Lemma C.1 diagonalizes the token entries, Lemma C.2 gathers them, and Lemma C.4 combines scaling, MLP evaluation, and output routing. Their composition in Lemma C.5 preserves the hidden MLP weight sets, performs scaling and redistribution inside the architecture, and inherits the MLP modulus exactly (Remark C.6). Proposition D.1 collects the remaining parameter families. 27 C.1 Augmented Input and Diagonalization 
+
+Given an input matrix X ∈ [0 , 1] d×n, define the augmented input ˜X ∈ R(d+n)×n as 
+
+˜X := 
+
+XIn
+
+ . (12) The embedding FEB : Rd×n → R(d+n)×n given by FEB (X) := ˜X is realized by 
+
+W EB =
+
+ Id
+
+0n×d
+
+ ∈ R(d+n)×d, BEB =
+
+0d×n
+
+In
+
+ ∈ R(d+n)×n. (13) Its entries lie in {0, 1}, BEB = 1, and its stored nonzero count is MEB = nnz( W EB ) + nnz( BEB ) = 
+
+d + n = O(D). The lower block In is a fixed one-hot positional code carried in n auxiliary channels: the j-th token carries the j-th column of In, which is the j-th standard basis vector in Rn. Thus this block plays the role of a positional embedding, appended along the feature dimension rather than added to X as in Yun et al. (2020), and supplied by the fixed token-indexed matrix BEB 
+
+in (13). This appended auxiliary-coordinate construction is adapted from Lemma 8 of Lai and Sun (2026), whose corresponding auxiliary block is In − 1n×n. We use In so that the carried code is nonnegative and passes through the ReLU layers unchanged; the added all-one offset is compensated by the −1 biases in the diagonalization block below. 
+
+Lemma C.1 (Diagonalization Block) . There exists a feedforward block FF F, 1 of depth 2 and width 
+
+2dn + n, mapping R(d+n)×n → R(2 dn +n)×n, with all weights in {0, 1} and all biases in {0, −1}, such that for any X ∈ [0 , 1] d×n,
+
+FF F, 1(˜X) = 
+
+
+
+diag( x11 , x 12 , . . . , x 1n)diag( x21 , x 22 , . . . , x 2n)
+
+...
+
+diag( xd1, x d2, . . . , x dn )
+
+In
+
+0dn ×n
+
+
+
+∈ R(2 dn +n)×n, (14) 
+
+where diag( xi1, . . . , x in ) is the n × n diagonal matrix with xij in position (j, j ).
+
+Proof. Define the first-layer weights W 1 ∈ R(2 dn +n)×(d+n) by the following block structure. For each feature dimension i ∈ [d] and each position index j ∈ [n], let the output row r = ( i − 1) n + j
+
+28 (within the first dn rows) be: (W 1)r, : := [ 0 · · · 0 1 0 · · · 0︸ ︷︷ ︸   
+
+> dcolumns (position iis 1)
+
+∣∣ 0 · · · 0 1 0 · · · 0︸ ︷︷ ︸   
+
+> ncolumns (position jis 1)
+
+], br := −1.
+
+The next n rows form [ 0n×d In] with bias 0. They copy the positional-code block In exactly. The bottom dn rows of W 1 are all zeros. Set the remaining biases to 0. For column q of ˜X, the pre-activation at row r = ( i − 1) n + j is: (W 1 ˜X)r,q + br = 1 · xiq + 1 · (In)jq − 1 = xiq + [ 1j=q − 1] = 
+
+
+
+xiq , j = q, xiq − 1, j̸ = q. 
+
+Since xiq ∈ [0 , 1], applying ReLU to this case distinction gives 
+
+σR
+
+((W 1 ˜X)r,q + br
+
+) =
+
+
+
+xiq , j = q, 
+
+0, j̸ = q. 
+
+Thus for each feature i, the n rows indexed by ( i−1) n+1 through i·n form exactly diag( xi1, . . . , x in ). The positional-code rows pass through the ReLU unchanged since ( In)jq ∈ { 0, 1} is nonnegative. The second layer W 2 = I2dn +n (all entries in {0, 1}) with b2 = 0 preserves this output. The depth is 2, the width is 2 dn + n, all weights are in {0, 1}, and all biases are in {0, −1}.
+
+C.2 Token Gathering via Self-Attention 
+
+Attention reads the diagonalized input in the top dn rows of the (2 dn + n) × n state and writes its uniform aggregate into the bottom dn rows. The skip connection preserves the middle n rows containing In for position-specific routing. 
+
+Lemma C.2 (Gathering Self-Attention) . There exists a self-attention layer FSA mapping from 
+
+R(2 dn +n)×n to R(2 dn +n)×n, with 1 head of size dn and all weight entries in {0, 1}, such that for 
+
+Z = F F F, 1(˜X) as in (14) ,
+
+FSA (Z) = 
+
+
+
+diag( x11 , . . . , x 1n)
+
+...
+
+diag( xd1, . . . , x dn )
+
+In
+
+1
+
+n X(flt )11×n
+
+
+
+∈ R(2 dn +n)×n. (15) 29 Proof. Choose the self-attention parameters as follows: 
+
+W Q := 0dn ×(2 dn +n), W K := 0dn ×(2 dn +n),
+
+W V := 
+
+(
+
+Idn 0dn ×(dn +n)
+
+)
+
+∈ Rdn ×(2 dn +n),
+
+W O := 
+
+
+
+0dn ×dn 
+
+0n×dn 
+
+Idn 
+
+ ∈ R(2 dn +n)×dn .
+
+With W K = W Q = 0, the attention score matrix is identically zero, so the softmax is uniform: 
+
+σS (Z⊤W ⊤ 
+
+> K
+
+W QZ) = σS (0n×n) = 1
+
+n 1n×n.
+
+Thus uniform averaging gathers the diagonalized entries into the flattened vector. The attention output before the skip connection is: 
+
+W OW V Z σS (· · · ) = 
+
+
+
+0dn ×dn 
+
+0n×dn 
+
+Idn 
+
+(
+
+Idn 0dn ×(dn +n)
+
+)
+
+diag( X)
+
+In
+
+0dn ×n
+
+ · 1
+
+n 1n×n
+
+=
+
+
+
+0dn ×n
+
+0n×n
+
+1
+
+n diag( X)1n×n
+
+ .
+
+By definition, the block matrix diag( X) consists of diagonal blocks diag( Xi, :) for each row i ∈ [d]. Right-multiplying by the all-ones vector 1n×1 sums each row block, which recovers the row-major flattening X(flt) :diag( X)1n×1 =
+
+
+
+diag( X1,:)diag( X2,:)...diag( Xd, :)
+
+
+
+1n×1 =
+
+
+
+X⊤
+
+> 1,:
+
+X⊤
+
+> 2,:
+
+...
+
+X⊤
+
+> d, :
+
+
+
+= X(flt) .
+
+Multiplying by the all-ones matrix 1n×n = 1n×111×n then immediately yields diag( X)1n×n =(diag( X)1n×1)11×n = X(flt) 11×n. Adding the skip connection Z, which has the diagonal blocks in the top dn rows and the positional code In in the middle n rows, gives (15). For the block-index notation of the general Transformer definition, set F(0)  
+
+> F F
+
+:= FF F, 1, F(1)  
+
+> SA
+
+:= 
+
+FSA . The subscripted or descriptive names are used in the local construction and the block-indexed names in the length-one architecture. 30 Remark C.3. The factor 1 /n in the bottom block of (15) arises from the uniform softmax averaging. Lai and Sun (2026) compensate for this factor by setting ( W O)dn +1:2 dn, : = nIdn , which introduces a factor n in the self-attention parameters. We instead correct this factor by the scaling layer of the post-attention block below, keeping all self-attention weights in {0, 1} and all stored HK hidden MLP weight matrices unchanged. 
+
+C.3 The Post-Attention Block: Scaling, MLP Evaluation, and Output Routing 
+
+The gathered state in (15) provides every token with the scaled flattened input X(flt) /n alongside a positional code In. The post-attention block Fpost scales this vector back to N X(flt) , evaluates the Kuhn-triangulation MLP, and assembles its flattened D-dimensional output into a d × n matrix. 
+
+Lemma C.4 (Closed Post-Attention Realization) . Let ˜Φ = ( ˜Φr)Dr=1 : RD → RD be the global vector-valued integer-grid Kuhn-triangulation MLP specified by the stacking convention in Section B.1, whose restriction to [0 , N ]D has penultimate Kuhn-hat representation ˆh, represented by ∆ affine maps and with width W , and suppose ∥ ˜Φ(N x)∥ℓ∞ ⩽ L for x ∈ [0 , 1] D. Then there exists a feedforward block Fpost of affine-map depth ∆ + 2 and width max {W + n, D + n} such that, for the gathered state (15) , the length-1, single-head Transformer T := Fpost ◦ F(1)  
+
+> SA
+
+◦ F (0)  
+
+> F F
+
+◦ FEB satisfies, for all 
+
+X ∈ [0 , 1] d×n,
+
+[T (X)] p,q = ˜Φ(p−1) n+q
+
+(N X(flt )), p ∈ [d], q ∈ [n], (16) 
+
+exactly, computed inside the architecture. 
+
+Proof. The proof constructs the feedforward block Fpost in three stages. The key invariant is that the upper block computes the hidden MLP state replicated across all tokens, while the lower block acts as an identity channel carrying the positional code In.
+
+Step 1: Scaling. With c = nN , the first affine layer extracts and scales the gathered attention output (15) via a ( D + n) × (2 D + n) block matrix, discarding the redundant top D diagonal channels. Since all inputs are nonnegative, the ReLU acts as the identity: 
+
+Ψ(0) =
+
+0D×D 0D×n cID
+
+0n×D In 0n×D
+
+
+
+diag( X)
+
+In 
+
+> 1
+> n
+
+X(flt) 11×n
+
+ =
+
+N X(flt) 11×n
+
+In
+
+ .
+
+Step 2: Shared MLP evaluation. Write h(0) (z) := z and h(ℓ)(z) := σR
+
+(W (ℓ)h(ℓ−1) (z) + b(ℓ))
+
+for 1 ⩽ ℓ ⩽ ∆ − 1, so that h(∆ −1) = ˆh and ˜Φ(z) = W (∆) ˆh(z). The next ∆ − 1 layers augment the 31 MLP weights with an identity block: 
+
+Ψ(ℓ) = σR
+
+W (ℓ) 00 In
+
+ Ψ(ℓ−1) +
+
+b(ℓ)
+
+0n
+
+ 11×n
+
+ =
+
+h(ℓ)(N X(flt) )11×n
+
+In
+
+ .
+
+This block matrix multiplication identically propagates the shared hidden state in the top block and the positional code in the bottom block. 
+
+Step 3: Position-gated routing. We now route the D = dn dimensional shared MLP output 
+
+˜Φ(N X(flt) ) into the correct d × n matrix format. To make the token-routing explicit, we define the broadcasted positional code P ∈ RD×n (stacking d copies of In) and the block-summation matrix 
+
+S ∈ Rd×D:
+
+P := 
+
+
+
+In
+
+In
+
+...
+
+In
+
+
+
+, S := 
+
+
+
+11×n 0 · · · 00 11×n · · · 0
+
+... ... . . . ...
+
+0 0 · · · 11×n
+
+
+
+.
+
+Setting A := ⌈L⌉, the Transformer gating affine layer computes a gated matrix Ψ(∆) ∈ RD×n. It applies the HK MLP output coefficients to the hidden state and uses P as a ReLU-based logical gate: 
+
+Ψ(∆) = σR
+
+(( 
+
+W (∆) 2A P
+
+)
+
+Ψ(∆ −1) − A1D×n
+
+)
+
+.
+
+To see how this exactly zeroes out invalid coordinates, consider column q of Ψ(∆) . For row 
+
+r = ( i − 1) n + j (where i ∈ [d] and j ∈ [n]), the pre-activation is: 
+
+(
+
+W (∆) ˆh(N X(flt) )
+
+) 
+
+> r
+
++ 2 A · Pr,q − A = ˜Φr(N X(flt) ) + 2 A · (In)jq − A
+
+= ˜Φr(N X(flt) ) + A[2 · 1j=q − 1] =
+
+˜Φr(N X(flt) ) + A, j = q, 
+
+˜Φr(N X(flt) ) − A, j̸ = q. 
+
+Because ∥ ˜Φ(N X(flt) )∥ℓ∞ ⩽ L ⩽ A for X ∈ [0 , 1] d×n, applying the ReLU σR exactly preserves the values at the target token positions and outputs 0 otherwise: 
+
+Ψ(∆)  
+
+> r,q
+
+=
+
+˜Φr(N X(flt) ) + A, j = q, 
+
+0, j̸ = q. 
+
+(17) Finally, the terminal affine map redistributes these entries into the d × n output and removes 32 the offset A:
+
+T (X) = SΨ (∆) − A1d×n ∈ Rd×n.
+
+The block-diagonal structure of S sums each n-dimensional block along the columns of Ψ(∆) . For column q and feature row p ∈ [d], this sum extracts the single non-zero entry where j = q:[T (X)] p,q =
+
+> n
+
+∑
+
+> j=1
+
+Ψ(∆) (p−1) n+j,q − A = ( ˜Φ(p−1) n+q(N X(flt) ) + A) − A = ˜Φ(p−1) n+q(N X(flt) ).
+
+This verifies (16). The post-attention block uses 1 + (∆ − 1) + 1 + 1 = ∆ + 2 affine maps and requires maximum width max {W + n, D + n}.For the block-index notation of the general Transformer definition, set F(1)  
+
+> F F
+
+:= Fpost .
+
+C.4 Exact Transformer Realization of the Kuhn-Triangulation MLP 
+
+For a vector- or matrix-valued function g, ∥g∥L∞,ℓ ∞(Ω) := sup X∈Ω ∥g(X)∥ℓ∞ denotes the supremum entrywise maximum norm. 
+
+Lemma C.5 (Transformer Realization of a Kuhn-Triangulation MLP with Discrete Hidden MLP Weights) . Let ˜Φ = ( ˜Φr)Dr=1 : RD → RD be the global vector-valued integer-grid Kuhn-triangulation MLP specified by the stacking convention in Section B.1 for a target f on [0 , 1] d×n (D = dn 
+
+components), whose restriction to [0 , N ]D has the stated Kuhn-triangulation representation with 
+
+∆ affine maps and width W , and set Φ = (Φ r)Dr=1 by Φ(x) := ˜Φ(N x), with ∥Φ∥L∞,ℓ ∞([0 ,1] D ) ⩽ L.Then there exists a Transformer T : Rd×n → Rd×n of length K = 1 with 
+
+size( T ) = ((2 , 2D + n), (1 , D ), (∆ + 2 , max {W + n, D + n}))
+
+and 
+
+dim( T ) = ( d, d + n, 2D + n, d )
+
+such that for any X ∈ [0 , 1] d×n,
+
+[T (X)] p,q = ˜Φ(p−1) n+q
+
+(N X(flt )) = Φ (p−1) n+q(X(flt )), p ∈ [d], q ∈ [n], (18) 
+
+computed inside the architecture (no external reshaping). With A = ⌈L⌉, the weight bounds are 
+
+BF F = max {nN, 2A}, BSA = 1 , and BEB = 1 . The stored hidden MLP weights retain their {0, ±1}
+
+and {0, ±1/2} structure. The complete localization of the remaining parameter families is collected later in Proposition D.1. 
+
+33 Proof. Compose Lemmas C.1, C.2, and C.4 with the embedding FEB of (13). This gives the stated size( T ) and dim( T ), together with identity (18), whose first equality is (16). The weight bounds follow from the three component lemmas, and the hidden MLP weight sets follow from Proposition B.2(iii)–(iv). Unlike Lai and Sun (2026, Lemma 8), which realizes a scalar ReLU network by diagonalization followed by uniform attention ( W Q = W K = 0) and returns the same value at every token, this construction returns a token-specific matrix output via positional gating while keeping all attention weights in {0, 1}.
+
+Remark C.6 (Regularity by exact equality) . Because the identity of Lemma C.5 is an exact compo-nentwise equality, each component ( T )p,q inherits the regularity properties of x 7 → Φ(p−1) n+q(x) = 
+
+˜Φ(p−1) n+q(N x) without constant-factor loss. In particular, this exact realization transfers the target Hölder bound [( T )pq ]λ, 1 ⩽ L and the prescribed common ℓ1-modulus ω (Definition 3.1). 
+
+# D Approximation and Stored-Precision Proofs 
+
+D.1 Proof of Theorem 4.1 
+
+Proof. Step 1: Vector-valued Kuhn-triangulation MLP construction and modulus preservation. Identify [0 , 1] d×n with [0 , 1] D via the flattening isomorphism X 7 → X(flt) . For 
+
+r = ( p − 1) n + q, write fr := fpq . Define the vector-valued function f (flt) : [0 , 1] D → RD whose 
+
+r-th component is fr. Each component belongs to C0,λ ([0 , 1] D) with ∥fr∥C0,λ ⩽ L, admitting the 
+
+ℓ1-Hölder modulus ωH (t) = Lt λ and the prescribed common modulus ω (Definition 3.1). We first fix the common grid parameter using the Hölder modulus ωH (t) = Lt λ:
+
+N := 
+
+⌈ D
+
+2
+
+( Lε
+
+)1/λ ⌉
+
+= Θ (D(L/ε )1/λ ),
+
+chosen so that L(D/ (2 N )) λ ⩽ ε. On the grid vertices v1, . . . , vGN of {0, 1/N, . . . , 1}D (GN =(N + 1) D), the Kuhn interpolant of component fr is Φr,N (x) = 
+
+> GN
+
+∑
+
+> k=1
+
+fr(vk)hk,N (x), (19) where {hk,N }GN 
+
+> k=1
+
+are the fixed Kuhn hat functions forming a continuous partition of unity affine on each Kuhn simplex. This interpolant does not depend on the modulus used to analyze it. By Theorem B.1, using the Hölder modulus ωH (t) = Lt λ guarantees the uniform approximation error 
+
+∥Φr,N − fr∥L∞([0 ,1] D ) ⩽ ωH (D/ (2 N )) = L(D/ (2 N )) λ ⩽ ε, 
+
+34 as well as the ℓ1-Hölder seminorm bound [Φ r,N ]λ, 1 ⩽ L.Because Φ r,N in (19) is precisely this explicit continuous interpolant affine on each Kuhn simplex, Hong and Kratsios (2024, Lemma 7.8) applied to this interpolant shows that the same ω is a modulus for Φ r,N :
+
+|Φr,N (x) − Φr,N (y)| ⩽ ω(∥x − y∥1) for all x, y ∈ [0 , 1] D.
+
+We then realize this vector-valued interpolant Φ = (Φ 1,N , . . . , ΦD,N )⊤ as a ReLU MLP using Proposition B.2. By part (i) of that proposition, the hidden layers are target-independent and shared across all D outputs. The nodal values are stacked in the final coefficient matrix W (∆)  
+
+> r,k
+
+= fr(vk), which is embedded in the Transformer gating affine layer. The cited Hong–Kratsios theorem and Proposition B.2 supply hidden-layer depth ∆ − 1 ⩽ ⌈log 2 D⌉ + 4, width W ⩽ 8D(N + 1) D, and the stated hidden MLP weight sets {0, ±1} and {0, ±1/2}.
+
+Step 2: Closed Transformer realization. Let ˜Φ : RD → RD be the global integer-grid vector-valued HK network of Step 1, whose restriction to [0 , N ]D has the Kuhn-triangulation representation, so that Φ(x) = ˜Φ(N x). Apply Lemma C.5: this yields the Transformer 
+
+T ε = Fpost ◦ F(1)  
+
+> SA
+
+◦ F(0)  
+
+> F F
+
+◦ FEB : Rd×n → Rd×n
+
+of length K = 1, with [ T ε(X)] p,q = Φ (p−1) n+q(X(flt) ) computed exactly inside the network for all 
+
+X ∈ [0 , 1] d×n. By Remark C.6, this exact entrywise algebraic equality transfers both regularity properties to T ε: for every p ∈ [d], q ∈ [n] and all X, Y ∈ [0 , 1] d×n,[( T ε)pq ]λ, 1 ⩽ L and |(T ε)pq (X) − (T ε)pq (Y )| ⩽ ω(∥X(flt) − Y (flt) ∥1
+
+).
+
+Step 3: Architecture and parameter counts. The augmented-input embedding (13) has stored nonzero count MEB = d + n = O(D). The complete dimension flow is: 
+
+X(Rd×n) FEB 
+
+−−−→ ˜X(R(d+n)×n) F(0) 
+
+> F F
+
+−−−→ R(2 D+n)×n F(1) 
+
+> SA
+
+−−−→ R(2 D+n)×n Fpost 
+
+−−−→ Rd×n,
+
+consistent with dim( T ε) = ( d, d + n, 2D + n, d ) and the length K = 1. By Step 2, [ T ε(X)] p,q =Φ(p−1) n+q(X(flt) ) for p ∈ [d], q ∈ [n], computed inside the network (Lemma C.5). 
+
+Parameter count and size accounting. Lemma C.5 and the preceding steps give the archi-tecture, size, and weight bounds. Proposition B.2(iii)–(iv) gives the hidden MLP weight sets. By Proposition B.2, the shared HK hidden part, including the GN unit biases in its penultimate hidden layer and terminal-feature duplication, is bounded by O(D(N + 1) D) stored nonzeros, while stacking its D MLP output-coefficient rows contributes D(N + 1) D. The diagonalization, scaling, target-35 independent auxiliary position-gating entries, and terminal redistribution affine stages contribute 
+
+O(D) nonzeros. In addition, each of the ∆ − 1 augmented hidden MLP layers stores a separate positional-code block In, contributing Msig = n(∆ − 1). As a result, 
+
+MF F = O(D(N + 1) D + n∆) = O(D(N + 1) D),
+
+because n ⩽ D, ∆ ⩽ ⌈log 2 D⌉ + 5, and ( N + 1) D ⩾ 2D. Proposition D.1 summarizes the full parameter localization. 
+
+Proposition D.1 (Parameter Families and Layerwise Representations) . For the architecture of 
+
+T ε constructed in Theorem 4.1 and its finite-precision variants, the parameter families admit the following descriptions: 
+
+Parameter Family Value Set / Bound Stored Nonzero Count Layerwise Representation 
+
+First hidden weights W (1) {0, ±1} ⩽ 4DG N at most 2 code bits Internal hidden weights W (l) {0, ±1/2} O(DG N ) at most 2 code bits Unquantized output coefficients W (∆) *
+
+[−L, L ] at most DG N
+
+nonzeros no finite-bit guarantee Quantized output coefficients 
+
+Qfp or Q(ρ, fp) *
+
+Dsfp (L) at most DG N
+
+nonzeros 
+
+1 + sfp + ⌈log 2(L + 1) ⌉
+
+value bits First-layer grid biases b(1) {0, ±1, . . . , ±N } ⩽ 4DG N ⌈log 2(2 N + 1) ⌉ code bits HK penultimate unit biases 
+
+b(∆ −1) 
+
++1 GN fixed constant Scaling entries c nN D ⌈log 2(nN + 1) ⌉ value bits Routing / gating parameters {0, 2A}, {0, 1}, biases 
+
+{− A}
+
+3D + d O(1) code bits; 
+
+O(log(1 + L)) value bits   
+
+> *The unquantized and quantized rows are alternative realizations of the only target-dependent parameter family. All other parameters depend solely on (D, n, N, L ).
+
+• Remaining structural blocks: the embedding FEB , gathering attention FSA , carried positional-code blocks In, and diagonalization block Fdiag use weights in {0, 1} (and diagonalization biases in {0, −1}) determined solely by (D, n, N, L ).
+
+• Codebook vs. uniform accounting: the layerwise code-bit counts in the table describe optional finite-codebook encodings; under the common fixed-point format of Section 5.2, every stored scalar uses the same bit-width w, yielding Bits val = Mnz w with Mnz = MEB + MSA + MF F .
+
+• Expanded-matrix counting and value sharing: nonzero counts above follow a conservative 
+
+36 expanded-matrix convention; storing shared scalars c = nN and A = ⌈L⌉ once in an imple-mentation does not change Mnz or Bits val as defined here. 
+
+D.2 Uniform and Hölder Bounds under Coefficient Perturbations 
+
+We use the ℓ1-Hölder seminorm [ g]λ, 1 defined in Section 3, distinct from the Euclidean convention in (1). Lemma 5.1 quantifies the seminorm perturbation under direct fixed-point truncation and the preserved regularity bound under coefficient contraction before quantization. 
+
+Proof of Lemma 5.1. Step 1: Amplitude bound. Since the Kuhn hat functions {hk,N }GN
+
+> k=1
+
+are nonnegative and form a partition of unity on [0 , 1] D (∑GN 
+
+> k=1
+
+hk,N (x) = 1), for every x ∈ [0 , 1] D
+
+we have 
+
+|E N (x)| =
+
+> ∣∣∣∣∣∣
+> GN∑
+> k=1
+
+ekhk,N (x) 
+
+> ∣∣∣∣∣∣
+
+⩽
+
+> GN∑
+> k=1
+
+|ek|hk,N (x) ⩽ δ
+
+> GN∑
+> k=1
+
+hk,N (x) = δ, 
+
+which proves ∥E N ∥∞ ⩽ δ.
+
+Step 2: Gradient bound on each Kuhn simplex. To control the regularity, we first bound the gradient of EN on each simplex of the Kuhn triangulation. Consider an elementary grid cube 
+
+Qu = ∏Di=1 [ui/N, (ui + 1) /N ] with multi-index u = ( u1, . . . , u D) ∈ { 0, . . . , N − 1}D. Following the parity-reflected convention of Hong and Kratsios (2024, Lemma 7.5 and Lemma 7.8), the Kuhn triangulation incorporates coordinate reflections according to the parity of ui. Define the reflection sign along coordinate i by si := ( −1) ui ∈ {± 1}. The starting base corner w0 ∈ Qu of the simplex has coordinates (w0)i :=  
+
+> 
+> ui
+> N
+
+, if ui is even ( si = +1) , 
+
+> ui+1
+> N
+
+, if ui is odd ( si = −1) .
+
+When ui is even, the simplex steps forward along the positive coordinate direction. When ui is odd, the cube is reflected along coordinate i, so the simplex starts from the upper facet ( ui + 1) /N and steps backward. For any permutation π of [ D], the corresponding Kuhn simplex S ⊂ Qu is the convex hull of D + 1 grid vertices w0, w1, . . . , wD, generated along the coordinate staircase: 
+
+wj = wj−1 + sπ(j)
+
+N uπ(j), j = 1 , . . . , D, (20) where ui ∈ RD denotes the i-th standard unit basis vector. Because each hat function hk,N is affine on S, the restriction EN |S is affine with constant gradient gS := ∇(EN |S ) ∈ RD. Since EN
+
+interpolates the perturbation values at all grid vertices, it satisfies EN (vk) = ek. Letting e(wj )37 denote the perturbation value at vertex wj , the difference along the j-th edge obeys 
+
+e(wj ) − e(wj−1) = EN (wj ) − E N (wj−1) = g⊤ 
+
+> S
+
+(wj − wj−1) = sπ(j)
+
+N (gS )π(j).
+
+Since sπ(j) ∈ {± 1}, multiplying by N s π(j) gives the π(j)-th partial derivative: (gS )π(j) = N s π(j)
+
+(e(wj ) − e(wj−1)).
+
+Because π is a bijection of [ D], as j ranges over {1, . . . , D }, π(j) visits each coordinate i ∈ [D]exactly once. Setting j = π−1(i) and using |e(w)| ⩽ δ, every coordinate satisfies 
+
+|(gS )i| ⩽ N (|e(wj )| + |e(wj−1)|) ⩽ 2N δ. 
+
+Taking the maximum over i ∈ [D] yields ∥gS ∥∞ ⩽ 2N δ .
+
+Step 3: Global Lipschitz bound and ℓ1-Hölder seminorm. Fix arbitrary x, y ∈ [0 , 1] D and consider the line segment γ(t) := (1 − t)x + ty for t ∈ [0 , 1]. Since [0 , 1] D is partitioned into finitely many closed convex simplices, the pre-images γ−1(S) induce a finite partition 0 = t0 < t 1 < · · · <tm = 1 such that on each subinterval [ tr−1, t r], the segment γ(t) lies in a single simplex Sr. On (tr−1, t r), the composite function EN ◦ γ is differentiable with (EN ◦ γ)′(t) = g⊤ 
+
+> Sr
+
+(y − x).
+
+By Hölder’s inequality, 
+
+|(EN ◦ γ)′(t)| ⩽ ∥gSr ∥∞∥y − x∥1 ⩽ 2N δ ∥y − x∥1.
+
+Integrating over t ∈ [0 , 1] yields the global ℓ1-Lipschitz bound: 
+
+|E N (y) − E N (x)| ⩽ 2N δ ∥y − x∥1.
+
+Combining this Lipschitz bound with the amplitude bound |E N (y) − E N (x)| ⩽ 2∥E N ∥∞ ⩽ 2δ, we obtain 
+
+|E N (y) − E N (x)| ⩽ 2δ min {1, N ∥y − x∥1
+
+}.
+
+Using the elementary inequality min {1, t } ⩽ tλ valid for all t ⩾ 0 and λ ∈ (0 , 1], setting t = N ∥y−x∥1
+
+gives 
+
+|E N (y) − E N (x)| ⩽ 2δN λ∥y − x∥λ 
+
+> 1
+
+.
+
+Dividing by ∥y − x∥λ 
+
+> 1
+
+and taking the supremum over x̸ = y proves [ EN ]λ, 1 ⩽ 2δN λ, establishing (2). 38 Step 4: Preserved regularity under coefficient contraction. For a target f with ∥f ∥C0,λ ⩽ L,we have ∥f ∥∞ ⩽ L and [ f ]λ, 1 ⩽ L (since ∥x − y∥2 ⩽ ∥x − y∥1). By Theorem B.1 (Hong and Kratsios, 2024, Theorem 4.1), the unquantized interpolant Φ := ∑GN 
+
+> k=1
+
+akhk,N with ak = f (vk)satisfies ∥Φ∥∞ ⩽ L, [Φ] λ, 1 ⩽ L, and ∥Φ − f ∥∞ ⩽ η. For perturbed coefficients qk satisfying |qk| ⩽ L
+
+and |qk − (1 − ρ)ak| ⩽ δ, define the quantized interpolant Φq := 
+
+> GN
+
+∑
+
+> k=1
+
+qkhk,N .
+
+Because |qk| ⩽ L and the Kuhn hat functions form a partition of unity, we immediately have 
+
+∥Φq∥∞ ⩽ max k |qk| ⩽ L. Decomposing qk = (1 − ρ)ak + ek with |ek| ⩽ δ, we express Φ q and its target error as Φq = (1 − ρ)Φ + EN , Φq − f = (Φ − f ) − ρΦ + EN .
+
+By the triangle inequality for ∥ · ∥ ∞,
+
+∥Φq − f ∥∞ ⩽ ∥Φ − f ∥∞ + ρ∥Φ∥∞ + ∥E N ∥∞ ⩽ η
+
+︸︷︷︸ 
+
+> interpolation error
+
++ ρL 
+
+︸︷︷︸ 
+
+> contraction cost
+
++ δ︸︷︷︸ 
+
+> coefficient perturbation
+
+,
+
+which proves (3). Similarly, by the triangle inequality for the seminorm [ ·]λ, 1 and the bound [EN ]λ, 1 ⩽ 2δN λ from Step 3, [Φ q]λ, 1 ⩽ (1 − ρ)[Φ] λ, 1 + [ EN ]λ, 1 ⩽ (1 − ρ)L
+
+︸ ︷︷ ︸
+
+> contracted seminorm
+
++ 2δN λ
+
+︸ ︷︷ ︸ 
+
+> seminorm perturbation
+
+,
+
+which proves (4). In particular, when 2 δN λ ⩽ ρL , the perturbation 2 δN λ is absorbed by the contraction margin ρL , guaranteeing [Φ q]λ, 1 ⩽ L.
+
+D.3 Finite-Precision Approximation 
+
+Recall the deterministic quantizer Qsfp defined in (6), which truncates its input toward zero using sfp fractional bits. The floor identity 0 ⩽ u − ⌊ u⌋ < 1 for u ⩾ 0 ensures that for every real scalar z,
+
+Qsfp (z) ∈ 2−sfp Z, |Qsfp (z) − z| < 2−sfp , |Qsfp (z)| ⩽ |z|. (21) The common fixed-point format and parameter bit complexity follow Section 5.2. 
+
+Proof of Theorem 5.2. The result combines the continuous approximation of Theorem 4.1 with the perturbation bound of Lemma 5.1 and the parameter characterization of Proposition D.1. 
+
+1. Approximation and regularity. Applying Theorem 4.1 with tolerance η = ε/ 2, for each 39 component r = ( p − 1) n + q we obtain an unquantized interpolant Φ r with ∥Φr − fr∥∞ ⩽ η,[Φ r]λ, 1 ⩽ L, and ∥Φr∥∞ ⩽ L. Quantizing the output coefficients gives errors |Qfp  
+
+> rk
+
+− fr(vk)| < 2−sfp 
+
+with |Qfp 
+
+> rk
+
+| ⩽ L. Because the Kuhn hat functions form a nonnegative partition of unity, every pre-gating component satisfies | ∑ 
+
+> k
+
+Qfp 
+
+> rk
+
+hk,N (x)| ⩽ L ⩽ A, so the position gate (17) and Lemma C.5 remain exact without an output-clipping head, giving ∥(T fp  
+
+> ε
+
+)pq ∥L∞ ⩽ L.Setting ρ = 0 and δ = 2 −sfp in Lemma 5.1 then yields 
+
+∥(T fp  
+
+> ε
+
+)pq − fpq ∥L∞ ⩽ η + 2 −sfp ⩽ ε, [( T fp  
+
+> ε
+
+)pq ]λ, 1 ⩽ L + 2 1−sfp N λ = L + τε.
+
+By (7), ε/ 2 < 21−sfp ⩽ ε and ( D/ 2) λ(2 L/ε ) ⩽ N λ < (D/ 2) λ(2 L/ε ) + 1 (using ( a + b)λ ⩽ aλ + bλ
+
+for a, b ⩾ 0 and λ ∈ (0 , 1]). Multiplying these inequalities gives 
+
+( D
+
+2
+
+)λ
+
+L < τ ε < 2
+
+( D
+
+2
+
+)λ
+
+L + ε < 2
+
+( D
+
+2
+
+)λ
+
+L + 1 for all ε ∈ (0 , 1), so τε = Θ(1) for fixed ( D, L, λ ). 
+
+2. Common fixed-point representation. Proposition D.1 categorizes every parameter family in 
+
+T ε: hidden weights belong to {0, ±1, ±1/2}, while grid biases, scaling entries, and routing matrices are integers bounded by Bε. Because sfp ⩾ 1, half-integers and integers are all multiples of 2 −sfp .The quantized output coefficients Qfp also belong to 2 −sfp Z ∩ [−L, L ] by (21). All stored network parameters therefore belong to 2 −sfp Z ∩ [−Bε, B ε]. 
+
+3. Complexity orders. Quantization preserves the allowed parameter positions and cannot increase the number of nonzero parameters, so the nonzero-count bound in Theorem 4.1 gives 
+
+Mnz (T fp  
+
+> ε
+
+) = O(ε−D/λ ). For fixed ( d, n, L, λ ) as ε ↓ 0, we have N = Θ( ε−1/λ ), Bε = O(N ), and 
+
+sfp = log 2(1 /ε ) + O(1). The parameter bit-width and stored-value bit complexity from Section 5.2 are: 
+
+wε = 1 + sfp + ⌈log 2(Bε + 1) ⌉ = O(log(1 /ε )) ,
+
+Bits val (T fp  
+
+> ε
+
+) = Mnz (T fp  
+
+> ε
+
+)wε = O(ε−D/λ log(1 /ε )) .
+
+Proof of Corollary 5.4. The contraction schedule sets η = min {ε, L }/3, ρ = η/L ⩽ 1/3, and chooses sfp such that 
+
+δ = 2 −sfp ⩽ η
+
+2N λ , whence 2δN λ = 2 1−sfp N λ ⩽ η = ρL. 
+
+Let Q(ρ, fp)  
+
+> rk
+
+= Qsfp ((1 − ρ)fr(vk)). Then |Q(ρ, fp)  
+
+> rk
+
+− (1 − ρ)fr(vk)| < δ and |Q(ρ, fp)  
+
+> rk
+
+| ⩽ (1 − ρ)L.Applying Lemma 5.1 with contraction parameter ρ and error δ = 2 −sfp gives: [( T (ρ, fp)  
+
+> ε
+
+)pq ]λ, 1 ⩽ (1 − ρ)L + 2 δN λ ⩽ (1 − ρ)L + ρL = L, 
+
+40 ∥(T (ρ, fp)  
+
+> ε
+
+)pq − fpq ∥L∞ ⩽ η + ρL + δ ⩽ η + η + η
+
+2 = 52 η ⩽ 56 ε. 
+
+Since |Q(ρ, fp)  
+
+> rk
+
+| ⩽ (1 − ρ)L, the position gate (17) remains exact and ∥(T (ρ, fp)  
+
+> ε
+
+)pq ∥L∞ ⩽ (1 − ρ)L.For the complexity orders, 2 N λ/η = Θ( ε−2) gives sfp = 2 log 2(1 /ε ) + O(1). Because |Q(ρ, fp)  
+
+> rk
+
+| ⩽
+
+L, the magnitude bound remains Bε = O(N ), while the nonzero count retains the asymptotic upper-bound order Mnz (T (ρ, fp)  
+
+> ε
+
+) = O(ε−D/λ ) as in Theorem 5.2. The storage upper-bound orders 
+
+wε = O(log(1 /ε )) and Bits val (T (ρ, fp)  
+
+> ε
+
+) = O(ε−D/λ log(1 /ε )) are preserved. 
+
+Details for Remark 5.5 (storage lower bound). Let M (ε) be the L∞ packing number of BL
+
+with pairwise distances strictly greater than ε (Ou et al., 2024, Definition 2.5). For fixed ( D, L, λ ), Kolmogorov and Tikhomirov (1959) give log 2 M (2 ε) ⩾ c ε −D/λ for constants c, ε 0 > 0 and all 
+
+ε ∈ (0 , ε 0], yielding the Ω( ε−D/λ ) worst-case bit lower bound (Ou et al., 2024, Proposition 2.2 and Lemma 2.7) (see also Mao and Xu, 2026, Propositions 1–2). For any fixed architecture with P target-dependent parameters encoded using O(log(1 /ε )) bits each, this implies P = Ω( ε−D/λ / log(1 /ε )). The matrix-valued class inherits both bounds by allowing only f11 to be nonzero. 
+
+# E The Statistical Class and Its Approximation Bound 
+
+E.1 Setup 
+
+We adopt the nonparametric regression model (8) and conditional sub-Gaussian noise assump-tion (9) from Section 6. For r = ( p − 1) n + q, let f0,r : [0 , 1] D → R denote the flattened scalar component of ( f0)pq . For any measurable matrix-valued function g : [0 , 1] d×n → Rd×n, we denote its empirical norm and empirical inner product by 
+
+∥g∥2 
+
+> m
+
+:= 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+∥g(Xi)∥2 
+
+> F
+
+, ⟨g, h ⟩m := 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+⟨g(Xi), h (Xi)⟩F .
+
+For a sample-dependent predictor such as an empirical risk minimizer ˆT m, the population norm 
+
+∥ ˆT m −f 0∥2  
+
+> L2(PX)
+
+= EX [∥ ˆT m(X)−f 0(X)∥2 
+
+> F
+
+] integrates over a fresh test point X ∼ PX independent of the training data, while the outer expectation in risk bounds averages over the training pairs (Xi, Y i)mi=1 . As in the main text, asymptotic constants may depend on ( D, L, λ, σ 2) but not on m.
+
+Theorem E.1 (Finite-Class ERM Oracle Inequality) . In the regression setup above, let F be any data-independent finite class of measurable matrix-valued predictors satisfying ∥T (X)∥F ⩽ √DA 
+
+for every T ∈ F and every X, with A = ⌈L⌉. If some T ∗ ∈ F satisfies ∥T ∗ − f 0∥L∞,ℓ ∞ ⩽ a, then 
+
+41 every measurable exact ERM over F satisfies 
+
+E
+
+∥∥∥ ˆT m − f 0
+
+∥∥∥2  
+
+> L2(PX)
+
+⩽ 50 Da 2 + (128 σ2 + 240 DA 2) log(3 |F| ) + 1 
+
+m .
+
+The numerical constants are explicit but not optimized. A fixed ordering of F provides measurable tie-breaking for an exact ERM. Appendix F proves the bound. 
+
+E.2 MLP Output-Coefficient Truncation and Stability 
+
+For any N ∈ N+, let GN = ( N + 1) D. For s ∈ N+, let T N,Q denote the constructive Trans-former obtained from Lemma C.5 at resolution N , with output-coefficient matrix replaced by 
+
+Q ∈ D s(L)D×GN and all other parameters held fixed. 
+
+Lemma E.2 (Stability of the Kuhn-Hat Expansion) . For the final-domain Kuhn hat functions 
+
+{hk,N }GN 
+
+> k=1
+
+(nonnegative, and summing to one pointwise) and any coefficient vectors α, β ∈ RGN ,
+
+∥∥∥∥∥∥
+
+> GN
+
+∑
+
+> k=1
+
+(αk − βk)hk,N 
+
+∥∥∥∥∥∥L∞
+
+⩽ ∥α − β∥ℓ∞ ,
+
+∥∥∥∥∥∥
+
+> GN
+
+∑
+
+> k=1
+
+αkhk,N 
+
+∥∥∥∥∥∥L∞
+
+⩽ ∥α∥ℓ∞ .
+
+Proof. By the partition of unity ( hk,N ⩾ 0, ∑ 
+
+> k
+
+hk,N = 1), ∣∣∑
+
+> k
+
+(αk − βk)hk,N (x)∣∣ ⩽ ∑ 
+
+> k
+
+|αk −
+
+βk|hk,N (x) ⩽ max k |αk − βk|, and likewise ∣∣∑ 
+
+> k
+
+αkhk,N (x)∣∣ ⩽ max k |αk|.
+
+Lemma E.3 (Quantization Stability) . Under the Hölder assumptions of Theorem 4.1, fix any N ∈
+
+N+ and let T be the constructive Transformer at that resolution. For s ∈ N+, let Q⋆ ∈ D s(L)D×GN
+
+have entries Q⋆rk = Qs(W (∆)  
+
+> rk
+
+) obtained by truncation toward zero of the MLP output-coefficient matrix W (∆) , with resulting Transformer T N,Q ⋆ .(i) For every s ∈ N+, the output truncation error satisfies 
+
+∥T − T N,Q ⋆ ∥L∞,ℓ ∞ < 2−s. (22) 
+
+(ii) If additionally ε ∈ (0 , 1) , N ⩾ ⌈ D 
+
+> 2
+
+(L/ε )1/λ ⌉, and s ⩾ ⌈log 2(1 /ε )⌉, then 
+
+∥T − T N,Q ⋆ ∥L∞,ℓ ∞ ⩽ ε, ∥T N,Q ⋆ − f ∥L∞,ℓ ∞ ⩽ 2ε. 
+
+Proof. By Proposition D.1, truncation changes only the MLP output-coefficient matrix, whose entries satisfy |W (∆)  
+
+> rk
+
+| ⩽ L by Proposition B.2(iv). The quantizer Qs satisfies |Qs(z) − z| < 2−s and 
+
+|Qs(z)| ⩽ |z| ⩽ L for all |z| ⩽ L, so Q⋆ ∈ D s(L)D×GN with |Q⋆rk | ⩽ L ⩽ A (A = ⌈L⌉). Applying 42 Lemma E.2 rowwise, the partition of unity gives, for every Q ∈ D s(L)D×GN and every r ∈ [D], 
+
+> ∣∣
+
+(QhN (x)) r 
+
+> ∣∣
+
+⩽
+
+> GN∑
+> k=1
+
+|Qrk |hk,N (x) ⩽ L ⩽ A. 
+
+Hence the position-gating identity (17) remains exact: the terminal redistribution affine layer returns the corresponding component of QhN (x). Applying Lemma E.2 to each row of Q⋆ − W (∆) gives 
+
+∥T − T N,Q ⋆ ∥L∞,ℓ ∞ = ∥(W (∆) − Q⋆)hN ∥L∞,ℓ ∞ < 2−s,
+
+which proves (i) for every N ∈ N+. For (ii), s ⩾ ⌈log 2(1 /ε )⌉ implies 2 −s ⩽ ε, ensuring ∥T −
+
+T N,Q ⋆ ∥L∞,ℓ ∞ ⩽ ε. By Theorem B.1, the grid condition gives ∥T − f ∥L∞,ℓ ∞ ⩽ L(D/ (2 N )) λ ⩽ ε.The triangle inequality yields ∥T N,Q ⋆ − f ∥L∞,ℓ ∞ ⩽ 2ε.
+
+E.3 A Finite Structured Transformer Class for Nonparametric Regression 
+
+At resolution N ∈ N+ and fractional-bit count s ∈ N+, the architecture is that of Theorem 4.1 equipped with a fixed componentwise output-clipping head. To establish the regression rate, we define a structured finite-precision Transformer class whose internal parameters vary over discrete grids. 
+
+Layerwise parameter classes. We allow three parameter families to enter the data-independent discrete class: • Active hidden weights: on the active index set MN of nonzero positions in W (1) , . . . , W (∆ −1) 
+
+(|M N | = O(DG N ), Proposition B.2), first-layer weights lie in {0, ±1} and internal-layer weights lie in {0, ± 12 } (Proposition B.2(iii)–(iv)), while all entries outside MN remain zero. • First-layer grid biases: from the layer-by-layer architecture in Appendix B.1 (Table 6), the first hidden layer width is at most 2 DG N when D ⩾ 2 and equals 4 GN = 4 DG N when D = 1. Thus the fixed set of first-layer bias slots satisfies Mbias ,N ⩽ 4DG N = O(DG N ), with each slot taking values in {− N, −N + 1 , . . . , N }.• Output coefficients: the embedded coefficient matrix Q varies in Ds(L)D×GN , with Ds(L) = 2−sZ ∩ [−L, L ]. All remaining structural components (the input-scaling scalar nN , positional-gating constants 2 A
+
+and −A, attention matrices W Q = W K = 0, W V and W O, positional-code-carry blocks, routing and redistribution entries, penultimate unit biases +1, and inactive coordinates) remain fixed to their constructive values. We collect the allowable internal configurations (the first two families above) into a finite set PN,s , which contains the constructive choice ϑ⋆N from Proposition D.1 for 43 every s ⩾ 1. 
+
+Final clipping and class definition. Let T ϑ,Q denote the Transformer realized by internal configuration ϑ ∈ P N,s and output matrix Q ∈ D s(L)D×GN . For a scalar z, define the componentwise clipping map Π A(z) := min {A, max {− A, z }} with A = ⌈L⌉. For every coordinate y = ( f0)pq (X) ∈
+
+[−A, A ], metric projection onto [ −A, A ] gives |ΠA(z) − y| ⩽ |z − y|. Applied componentwise, this also yields ∥ΠA(T (X)) ∥F ⩽ √DA for every network output. The clipping map admits the two-affine-stage ReLU realization ΠA(z) = −A + σR(z + A) − σR(z − A),
+
+which has hidden width 2 D and at most 7 D fixed entries when flattened (or width 2 d and at most 7d entries columnwise). Merged with the terminal redistribution layer, it adds a single affine stage. Because its parameters depend only on L through A, clipping adds no class multiplicity. The class is 
+
+TN,s := {ΠA ◦ T ϑ,Q : ϑ ∈ P N,s , Q ∈ D s(L)D×GN }.
+
+Proof of Theorem 6.1. First, the class TN,s is finite and data-independent. Its cardinality is bounded by the product of the layerwise codebook sizes: 
+
+|T N,s | ⩽ 3|M N |(2 N + 1) Mbias ,N |D s(L)|DG N .
+
+Using |D s(R)| = 2 ⌊2sR⌋ + 1 ⩽ 2s+1 (R + 1), the log-cardinality satisfies log |T N,s | ⩽ |M N | log 3 + Mbias ,N log(2 N + 1) + DG N
+
+[(s + 1) log 2 + log( L + 1) ].
+
+Since |M N | = O(DG N ) and Mbias ,N = O(DG N ), we have log |T N,s | = O(DG N (1 + log N + s + log(1 + L)) ).
+
+At N = Nm and s = sm, because log Nm = O(log m) and sm = O(log m), this yields log |T Nm,s m | = O(DG Nm log m). (23) Define T ⋆ := Π A ◦ T ϑ⋆Nm ,Q ⋆m ∈ T Nm,s m by selecting the exact constructive internal configu-ration ϑ⋆Nm ∈ P Nm,s m from Proposition D.1 and truncating only the nodal values via Q⋆m,rk =
+
+Qsm (f0,r (vk)) ∈ D sm (L). By Theorem B.1, applied componentwise through the exact identity of Lemma C.5, the unquantized constructive Transformer T at resolution Nm satisfies ∥T −f 0∥L∞,ℓ ∞ ⩽
+
+L(D/ (2 Nm)) λ. By Lemma E.3(i), replacing the unquantized output coefficients W (∆) with 44 Q⋆m = Qsm (W (∆) ) incurs uniform error strictly bounded by 2 −sm . Since f 0(X) ∈ [−A, A ]d×n,componentwise projection onto this box cannot increase the Frobenius or componentwise ℓ∞
+
+distance, so 
+
+∥ΠA(T ϑ⋆Nm ,Q ⋆m ) − f 0∥L∞,ℓ ∞ ⩽ ∥T ϑ⋆Nm ,Q ⋆m − f 0∥L∞,ℓ ∞ ⩽ am,
+
+where am := L(D/ (2 Nm)) λ + 2 −sm . Clipping ensures ∥ΠA(T ϑ,Q )( X)∥F ⩽ √DA for every ϑ, Q, X.Applying Theorem E.1 to F = TNm,s m with T ⋆ as the comparison element yields 
+
+E
+
+∥∥∥ ˆT m − f 0
+
+∥∥∥2  
+
+> L2(PX)
+
+⩽ 50 Da 2 
+
+> m
+
++ (128 σ2 + 240 DA 2) log(3 |T Nm,s m |) + 1 
+
+m .
+
+We now evaluate the bias and variance terms. With Nm = ⌈ D 
+
+> 2
+
+(m/ log( em )) 12λ+D ⌉ and sm =
+
+⌈ λ 
+
+> 2λ+D
+
+log 2 m⌉, the squared approximation bias satisfies 
+
+Da 2 
+
+> m
+
+= O
+
+(
+
+N −2λm + 2 −2sm
+
+)
+
+= O
+
+( log( em )
+
+m
+
+) 2λ
+
+> 2λ+D
+
+ .
+
+For the variance terms, since GNm = ( Nm + 1) D = O(( m/ log( em )) D/ (2 λ+D)), inserting (23) gives log |T Nm,s m |
+
+m = O
+
+( DG Nm log mm
+
+)
+
+= O
+
+( log( em )
+
+m
+
+) 2λ
+
+> 2λ+D
+
+ .
+
+Because 2 λ/ (2 λ + D) < 1 and m ⩾ 2, the remainder m−1 is of strictly smaller order O(m−1) = 
+
+o((log( em )/m ) 2λ 
+
+> 2λ+D
+
+). Combining these bounds yields (11). 
+
+E.4 Proof of Proposition 6.2 
+
+Proof. Use Nm, s′
+
+> m
+
+, and cD,L,λ as defined in the proposition, and set 
+
+ηm := L
+
+( D
+
+2Nm
+
+)λ
+
+, ρm := ηm
+
+L =
+
+( D
+
+2Nm
+
+)λ
+
+.
+
+Step 1: Parameters and nonemptiness. Since m ⩾ 2, λ ∈ (0 , 1], D ⩾ 1, and cD,L,λ ⩾ 0, we have 2λ 
+
+> 2λ+D
+
+log 2 m + cD,L,λ > 0, so s′ 
+
+> m
+
+∈ N+ and s′ 
+
+> m
+
+= O(log m) for fixed ( D, L, λ ). Moreover, 
+
+m/ log( em ) ⩾ 2/ log(2 e) > 1, so ( m/ log( em )) 1/(2 λ+D) > 1 and 
+
+D
+
+2 < D
+
+2
+
+( m
+
+log( em )
+
+) 12λ+D
+
+⩽ Nm < D
+
+2
+
+( m
+
+log( em )
+
+) 12λ+D
+
++ 1 < D + 2 2
+
+( m
+
+log( em )
+
+) 12λ+D
+
+.
+
+The lower bound implies Nm > D/ 2, so 0 < η m < L and 0 < ρ m < 1. To verify directly that Hm is nonempty for every m ⩾ 2, take the constructive internal configura-tion ϑ⋆Nm ∈ P Nm,s ′ 
+
+> m
+
+and the zero output matrix Q = 0 ∈ D s′ 
+
+> m
+
+(L)D×GNm . As shown in the proof of 45 Lemma E.3, the position-gating identity remains exact for every Q ∈ D s′ 
+
+> m
+
+(L)D×GNm , so Lemma C.5 gives [ T ϑ⋆Nm ,0(X)] pq = 0 for all X ∈ [0 , 1] d×n, p ∈ [d], and q ∈ [n]. Since Π A(0) = 0, the zero predictor Π A ◦T ϑ⋆Nm ,0 ≡ 0 belongs to TNm,s ′ 
+
+> m
+
+and satisfies [( 0)pq ]λ, 1 = 0 ⩽ L and ∥(0)pq ∥L∞ = 0 ⩽ L.Thus Hm is nonempty for all m ⩾ 2. 
+
+Step 2: Comparison element for every m ⩾ 2. Using the upper bound on Nm from Step 1 together with log( em ) > 1 and 2 cD,L,λ ⩾ 21−λ(D+2) 2λ 
+
+> LD λ
+
+, we obtain 2N λm
+
+ηm
+
+= 21+ λN 2λm
+
+LD λ < 21−λ(D + 2) 2λ
+
+LD λ
+
+( m
+
+log( em )
+
+) 2λ
+
+> 2λ+D
+
+⩽ 2cD,L,λ m 2λ 
+
+> 2λ+D
+
+⩽ 2s′ 
+
+> m
+
+.
+
+Therefore, for every m ⩾ 2, 2 · 2−s′ 
+
+> m
+
+N λm ⩽ ηm = ρmL, 2−s′ 
+
+> m
+
+⩽ ηm
+
+2N λm
+
+⩽ ηm
+
+2 < η m.
+
+For r ∈ [D] and k ∈ [GNm ], define Qρm 
+
+> rk
+
+:= Qs′
+
+> m
+
+((1 − ρm)f0,r (vk)). Since |(1 − ρm)f0,r (vk)| ⩽ L
+
+and truncation toward zero does not increase magnitudes, Qρm ∈ D s′ 
+
+> m
+
+(L)D×GNm and |Qρm 
+
+> rk
+
+− (1 −
+
+ρm)f0,r (vk)| < 2−s′ 
+
+> m
+
+. Let T ρm := Π A ◦ T ϑ⋆Nm ,Q ρm ∈ T Nm,s ′ 
+
+> m
+
+. By the exact position-gating identity from the proof of Lemma E.3 and Lemma C.5, for r = ( p − 1) n + q,
+
+[T ϑ⋆Nm ,Q ρm (X)] 
+
+> pq
+
+= Φ ρm 
+
+> r
+
+(X(flt) ), Φρm 
+
+> r
+
+:= 
+
+> GNm
+
+∑
+
+> k=1
+
+Qρm 
+
+> rk
+
+hk,N m .
+
+By Theorem B.1, the unquantized interpolant Φ r = ∑ 
+
+> k
+
+f0,r (vk)hk,N m satisfies ∥Φr − f0,r ∥∞ ⩽
+
+L(D/ (2 Nm)) λ = ηm. Since ∥f0,r ∥C0,λ ⩽ L, Lemma 5.1 applies with δ = 2 −s′ 
+
+> m
+
+and gives 
+
+∥Φρm 
+
+> r
+
+∥∞ ⩽ L, 
+
+∥Φρm 
+
+> r
+
+− f0,r ∥∞ ⩽ ηm + ρmL + 2 −s′ 
+
+> m
+
+⩽ 3ηm,
+
+[Φ ρm 
+
+> r
+
+]λ, 1 ⩽ (1 − ρm)L + 2 · 2−s′ 
+
+> m
+
+N λm ⩽ L, 
+
+where the last two inequalities use the precision bounds above. Because ∥Φρm 
+
+> r
+
+∥∞ ⩽ L ⩽ A, the clipping Π A acts as the identity on these outputs, so ( T ρm )pq = Φ ρm 
+
+> r
+
+◦ (·)(flt) . Row-major flattening maps the entrywise ℓ1 distance on [0 , 1] d×n isometrically onto the ℓ1 distance on [0 , 1] D. Therefore 
+
+T ρm ∈ H m and ∥T ρm − f 0∥L∞,ℓ ∞ ⩽ 3ηm for every m ⩾ 2. 
+
+Step 3: Risk bound. Membership in Hm is determined by deterministic conditions on the functions in TNm,s ′ 
+
+> m
+
+, so Hm is a finite, data-independent class. Theorem E.1 holds for every measurable exact empirical risk minimizer ˜T m ∈ H m, and breaking ties by a fixed ordering of Hm gives one such measurable selection. Its elements satisfy ∥T (X)∥F ⩽ √DA because of the clipping head. Applying 46 Theorem E.1 to F = Hm with comparison element T ρm and a = 3 ηm for any m ⩾ 2 gives 
+
+E
+
+∥∥∥ ˜T m − f 0
+
+∥∥∥2  
+
+> L2(PX)
+
+⩽ 450 Dη 2 
+
+> m
+
++ (128 σ2 + 240 DA 2) log(3 |H m|) + 1 
+
+m .
+
+Since Hm ⊆ T Nm,s ′ 
+
+> m
+
+, the cardinality bound in the proof of Theorem 6.1 gives log |H m| ⩽ log |T Nm,s ′ 
+
+> m
+
+|
+
+= O(DG Nm (1 + log Nm + log m + cD,L,λ + log(1 + L)) )
+
+= O(DG Nm log m)for fixed ( D, L, λ ), using log Nm = O(log m) and s′ 
+
+> m
+
+= O(log m). This is the same order as (23). Finally, Dη 2 
+
+> m
+
+= O(N −2λm ). Both terms are therefore bounded as in the proof of Theorem 6.1, which yields (11) with ˆT m replaced by ˜T m for all m ⩾ 2 (for fixed D, L, λ, σ 2). The regularity statement holds because ˜T m ∈ H m.
+
+# F Proof of the Finite-Class ERM Oracle Inequality 
+
+Lemma F.1 (Bernstein’s Inequality and Inversion) . Let {Zi}mi=1 be independent zero-mean real random variables satisfying |Zi| ⩽ U almost surely and 1
+
+> m
+
+∑mi=1 Var( Zi) ⩽ V .(i) For any t > 0,
+
+P
+
+( 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+Zi > t 
+
+)
+
+⩽ exp 
+
+(
+
+− mt 2
+
+2V + 23 U t 
+
+)
+
+. (24) 
+
+(ii) For any x > 0, with probability at least 1 − e−x,
+
+1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+Zi ⩽
+
+√
+
+2V x m + 2U x 
+
+3m . (25) 
+
+Proof. Part (i) is the standard Bernstein tail bound. For (ii), setting the right-hand side of (24) to e−x yields the quadratic equation mt 2 − 23 U xt − 2V x = 0. Its unique positive root t0 = 
+
+> U x
+> 3m
+
++
+
+√ 2V x m + U 2x2 
+
+> 9m2
+
+satisfies t0 ⩽
+
+√ 2V x m + 2U x  
+
+> 3m
+
+via √a + b ⩽ √a +√b. Since the quadratic polynomial is monotonically increasing on [ t0, ∞), setting t =
+
+√ 2V x m + 2U x  
+
+> 3m
+
+⩾ t0 satisfies the tail probability bound ⩽ e−x.
+
+Proof of Theorem E.1. Stage 1: ERM basic inequality. Write F = {T 1, . . . , T NF }, where 
+
+NF := |F| , and choose T ∗ ∈ F from the theorem’s approximation assumption. Then 
+
+r∗ := ∥T ∗ − f 0∥2  
+
+> L2(PX)
+
+⩽ Da 2.
+
+47 By the theorem’s uniform predictor bound and the componentwise bound ∥f 0(X)∥F ⩽ √DL ⩽
+
+√DA , for every T , T ′ ∈ F ,
+
+∥T (X) − T ′(X)∥2 
+
+> F
+
+⩽ M, ∥T (X) − f 0(X)∥2 
+
+> F
+
+⩽ M, M := 4 DA 2.
+
+Set Γ := ˆT m − T ∗ and e∗ := T ∗ − f 0. The ERM property and the squared-loss expansion give 0 ⩾ 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+[
+
+∥ ˆT m(Xi) − Y i∥2 
+
+> F
+
+− ∥ T ∗(Xi) − Y i∥2
+
+> F
+
+]
+
+= ∥Γ∥2 
+
+> m
+
++ 2 ⟨e∗, Γ⟩m − 2
+
+m
+
+> m
+
+∑
+
+> i=1
+
+⟨ξi, Γ( Xi)⟩F .
+
+Since −2⟨e∗, Γ⟩m ⩽ 12 ∥Γ∥2 
+
+> m
+
++ 2 ∥e∗∥2
+
+> m
+
+, this yields 
+
+∥ ˆT m − T ∗∥2 
+
+> m
+
+⩽ 4∥T ∗ − f 0∥2 
+
+> m
+
++ 4
+
+m
+
+> m
+
+∑
+
+> i=1
+
+⟨ξi, ( ˆT m − T ∗)( Xi)⟩F . (26) 
+
+Stage 2: empirical-to-population control. We first control the population distance from each class member to the oracle. For j ∈ [NF ], set 
+
+Z(j) 
+
+> i
+
+:= ∥T j (Xi) − T ∗(Xi)∥2 
+
+> F
+
+, μj := EZ(j) 
+
+> i
+
+,̂ μj := 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+Z(j) 
+
+> i
+
+.
+
+Then 0 ⩽ Z(j) 
+
+> i
+
+⩽ M, |μj − Z(j) 
+
+> i
+
+| ⩽ M, Var( Z(j) 
+
+> i
+
+) ⩽ E[( Z(j) 
+
+> i
+
+)2] ⩽ M μ j .
+
+Fix 0 < δ < 1 and let x := log(3 NF /δ ). Applying the inverted Bernstein bound (25) of Lemma F.1 to the centered variables μj − Z(j) 
+
+> i
+
+gives, for each j with probability at least 1 − e−x,
+
+μj −̂ μj ⩽
+
+√
+
+2M μ j xm + 2M x 
+
+3m .
+
+Young’s inequality bounds the square-root term 
+
+√ 2M μ j xm by μj /2 + M x/m . Thus a union bound gives, with probability at least 1 − δ/ 3 simultaneously for all j,
+
+∥T j − T ∗∥2  
+
+> L2(PX)
+
+⩽ 2∥T j − T ∗∥2 
+
+> m
+
++ 10 M
+
+3m log 3NF
+
+δ , j ∈ [NF ]. (27) 
+
+Stage 3: oracle empirical error. We next control the empirical error of the oracle itself. Set 
+
+Z∗ 
+
+> i
+
+:= ∥T ∗(Xi) − f 0(Xi)∥2 
+
+> F
+
+, EZ∗ 
+
+> i
+
+= r∗.
+
+Since 0 ⩽ Z∗ 
+
+> i
+
+⩽ M and Var( Z∗ 
+
+> i
+
+) ⩽ M r ∗, applying (25) with x = log(3 /δ ) gives, with probability at 48 least 1 − δ/ 3, 
+
+∥T ∗ − f 0∥2 
+
+> m
+
+⩽ r∗ +
+
+√
+
+2M r ∗
+
+m log 3
+
+δ + 2M
+
+3m log 3
+
+δ ⩽ 32 r∗ + 5M
+
+3m log 3
+
+δ . (28) 
+
+Stage 4: noise multiplier. Finally, we control the noise multiplier uniformly over the finite class. For Γj := T j − T ∗, conditional independence and (9) give, for every t ∈ R,
+
+E
+
+[
+
+exp 
+
+( tm
+
+> m
+
+∑
+
+> i=1
+
+⟨ξi, Γj (Xi)⟩F
+
+) ∣∣∣ X1, . . . , Xm
+
+]
+
+⩽ exp 
+
+( σ2t2
+
+2m ∥Γj ∥2
+
+> m
+
+)
+
+.
+
+Chernoff’s bound therefore gives 
+
+P
+
+( 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+⟨ξi, Γj (Xi)⟩F > σ 
+
+√ 2xm ∥Γj ∥m
+
+∣∣∣ X1, . . . , Xm
+
+)
+
+⩽ e−x.
+
+A union bound over j gives, with conditional probability at least 1 − δ/ 3, 1
+
+m
+
+> m
+
+∑
+
+> i=1
+
+⟨ξi, (T j − T ∗)( Xi)⟩F ⩽ σ
+
+√
+
+2
+
+m log 3NF
+
+δ ∥T j − T ∗∥m, j ∈ [NF ]. (29) This event holds simultaneously for every T j ∈ F , so it may be evaluated at the data-dependent ˆT m. Its conditional probability bound is independent of the covariates, and the tower property gives the same unconditional bound. 
+
+Stage 5: combination and integration. On the intersection of these three events, insert (29) with 
+
+T j = ˆT m into (26) and use 2 uv ⩽ u2/2 + 2 v2. With x = log(3 NF /δ ), this yields 
+
+∥ ˆT m − T ∗∥2 
+
+> m
+
+⩽ 8∥T ∗ − f 0∥2 
+
+> m
+
++ 32 σ2xm . (30) Applying (27) to ˆT m and combining (30) with (28) gives 
+
+∥ ˆT m − T ∗∥2  
+
+> L2(PX)
+
+⩽ 2∥ ˆT m − T ∗∥2 
+
+> m
+
++ 10 M x 
+
+3m
+
+⩽ 16 ∥T ∗ − f 0∥2 
+
+> m
+
++ 64 σ2xm + 10 M x 
+
+3m
+
+⩽ 24 r∗ + (64 σ2 + 30 M )xm ,
+
+where the last line uses log(3 /δ ) ⩽ x. As a result, 
+
+∥ ˆT m − f 0∥2  
+
+> L2(PX)
+
+⩽ 2∥ ˆT m − T ∗∥2  
+
+> L2(PX)
+
++ 2 r∗
+
+⩽ 50 r∗ + (128 σ2 + 60 M )xm
+
+49 ⩽ 50 Da 2 + (128 σ2 + 240 DA 2) log(3 NF /δ )
+
+m ,
+
+where r∗ ⩽ Da 2 and M = 4 DA 2. Thus 
+
+∥ ˆT m − f 0∥2  
+
+> L2(PX)
+
+⩽ 50 Da 2 + (128 σ2 + 240 DA 2) log(3 NF /δ )
+
+m (31) with probability at least 1 − δ. Let 
+
+R := ∥ ˆT m − f 0∥2 
+
+> L2(PX)
+
+,U0 := 50 Da 2 + (128 σ2 + 240 DA 2) log(3 NF )
+
+m ,V0 := 128 σ2 + 240 DA 2
+
+m .
+
+Taking δ = e−t in (31) shows that P(R > U 0 + V0t) ⩽ e−t for t > 0. The tail bound can now be integrated to obtain the expectation bound: 
+
+ER ⩽ U0 +
+
+∫ ∞
+
+> 0
+
+P(R > U 0 + s) ds ⩽ U0 + V0
+
+which is the stated expectation bound because NF = |F| .50

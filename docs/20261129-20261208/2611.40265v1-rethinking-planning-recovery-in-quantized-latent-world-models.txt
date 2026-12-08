@@ -1,0 +1,696 @@
+Title: Rethinking Planning Recovery in Quantized Latent World Models
+
+URL Source: https://arxiv.org/pdf/2611.40265v1
+
+Published Time: Tue, 01 Dec 2026 04:38:21 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# Rethinking Planning Recovery in Quantized Latent World Models 
+
+## Chunzheng Li Soochow University Jin Wang Soochow University Siao Liu Soochow University Zesheng Jia Soochow University Daqi Liu AGIBOT Dongchun Ren Yootta Jianping Wang City University of Hong Kong 
+
+## Abstract 
+
+Low-bit weight quantization reduces the storage and trans-fer costs of latent world models for planning (LWM-P), but can substantially degrade their closed-loop planning per-formance. Yet the extent to which this degradation can be recovered across different world models remains unclear. Moreover, closed-loop success rates alone offer limited in-sight into the sources of planning degradation, motivat-ing more controlled analysis of quantization-induced dis-tortions. We first investigate recoverability through post-training calibration, showing that combining local recon-struction with global full-precision (FP) supervision can re-store 4-bit weight-quantized (W4) planning performance to near-FP levels across diverse models and tasks. However, both the initial degradation and the effectiveness of recov-ery strategies vary substantially across architectures. To investigate these differences, we model measured quantiza-tion residuals and perform controlled distortion injection at different strengths and interfaces, together with cross-model transfer. Our controlled interventions reveal that mean squared prediction error alone cannot fully charac-terize planning sensitivity, as error location and distribu-tion also influence closed-loop success. Cross-model dis-tortion transfer further reveals that models with stronger W4 performance can be more sensitive to controlled per-turbations, while those with poorer W4 performance can remain resilient, highlighting the distinct roles of distortion generation and planning tolerance. 
+
+## 1. Introduction 
+
+Latent world models for planning (LWM-P) enable visual planning by encoding observations and predicting the ef-fects of candidate actions in representation space [14, 29– 31, 33]. A planner evaluates candidate action sequences through latent rollouts and selects actions according to their RQ2: What determines task success under quantization ?      
+
+> ≈FP
+> W4
+> (Quantized)
+> RQ1: To what extent can W4 planning be recovered?
+> FP
+> W4 (Raw)
+> W4 (Calib)
+> FP W4
+> (Quantized)
+> Can? Where? How? Across models?
+> PTQ Calibration
+> Supervision Method
+> PushT DROID …
+> Success / Score ↑
+> Local reconstruction
+> Global supervision
+> (Recovery)
+> Measure distortion
+> Controlled injection
+> Response
+> comparison
+> Distortion transfer
+> Error Location
+> Quantization-Induced Distortion
+> Planning
+> Robustness
+
+Figure 1. Overview of planning recovery and analysis in quantized LWM-P. Left: local reconstruction and global FP supervision re-cover W4 planning performance across models and tasks. Right: controlled distortion analysis examines how error location, distor-tion profiles, and planning sensitivity affect task success. 
+
+predicted outcomes. As these evaluations recur across search iterations and control steps, model storage, com-putation, and memory traffic become important constraints on practical deployment. Post-training quantization (PTQ) compresses pretrained models using limited calibration data, without full model retraining [5, 11, 16, 24, 27]. Weight quantization reduces model storage and transfer re-quirements and can improve inference efficiency with ap-propriate execution kernels [12]. However, quantization introduces numerical errors that can degrade planning per-formance. Recovering this performance is therefore essen-tial for realizing the efficiency benefits of quantization in LWM-P. QuantWM [6] investigates quantization granular-ity and asymmetric encoder–predictor sensitivity in DINO-WM, while mixed-bit studies examine precision allocation and planner search budgets [20]. However, the extent to which planning performance can be recovered under 4-bit weight quantization (W4) across diverse LWM-P architec-tures remains insufficiently understood. This motivates our first research question RQ1: To what extent can W4 plan-ning performance be recovered? 
+
+To answer RQ1, we evaluate W4 planning recovery across LWM-Ps with different representation and dynam-ics designs. Our experiments show that local reconstruction combined with global full-precision (FP) supervision can 1arXiv:2611.40265v1 [cs.RO] 30 Nov 2026 restore W4 planning performance to near-FP levels across diverse models and tasks. However, the initial quantization degradation and the effectiveness of calibration vary sub-stantially across architectures, raising questions about the factors governing planning performance under quantization. Closed-loop task success measures the outcome of quan-tization but offers limited insight into the sources of perfor-mance degradation. A model may retain strong W4 perfor-mance because quantization introduces relatively small la-tent distortions, because its planning system tolerates those distortions, or both. Conversely, severe W4 degradation does not necessarily imply greater sensitivity to controlled perturbations. These ambiguities motivate our second re-search question RQ2: What determines task success un-der quantization? We investigate this question from three perspectives: where quantization errors arise, what distor-tions they introduce into latent representations, and how the planning system responds to these distortions (Figure 1). Our systematic empirical study combines W4 planning recovery experiments across diverse architectures with con-trolled latent-space distortion analysis. To answer RQ2, we model measured quantization residuals and inject them into fixed world models at controlled strengths and inter-face locations, allowing us to carefully examine planning responses to specific distortions. We further transfer residu-als across models to distinguish the distortions generated by quantization from the receiving models’ sensitivity to them. Our experiments show that mean squared predic-tion error alone cannot fully characterize planning sensitiv-ity, as error location and distribution also affect closed-loop task success. More strikingly, cross-model transfer reveals that models with stronger W4 performance can be more sensitive to controlled perturbations than models suffering greater degradation under direct quantization. Our contributions are twofold: • Experimental disentanglement of distortion genera-tion and planning sensitivity. Through controlled resid-ual injection and cross-model transfer, we experimen-tally separate quantization-induced distortions from the planning system’s response to them. Our results reveal that prediction error magnitude alone cannot fully char-acterize planning sensitivity, and that stronger W4 per-formance does not necessarily imply greater tolerance to controlled perturbations. • Planning recovery across world models. We system-atically investigate W4 planning recovery across diverse LWM-P architectures and tasks, demonstrating that lo-cal reconstruction combined with global FP supervision can restore near-FP planning performance while revealing model-dependent degradation and recovery behaviors. 
+
+## 2. Related Work 
+
+Latent world models for planning. Latent world models enable planning by evaluating imagined action sequences in a learned representation space, as established by PlaNet [7] and extended to goal-conditioned visual planning with pre-trained features by DINO-WM [30]. Recent LWM-Ps adopt diverse representation-learning strategies. C-JEPA learns interaction-dependent dynamics through object-level latent masking [17]. PLDM jointly learns compact representa-tions and latent dynamics with variance–covariance regu-larization [22], while LeWM employs end-to-end predic-tive learning with isotropic Gaussian regularization derived from LeJEPA [3, 14]. Efficiency-oriented architectures fur-ther modify latent dynamics: DDP-WM separates primary dynamics from background updates [26], while Scope-WM focuses on prediction-relevant tokens and promising action sequences [9]. Both provide distinct architectures for study-ing quantization recovery. 
+
+Post-training quantization and calibration. Post-training quantization (PTQ) compresses pretrained networks using limited calibration data. Mean squared error (MSE)-based quantization selects scaling param-eters to reduce tensor approximation error [4], while AdaRound learns weight-rounding decisions [16] and BRECQ reconstructs network blocks to account for inter-layer dependencies [10]. AWQ protects activation-salient weights [12], SmoothQuant smooths activation outliers by shifting quantization difficulty to weights through equivalent transformations [25], and OmniQuant learns clipping thresholds and equivalent transformations [21]. Beyond local reconstruction, PD-Quant uses full-model prediction differences to guide quantization-parameter optimization [13]. Building on these calibration principles, we compare round-to-nearest (RTN), optimized mean squared error (OMSE), AWQ, SmoothQuant, OmniQuant, and blockwise reconstruction with 4-bit weights and 32-bit activations (W4A32), and examine how local reconstruc-tion and global FP supervision contribute to planning recovery across diverse LWM-P architectures. 
+
+Quantization of world models and embodied systems. 
+
+QuantWM provides an empirical investigation of weight-only and weight–activation PTQ on DINO-WM, reveal-ing the importance of quantization granularity, asymmetric encoder–predictor sensitivity, and planning-objective align-ment [6]. A subsequent mixed-bit study further examines precision allocation and planning budgets [20]. Related embodied-model studies investigate low-bit action genera-tion. QuantVLA calibrates attention and output scales in vision-language-action models [28]. QuantWAMs incor-porates model structure, rollout distributions, and task ob-2jectives into world-action model calibration [32], while Q-WAM protects action-sensitive subspaces using a higher-precision low-rank branch [1]. These studies establish the importance of task-aware quantization, motivating evalua-tion of planning recovery across diverse LWM-Ps. 
+
+Quantization distortions and planning robustness. 
+
+Prediction fidelity and downstream decision quality need not coincide, as studied in decision-focused learning and ranking-based formulations [15]. For latent world mod-els, AD-WM investigates action discrimination and deci-sion quality under counterfactual predictions [19], while decision-metric alignment studies examine whether latent goal distances preserve candidate-action rankings [23]. These findings motivate examining how representation er-rors affect downstream planning. We study weight quan-tization by modeling measured latent residuals, injecting them at controlled strengths into fixed world models, and transferring them across architectures. The resulting re-sponses characterize the effects of error location, distortion profiles, and planning robustness on task success. 
+
+## 3. Preliminaries and Experimental Setup 
+
+This section introduces the common framework of LWM-P, the quantization and recovery settings, and the models, tasks, and evaluation protocols used in our experiments. 
+
+3.1. Latent World Models for Planning 
+
+Despite differences in representation learning and dynam-ics modeling, the LWM-Ps studied here share the general planning pipeline illustrated in Figure 2, consisting of an encoder, an action-conditioned predictor, and a planner. At control step t, the encoder Eθ maps the current observation and its history Ot = ( ot−K+1 , . . . , o t) into latent states 
+
+Zt = Eθ (Ot), and encodes the goal observation og as 
+
+zg = Eθ (og ). The predictor Pϕ then imagines future latent states under candidate action sequences. The exact latent structure and observation history remain model-dependent. Specifically, a cross-entropy method (CEM) plan-ner samples N candidate action sequences A(i) 
+
+> t
+
+=(a(i) 
+
+> t
+
+, . . . , a (i)
+
+> t+H−1
+
+) over a planning horizon H. For each candidate, the predictor recursively generates the corre-sponding future latent states: 
+
+ˆz(i) 
+
+> t+h+1
+
+= Pϕ
+
+
+
+H(i)
+
+> t+h
+
+, a (i)
+
+> t+h
+
+
+
+, h = 0 , . . . , H − 1, (1) where H(i) 
+
+> t+h
+
+denotes the latent history available at predic-tion step h, including previously predicted states. Each candidate is evaluated by a model-specific goal-conditioned cost, written schematically as J(i) 
+
+> t
+
+= C(ˆ z(i) 
+
+> t+H
+
+, z g ). The cost may incorporate spatial masks, proprioceptive terms, or other model-specific scoring mechanisms. Within the inner planning loop, CEM selects the lowest-cost candidates as an elite set and updates the mean and variance of its sampling distribution over multiple iterations. The planner selects an action sequence from the optimized candidate distribution according to its model-specific CEM implementation. In the outer model-predictive control (MPC) loop, the first ac-tion block of this sequence is executed in the environment, after which new observations are obtained for the next plan-ning cycle. Thus, encoder errors affect the initial state and goal representations, while predictor errors can accumulate across imagined steps and alter candidate comparisons and subsequent planning decisions. 
+
+3.2. Quantization Policy and Recovery Setup 
+
+We primarily investigate weight-only W4A32 PTQ, with additional precision settings considered in auxiliary com-parisons. We use group-wise quantization, where G64 de-notes a group size of 64 weights, and retain model-specific quantization granularity where applicable. For a weight group Wg , a representative symmetric b-bit quantizer is 
+
+Qb(Wg ; sg ) = sg clip  round( Wg /s g ), −2b−1 + 1 , 2b−1 − 1 ,
+
+(2) where sg is the group scale; calibrated variants may also op-timize weight-rounding decisions. Quantization is applied to eligible encoder and predictor weights according to each model’s coverage policy, while activations and unquantized components retain floating-point precision. We compare FP, round-to-nearest (RTN) W4, and cali-brated W4 configurations. Our main recovery experiments examine local reconstruction of quantized blocks and global FP supervision of encoded states and action-conditioned multi-step predictions. Calibration updates quantizer scales and rounding parameters while keeping the pretrained FP reference and planner fixed. We also compare PTQ base-lines and interface compensation, which applies learned corrections to encoder or predictor latent outputs. We eval-uate planning performance primarily through closed-loop task success, complemented by FP-referenced multi-step prediction errors and candidate-cost agreement on shared action pools for each model. 
+
+3.3. Models, Tasks, and Evaluation Protocol 
+
+Models and tasks. Our principal evaluation includes C-JEPA, DINO-WM, LeWM, DDP-WM, and Scope-WM, covering different representation-learning and latent-dynamics designs. This selection allows us to compare quantization degradation and recovery across architectures under a shared planning task. We additionally evaluate PLDM on a smaller cohort to extend the comparison to an-other end-to-end trained world model. We select Push-T as our principal closed-loop benchmark because its contact-rich manipulation requires coordinating object localization, 3Obs. History 
+
+> Goal  Obs.
+> Quantized encoder
+
+Latent Rollout (Quantized Predictor) 
+
+Internal rollout over candidate actions 
+
+Prediction 
+
+Step 1
+
+Prediction 
+
+Step 2
+
+Prediction 
+
+Step H
+
+> Update candidate actions
+
+# D
+
+Internal 
+
+loop 
+
+External loop 
+
+New Obs. 
+
+> Quantized latent
+> Goal
+> latent
+> Predicted
+> latent
+
+𝑧 𝑞 
+
+𝑧 𝑔 
+
+ƿ𝑧 𝐻 
+
+Execute action 
+
+𝑨  𝟏  𝑎 0 
+
+> 1
+
+𝑎 1 
+
+> 1
+
+𝑎 𝐻−1 
+
+> 1
+> CEM
+> Planner
+
+Calculate latent distance 
+
+> (a)
+
+# (b) Figure 2. Planning with quantized LWM-P. (a) The encoder maps observation histories and goals into latent representations. (b) The predictor rolls out candidate action sequences, and the planner scores their predicted outcomes against the goal. The inner CEM loop updates the candidate-action distribution, while the outer MPC loop executes an action block, receives new observations, and replans. 
+
+contact placement, pushing direction, and multi-step dis-placement. Public checkpoints and evaluation code are available across the studied LWM-Ps, enabling compar-isons of diverse architectures on a shared task. Each model retains its native observation processing, goal construction, planner cost, and stopping criterion. For DROID, we eval-uate CEM action planning on recorded trajectories using an offline Action Score that compares predicted action dis-placements with recorded actions, rather than physical ex-ecution success. Additional tasks are included when their corresponding checkpoints, FP baselines, and evaluation protocols are available. 
+
+Closed-loop protocol. For the controlled comparisons, we hold the action horizon, CEM population, elite count, op-timization budget, MPC execution budget, and success cri-terion fixed across FP and W4 configurations within each model and task. We retain model-specific planner settings and use matched initial states and goals, with shared planner seeds where supported. For ranking analysis, FP and quan-tized models evaluate identical candidate actions to isolate differences in predicted costs and candidate selection. 
+
+Evaluation size and reporting. We use closed-loop suc-cess rate as the primary planning metric and evaluate the principal Push-T configurations on 300-episode cohorts. Smaller evaluations are reported separately with their cor-responding cohort sizes. For controlled distortion experiments, we fix the receiv-ing model and planner while varying the strength, source, and injection interface of quantization-derived latent pertur-bations. We compare closed-loop success on matched tasks to characterize model-specific planning responses. Imple-mentation details, hardware configurations, and evaluation settings are provided in the supplementary material. 
+
+## 4. Recovering Planning Performance in Quan-tized LWM-P 
+
+To address RQ1, we evaluate W4 planning recovery across different world models and examine the effects of local re-construction and global FP supervision. 
+
+4.1. Patterns of W4 Planning Recovery 
+
+Figure 3 compares FP, W4 round-to-nearest (RTN), and calibrated W4 planning success across five LWM-Ps: C-JEPA [17], DINO-WM [30], LeWM [14], DDP-WM [26], and Scope-WM [9]. Initial W4 degradation differs sharply across models. LeWM retains 82.3% success under RTN, close to its FP baseline of 85.3%, while C-JEPA and DDP-WM drop to 37.7% and 40.3%, respectively. Despite simi-larly severe degradation, C-JEPA and DDP-WM show dif-ferent recovery profiles: local reconstruction brings DDP-WM close to FP, whereas C-JEPA improves from 71.3% after local reconstruction to 85.0% with global FP supervi-sion. Scope-WM with 32 selected latent tokens (K32) ex-hibits another pronounced recovery, from 4.3% under RTN to 71.7% after G64 fitting. For DINO-WM, interface com-pensation improves on local reconstruction. 
+
+4.2. The Role of Calibration Supervision 
+
+To examine how FP supervision at different locations af-fects recovery, we compare local block reconstruction with global supervision of the assembled world model. Local reconstruction matches the outputs of quantized blocks to their FP references, optimizing grouped weight scales and rounding parameters [10]. Global supervision instead aligns encoded observation and goal states and action-conditioned multi-step predictions with the FP model. Implementation details are provided in the supplementary material. Global FP supervision substantially changes the relative 4C-JEPA DINO-WM LeWM Scope-WM K32 DDP-WM 
+
+> 025 50 75 100
+> Planning success (%)
+> FP Interface compensation W4 RTN Joint Calib. Local PTQ Figure 3. W4 planning recovery across five LWM-Ps on Push-T, comparing FP, W4 RTN, local PTQ, interface compensation, and joint calibration with global FP supervision. Table 1. C-JEPA W4A32 planning success under different PTQ methods. Joint calibration combines PTQ with global FP supervi-sion. The FP32 model size is 105.68 MB.
+
+Method PTQ (%) Joint Calib. (%) Size (MB) RTN 37.7 81.0 17.13 OMSE [4] 17.0 82.0 17.13 AWQ [12] 33.0 75.3 17.41 SmoothQuant [25] 30.0 78.7 17.41 OmniQuant [21] 71.3 77.3 17.13 G64 block MSE 71.3 85.0 17.13 
+
+performance of PTQ initializations (Table 1). OMSE rises from 17.0% to 82.0%, exceeding OmniQuant’s 77.3% de-spite OmniQuant’s much stronger initial result of 71.3%. G64 block MSE reaches 85.0% from 71.3%, matching FP. More importantly, global FP supervision substantially reduces the performance disparity across PTQ initializa-tions. Before global calibration, the six methods span 17.0– 71.3% success, a gap of 54.3 percentage points; afterward, the range narrows to 75.3–85.0%, only 9.7 points. The or-dering also changes: OMSE initially trails OmniQuant by 54.3 points but surpasses it by 4.7 points after calibration. These results show that local reconstruction quality alone does not determine final planning performance. Table 2 examines which global FP targets contribute most to C-JEPA recovery. Removing state alignment low-ers success from 85.0% to 78.0%, and removing future vi-sual prediction lowers it to 77.3%. Removing future pro-prioceptive supervision has a much smaller effect, yield-ing 84.7% success. The ablation results also reveal a clear asymmetry among supervision targets. State alignment constrains the representations of current observations and goals, which provide the reference for evaluating candi-date trajectories. Future visual supervision instead con-strains action-conditioned predictions used to assess can-didate outcomes. Removing either produces a substantial performance loss, whereas removing future proprioceptive supervision has little effect. This pattern identifies state 
+
+> Table 2. Ablation of FP supervision targets for C-JEPA W4A32 planning on Push-T.
+
+Supervision setting Success (%) Full joint supervision 85.0 
+
+Without direct state loss 78.0 Without future visual loss 77.3 Without future proprioceptive loss 84.7 
+
+> Table 3. W4 performance on additional tasks. Simulated tasks re-port closed-loop success (%); DROID reports offline action scores. Cube uses 50 paired episodes with uncalibrated per-channel RTN; DINO-WM Wall follows the 50-iteration setting of QuantWM [6].
+
+Task / Model FP W4 Recovered Wall / DDP-WM 94.0 36.0 94.0 
+
+PointMaze / DDP-WM 100.0 46.0 100.0 
+
+Two-Room / LeWM 86.0 74.0 86.0 
+
+Wall / DINO-WM 94.0 42.0 94.0 
+
+Cube / LeWM 70.0 70.0 –DROID / V-JEPA2-AC 40.07 36.48 40.51  
+
+> Table 4. Model storage, host-to-device (H2D) weight-transfer time, and GPU storage for FP32 and packed W4 weight tensors.
+
+Storage (MB) H2D (ms) GPU (MB) Model FP32 W4 FP32 W4 FP32 W4 C-JEPA 105.68 17.13 37.53 13.79 105.56 19.68 
+
+DINO-WM 168.80 27.67 42.21 12.02 168.72 27.55 
+
+LeWM 72.29 16.66 24.61 10.75 72.17 16.54 
+
+DDP-WM 186.99 29.99 49.68 15.16 186.88 29.84 
+
+Scope-WM 174.37 32.45 44.52 14.48 174.24 32.31 
+
+representation and visual dynamics prediction as the two principal supervision targets associated with successful W4 planning recovery in C-JEPA. 
+
+4.3. Additional Tasks and Resource Benefits 
+
+Table 3 extends the evaluation beyond Push-T. Group-wise calibration restores FP-level success for DDP-WM on Wall and PointMaze and for LeWM on Two-Room. QuantWM [6] reports a similar recovery for DINO-WM on Wall using OmniQuant with 128-weight groups (G128). On OGBench Cube [18], LeWM retains its FP success rate of 70.0% under uncalibrated W4 RTN. On DROID [8], cali-bration raises the offline Action Score of V-JEPA2-AC [2] from 36.48 to 40.51, compared with 40.07 for FP. Packed W4 weights also reduce deployment costs (Ta-ble 4). Across five LWM-Ps, model storage decreases by 77.0–84.0%, GPU storage occupied by packed weight ten-sors by 77.1–84.0%, and measured host-to-device weight transfer time by 56.3–71.5%. 5Residual  
+
+> 𝑟 = 𝑧 𝑊4 − 𝑧 FP
+
+a b c
+
+## Quantization distortion modeling  Planning response 
+
+E
+
+E+P
+
+> Full-covariance Gaussian
+> Empirical resampling
+> Core/tail mixture
+> State sampling
+> W4 RTN
+> FP
+> Generate multi-level distortions
+> … …
+
+## Distortion 
+
+## transfer 
+
+> Different LWM-Ps
+> Decoupling
+> quantization distortion and response to distortion
+> Positive and negative offset
+
+P
+
+L2 
+
+L5 
+
+L7 
+
+> Similar trends
+> Alternative residual models
+> L7 distortion from different LWM-Ps
+> Inject
+
+Figure 4. Overview of the controlled distortion analysis. (a) Quantization-induced latent residuals are measured from paired FP and W4 representations at the encoder and predictor interfaces. (b) The measured residuals are modeled using different distributional approxi-mations, including full-covariance Gaussian modeling, empirical resampling, core–tail mixtures, and state-conditioned sampling. (c) The modeled residuals are progressively injected at different strengths and interfaces while keeping the receiving world model and planner fixed. The resulting planning responses reveal how task success changes with distortion strength and location. Finally, transferring residu-als across LWM-Ps allows us to distinguish the distortion generated by quantization from the receiving model’s sensitivity to that distortion. 
+
+## 5. Disentangling Quantization Distortion and Planning Sensitivity 
+
+Closed-loop W4 success reflects both the latent distortions produced by quantization and the planning system’s re-sponse to them. We examine these factors through con-trolled residual injection and cross-model transfer, follow-ing the recovery experiments in Section 4. 
+
+5.1. Controlled Residual Interventions 
+
+We measure quantization-induced differences in encoded states and predicted trajectories on matched inputs. For a quantized model Q, reference B, input u, and interface ℓ,the residual is 
+
+rℓ(u) = zQℓ (u) − zBℓ (u), (3) where B is FP or a fixed calibrated reference. Because closed-loop planning encounters new observations, we fit resamplable Gaussian, empirical, core–tail mixture (sepa-rating typical and extreme residuals), and state-conditioned residual models (Figure 4). Our state-conditioned sampler selects residuals from nearby normalized reference states, with separate banks for current and goal observations. The measured residuals exhibit substantial state depen-dence. In an independent residual analysis, averaging the residuals of 32 neighboring reference states reduces esti-mation error by 37.3% for current observations and 38.5% for goals, relative to a global-mean predictor. This mo-tivates conditioning residual sampling on the current la-tent state rather than modeling quantization errors solely through global distribution statistics. For a fixed receiving model R, we inject sampled resid-uals at selected encoder or predictor interfaces: 
+
+˜zRℓ (u; β) = zRℓ (u) + βˆrℓ(u), (4) where β controls distortion strength. Model weights and the planner remain fixed. Encoder interventions alter current and goal representations, while predictor interventions alter imagined trajectories. Fitted and measured-residual replay differ by only 1.8 percentage points in mean C-JEPA success across five tested strengths (Figure 5). Their similar degradation trends support the use of state-conditioned residual sampling for controlled planning-response experiments. 
+
+5.2. Distortion Generation and Response 
+
+We contrast direct W4 quantization with the responses of fixed FP receivers to transferred encoder residuals (Table 5). Residuals from C-JEPA and LeWM are mapped across la-tent spaces by semi-orthogonal projections and normalized using receiver-side FP statistics. Each receiver retains its original world model and CEM planner. The comparison reveals a reversal of the apparent robust-ness ranking under W4. LeWM retains 82.3% success after direct W4 quantization but falls to 30.7% under C-JEPA-derived encoder perturbations. Conversely, DDP-WM falls 6Anchor 0 (FP / Recovered) Anchor 1 (Light) Anchor 2 (Middle) Anchor 3 (Heavy) Anchor 4 (Raw W4)                      
+
+> Forward quantization path Reverse recovery path Oracle residual replay Fitted residual replay
+> 85.0% 84.5% 81.8% 48.0% 37.8% 85.0% 81.7% 83.0% 73.3% 38.0% 85.0% 80.5% 64.2% 46.3% 37.7% 85.0% 79.3% 66.5% 51.4% 38.4%
+> 35 45 55 65 75 85
+> Success rate (%)
+
+Figure 5. C-JEPA success along forward quantization, calibra-tion, and residual-replay paths. Measured (Oracle) and fitted residual replay exhibit similar aggregate trends across five aligned strengths under closed-loop evaluation. Table 5. Push-T closed-loop success (%) under direct W4 quanti-zation or encoder-residual transfer into FP receivers. Each condi-tion uses 300 episodes. 
+
+Model weights Residual transfer Model FP W4 RTN C-JEPA LeWM C-JEPA 85.0 37.7 51.7 83.3 LeWM 85.3 82.3 30.7 85.0 DDP-WM 88.7 40.3 87.0 –from 88.7% to 40.3% under full W4 quantization yet re-tains 87.0% under the same residual donor and 86.0% when the transferred distortion reaches both encoder and predic-tor interfaces. Meanwhile, LeWM-derived residuals have much smaller root-mean-square (RMS) amplitudes relative to FP latent variation (approximately 0.082 versus 1.07 for C-JEPA), leaving the tested receivers near their FP base-lines. These contrasts show why direct W4 success does not rank sensitivity to controlled latent disturbances: the distortion produced and the receiver’s response both shape planning performance. Holding the residual donor fixed further exposes differ-ences on the receiver side. Under C-JEPA-derived encoder perturbations, closed-loop success decreases by 33.3, 54.7, and only 1.7 percentage points for C-JEPA, LeWM, and DDP-WM, respectively. Thus, a common residual source produces markedly different planning responses across re-ceiving systems. Conversely, replacing C-JEPA residuals with the much smaller LeWM-derived residuals leaves both tested receivers close to their FP baselines. Varying the donor and receiver separately therefore exposes two distinct sources of variation that are combined in conventional W4 evaluation. 
+
+5.3. Location-Dependent Planning Responses 
+
+We next examine each model’s response to progressively stronger model-specific quantization residuals, focusing on encoder-side distortions and the effects of intervention lo-cation on planning performance. Figure 6 projects 121 matched horizon-5 predictions from a fixed Push-T input onto each model’s FP latent basis. Under progressively stronger perturbations, C-JEPA’s local action-response grid deforms and contracts as its success falls from 85.0% to 52.7%. LeWM preserves most of its local structure, with success changing only from 85.3% to 83.0%. DDP-WM contracts noticeably at high strengths while retaining 79.0% from its 88.7% FP baseline. Intervention location further changes the planning re-sponse. At the highest tested strength, C-JEPA retains 84.7% success with predictor-only distortion but falls to 52.0% when encoder and predictor are perturbed together. DDP-WM likewise retains 79.0% with encoder-only pertur-bation and 74.3% with dual-interface perturbation. Scope-WM K32 extends the observed sensitivity range, falling from 76.3% to 15.7% under its strongest encoder pertur-bation. For C-JEPA, encoder-only perturbation reduces success to 52.7%, nearly matching the 52.0% under dual-interface injection, whereas predictor-only perturbation re-tains 84.7%. Most of the tested dual-interface degrada-tion therefore already appears at the encoder interface. This interface determines the current and goal representa-tions used to evaluate all candidate trajectories, allowing representation distortions to alter candidate comparisons throughout planning. The different latent response patterns and location-dependent losses demonstrate that perturba-tion strength alone does not capture planning sensitivity. 
+
+5.4. Prediction Fidelity versus Decision Fidelity 
+
+Average prediction error offers another incomplete view of planning degradation when considered in isolation. Table 6 compares normalized five-step prediction error with closed-loop success under actual W4 quantization and controlled encoder perturbations. Each success pair reports the FP baseline followed by the success under the listed condition. For a fixed candidate pool, FP-referenced selection regret is the FP cost of the model-selected action minus the mini-mum FP cost in that pool. In PLDM, extending W4 quantization from the encoder and predictor to the action-encoding and projection-head weights increases prediction NMSE by 4.2 times, while ag-gregate success remains 67.0%. Error structure also mat-ters within a fixed model: in C-JEPA, covariance-matched Gaussian and state-conditioned residuals produce five-step prediction errors differing by approximately 1%, yet their success rates differ by 5.7 percentage points. Thus similar 7FP  L2  L3  L4  L5  L6  L7 
+
+# LeWM 
+
+# 85.3%  86.0%  86.3%  84.7%  84.7%  83.7%  83.0% 
+
+# C-JEPA 
+
+# 85.0%  74.3%  68.0%  62.3%  57.3%  53.3%  52.7% 
+
+# DDP-WM 
+
+# 88.7%  88.7%  89.0%  86.0%  83.0%  82.3%  79.0% Figure 6. Local action-to-latent mappings under increasing encoder-side distortions. Each panel shows horizon-5 predictions for 121 matched actions projected onto a shared principal component analysis (PCA) basis fitted to FP predictions for each model. FP is the unperturbed baseline; L2–L7 are increasing, model-specific distortion levels. Percentages denote closed-loop success over 300 Push-T episodes per condition, enabling comparison of response geometry and task performance. −12 −8     
+
+> Lower regret
+> n = 69
+> Same regret
+> n = 112
+> Higher regret
+> n = 19
+> Compressed tail
+> −4 −2 02
+> Lower MSE Higher MSE
+> Δ terminal prediction MSE (×10 −3 )
+> Different x-axis scales; all 200 pools shown.
+
+Figure 7. Distribution of terminal prediction MSE changes across 200 C-JEPA candidate pools, grouped by changes in FP-referenced selection regret. Dots represent individual pools, curves show group densities, and the dashed line marks zero MSE change; negative values indicate reductions. 
+
+aggregate prediction errors can accompany different plan-ning outcomes, and larger errors need not produce propor-tional success losses. To examine the relationship between prediction and ac-tion selection, we evaluate two C-JEPA calibration check-points on 200 fixed candidate pools (Figure 7). Global FP supervision reduces horizon-5 prediction MSE and FP-referenced selection regret by 33.8% and 57.1%, respec-tively, while improving Top-1 agreement with FP’s best candidate from 51.5% to 70.0% and Top-30 overlap with 
+
+Table 6. FP-referenced five-step prediction normalized mean squared error (NMSE) and Push-T success (%). Each success en-try reports the FP baseline followed by the success under the listed condition. PLDM uses 100 episodes; other models use 300. 
+
+Model Condition NMSE Success (%) C-JEPA G64 RTN 0.42357 85.0 / 37.7 LeWM W4 0.01914 85.3 / 82.3 PLDM W4 0.01364 71.0 / 67.0 PLDM Extended W4 0.05745 71.0 / 67.0 DDP-WM W4 1.75943 88.7 / 40.3 LeWM Encoder L7 0.00648 85.3 / 83.0 DDP-WM Encoder L7 0.74379 88.7 / 79.0 FP’s 30 lowest-cost candidates from 83.7% to 90.6%. No-tably, 16 of the 19 pools with increased selection regret still exhibit reduced prediction error, showing that improved prediction fidelity does not guarantee better action selec-tion. This distinction follows from how CEM compares can-didate actions. A common shift in candidate costs need not change their ordering, whereas candidate-dependent er-rors can reverse the preference between closely scored ac-tions. On the fixed pools, FP supervision reduces the pair-wise ranking reversal rate from 4.58% to 2.41%, while de-creasing the error in the FP top-two cost gap from 0.00279 to 0.00197. Notably, the calibrated model reaches the FP closed-loop success rate of 85.0% despite matching the FP Top-1 selection in only 70.0% of diagnostic pools. Success-ful planning therefore need not reproduce every FP action choice, while the relative ordering and quality of candidate actions remain important. 86. Conclusion 
+
+In this work, we investigated planning recovery in low-bit quantized LWM-Ps across diverse architectures and chal-lenging tasks. Our experiments showed that combining lo-cal reconstruction with global FP supervision can restore W4 planning performance to near-FP levels. Through con-trolled distortion injection and cross-model transfer, we fur-ther identified error location, quantization-induced distor-tion profiles, and model-specific planning robustness as key factors shaping task success. Notably, degradation under di-rect W4 quantization does not necessarily reflect a model’s tolerance to controlled latent distortions. We hope these findings will inform future studies of planning recovery and robustness in quantized world models. 
+
+## References 
+
+[1] Arash Akbari, Arman Akbari, Jingwu Luo, Yuhao Lei, Yi Gao, Weiwei Chen, Xuan Zhang, Zhenman Fang, Geng Yuan, and Yanzhi Wang. Q-WAM: 4-bit quantization of world action models with action-subspace protection. CoRR ,abs/2609.33269, 2026. 3 [2] Mido Assran, Adrien Bardes, David Fan, et al. V-JEPA 2: Self-supervised video models enable understanding, predic-tion and planning. CoRR , abs/2506.09985, 2025. 5 [3] Randall Balestriero and Yann LeCun. Lejepa: Provable and scalable self-supervised learning without the heuristics. 
+
+CoRR , abs/2511.08544, 2025. 2 [4] Yoni Choukroun, Eli Kravchik, Fan Yang, and Pavel Kisilev. Low-bit quantization of neural networks for efficient infer-ence. In 2019 IEEE/CVF International Conference on Com-puter Vision Workshops, ICCV Workshops 2019, Seoul, Ko-rea (South), October 27-28, 2019 , pages 3009–3018. IEEE, 2019. 2, 5 [5] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Al-istarh. GPTQ: accurate post-training quantization for gener-ative pre-trained transformers. CoRR , abs/2210.17323, 2022. 1[6] Zhongqian Fu, Tianyi Zhao, Kai Han, Hang Zhou, Xinghao Chen, and Yunhe Wang. An empirical study of world model quantization. CoRR , abs/2602.02110, 2026. 1, 2, 5, 11 [7] Danijar Hafner, Timothy P. Lillicrap, Ian Fischer, Ruben Vil-legas, David Ha, Honglak Lee, and James Davidson. Learn-ing latent dynamics for planning from pixels. In Proceedings of the 36th International Conference on Machine Learning, ICML 2019, 9-15 June 2019, Long Beach, California, USA ,pages 2555–2565. PMLR, 2019. 2 [8] Alexander Khazatsky, Karl Pertsch, Suraj Nair, et al. DROID: A large-scale in-the-wild robot manipulation dataset. In Robotics: Science and Systems XX, Delft, The Netherlands, July 15-19, 2024 , 2024. 5 [9] Chunzheng Li, Zesheng Jia, Hongda Zhang, Jiaying Tang, Yuntian Wang, Siao Liu, and Jin Wang. Scope-wm: Scoped computation for efficient visual world models. CoRR ,abs/2609.33218, 2026. 2, 4 [10] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu, Qi Zhang, Fengwei Yu, Wei Wang, and Shi Gu. BRECQ: pushing the limit of post-training quantization by block re-construction. In 9th International Conference on Learning Representations, ICLR 2021, Virtual Event, Austria, May 3-7, 2021 . OpenReview.net, 2021. 2, 4 [11] Zhikai Li, Junrui Xiao, Lianwei Yang, and Qingyi Gu. Repq-vit: Scale reparameterization for post-training quantization of vision transformers. In IEEE/CVF International Confer-ence on Computer Vision, ICCV 2023, Paris, France, Octo-ber 1-6, 2023 , pages 17181–17190. IEEE, 2023. 1 [12] Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang, Wei-Ming Chen, Wei-Chen Wang, Guangxuan Xiao, Xingyu Dang, Chuang Gan, and Song Han. AWQ: activation-aware weight quantization for on-device LLM compression and accelera-tion. In Proceedings of the Seventh Annual Conference on Machine Learning and Systems, MLSys 2024, Santa Clara, CA, USA, May 13-16, 2024 . mlsys.org, 2024. 1, 2, 5 [13] Jiawei Liu, Lin Niu, Zhihang Yuan, Dawei Yang, Xinggang Wang, and Wenyu Liu. Pd-quant: Post-training quantiza-tion based on prediction difference metric. In IEEE/CVF Conference on Computer Vision and Pattern Recognition, CVPR 2023, Vancouver, BC, Canada, June 17-24, 2023 ,pages 24427–24437. IEEE, 2023. 2 [14] Lucas Maes, Quentin Le Lidec, Damien Scieur, Yann Le-Cun, and Randall Balestriero. Leworldmodel: Stable end-to-end joint-embedding predictive architecture from pixels. 
+
+CoRR , abs/2603.19312, 2026. 1, 2, 4 [15] Jayanta Mandi, V´ ıctor Bucarey, Maxime Mulamba Ke Tchomba, and Tias Guns. Decision-focused learning: Through the lens of learning to rank. In International Con-ference on Machine Learning, ICML 2022, 17-23 July 2022, Baltimore, Maryland, USA , pages 14935–14947. PMLR, 2022. 3 [16] Markus Nagel, Rana Ali Amjad, Mart van Baalen, Chris-tos Louizos, and Tijmen Blankevoort. Up or down? adap-tive rounding for post-training quantization. In Proceedings of the 37th International Conference on Machine Learning, ICML 2020, 13-18 July 2020, Virtual Event , pages 7197– 7206. PMLR, 2020. 1, 2 [17] Heejeong Nam, Quentin Le Lidec, Lucas Maes, Yann Le-Cun, and Randall Balestriero. Causal-jepa: Learning world models through object-level latent interventions. CoRR ,abs/2602.11389, 2026. 2, 4 [18] Seohong Park, Kevin Frans, Benjamin Eysenbach, and Sergey Levine. Ogbench: Benchmarking offline goal-conditioned RL. In The Thirteenth International Conference on Learning Representations, ICLR 2025, Singapore, April 24-28, 2025 . OpenReview.net, 2025. 5 [19] Jiabin Qiu, Zixuan Chen, Hongye Cao, Jieqi Shi, Jing Huo, and Yang Gao. AD-WM: action-discriminative world mod-els for counterfactual model predictive control. CoRR ,abs/2609.30264, 2026. 3 [20] Suraj Ranganath, Anish Patnaik, and Vaishak Menon. Where bits matter in world model planning: A paired mixed-bit study for efficient spatial reasoning. CoRR , abs/2602.11882, 2026. 1, 2 
+
+9[21] Wenqi Shao, Mengzhao Chen, Zhaoyang Zhang, Peng Xu, Lirui Zhao, Zhiqian Li, Kaipeng Zhang, Peng Gao, Yu Qiao, and Ping Luo. Omniquant: Omnidirectionally calibrated quantization for large language models. In The Twelfth In-ternational Conference on Learning Representations, ICLR 2024, Vienna, Austria, May 7-11, 2024 . OpenReview.net, 2024. 2, 5 [22] Uladzislau Sobal, Wancong Zhang, Kyunghyun Cho, Ran-dall Balestriero, Tim G. J. Rudner, and Yann LeCun. Learn-ing from reward-free offline data: A case for planning with latent dynamics models. In Advances in Neural Informa-tion Processing Systems 38: Annual Conference on Neural Information Processing Systems 2025, NeurIPS 2025, San Diego, CA, USA, December 2-7, 2025 / Mexico City, Mex-ico, November 30 - December 5, 2025 , 2025. 2 [23] Jiawei Wang, Ke Rui, Yushen Zuo, Yichun Feng, and Min-glei Li. Decision-metric alignment in latent world mod-els: Diagnostics and action-conditioned objectives for MPC planning. CoRR , abs/2608.18746, 2026. 3 [24] Xiuying Wei, Ruihao Gong, Yuhang Li, Xianglong Liu, and Fengwei Yu. Qdrop: Randomly dropping quantiza-tion for extremely low-bit post-training quantization. In 
+
+The Tenth International Conference on Learning Represen-tations, ICLR 2022, Virtual Event, April 25-29, 2022 . Open-Review.net, 2022. 1 [25] Guangxuan Xiao, Ji Lin, Micka¨ el Seznec, Hao Wu, Julien Demouth, and Song Han. Smoothquant: Accurate and effi-cient post-training quantization for large language models. In 
+
+International Conference on Machine Learning, ICML 2023, 23-29 July 2023, Honolulu, Hawaii, USA , pages 38087– 38099. PMLR, 2023. 2, 5 [26] Shicheng Yin, Kaixuan Yin, Weixing Chen, Yang Liu, Guan-bin Li, and Liang Lin. DDP-WM: Disentangled dynamics prediction for efficient world models. In Proceedings of the 43rd International Conference on Machine Learning , pages 149240–149258. PMLR, 2026. 2, 4 [27] Zhihang Yuan, Chenhao Xue, Yiqi Chen, Qiang Wu, and Guangyu Sun. Ptq4vit: Post-training quantization for vision transformers with twin uniform quantization. In Computer Vision - ECCV 2022 - 17th European Conference, Tel Aviv, Israel, October 23-27, 2022, Proceedings, Part XII , pages 191–207. Springer, 2022. 1 [28] Jingxuan Zhang, Yunta Hsieh, Zhongwei Wan, Haokun Lin, Xin Wang, Ziqi Wang, Yingtie Lei, and Mi Zhang. Quantvla: Scale-calibrated post-training quantization for vision-language-action models. In IEEE/CVF Conference on Computer Vision and Pattern Recognition, CVPR 2026, Den-ver, CO, USA, June 3-7, 2026 , pages 39539–39549. Com-puter Vision Foundation, 2026. 2 [29] Wancong Zhang, Basile Terver, Michael Rabbat, Yann Le-Cun, and Randall Balestriero. H-JEPA: end-to-end learn-ing of hierarchical world models for visual planning. CoRR ,abs/2610.06805, 2026. 1 [30] Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Lerrel Pinto. DINO-WM: world models on pre-trained visual features en-able zero-shot planning. In Forty-second International Con-ference on Machine Learning, ICML 2025, Vancouver, BC, Canada, July 13-19, 2025 . PMLR / OpenReview.net, 2025. 2, 4 [31] Gaoyue Zhou, Yvonne Wu, Zichen Jeff Cui, Nicolas Bal-las, Mido Assran, Lerrel Pinto, and Yann LeCun. Hierar-chical world models with implicit dynamics. arXiv preprint arXiv:2610.42146 , 2026. 1 [32] Jiacheng Zhou, Jinfan Lv, Ruixuan Li, Longtai Zhang, Yan Wang, Wenqiang Zhang, and Lizhe Qi. Quantwams: Cal-ibrating at the right granularity for world action models. 
+
+CoRR , abs/2607.28405, 2026. 3 [33] Siming Zhou, Bowen Ma, Ruiran Du, Pengcheng Zheng, Sheng Zheng, Dongshen Han, Zhijie Li, Wei Dong, Fan Mo, and Chaoning Zhang. Injepa: Intention-first latent planning with coupled jepa world models for visual navigation. arXiv preprint arXiv:2610.23896 , 2026. 1 
+
+10 Rethinking Planning Recovery in Quantized Latent World Models 
+
+# Supplementary Material 
+
+## A. Evaluation Protocols 
+
+A.1. Tasks and calibration data 
+
+The principal Push-T comparisons use 300 tasks per con-dition. C-JEPA, LeWM, and DDP-WM share the expert-trajectory tasks used in the controlled distortion analysis, with FP success counts of 255, 256, and 266. These tasks are sampled from expert trajectories, as in LeWM. DINO-WM and Scope-WM recovery use 300 draws from the Push-T noise-validation data, comprising 268 distinct win-dows from 21 trajectories. Calibration uses 100 fitting and 20 development trajecto-ries from the models’ training data. Matched comparisons use the same windows, action pools, and frozen normaliza-tion statistics, with supervision objectives specified in Sec-tion B. Development data are used to monitor calibration losses. 
+
+A.2. Native planning 
+
+Within each model, FP and quantized conditions share task order, initial states, goals, preprocessing, planner costs, and success criteria. Table S1 gives the principal CEM budgets. Candidate scoring uses the complete population in each call.                           
+
+> Table S1. Native Push-T planning budgets. His the latent predic-tion horizon. Model HCandidates Elites Iterations C-JEPA 5300 30 30 LeWM 5300 30 30 DDP-WM 5300 30 30 DINO-WM 5300 30 10 Scope-WM K32 5300/100 30/10 10
+
+C-JEPA and LeWM execute up to two 25-control blocks; DDP-WM uses three blocks with its native sparse cost and stopping rule. DINO-WM allows 15 MPC rounds and re-moves successful tasks from subsequent scoring. Scope-WM uses 300 candidates initially and 100 thereafter, re-taining its top-K32 selector and foreground/background up-dates. C-JEPA’s goal is the frame at offset 24 under its na-tive 25-control half-open interval. The additional simulated tasks use 50 paired tasks per condition and retain the native observations, normaliza-tion, goal construction, and termination. The DINO-WM Wall row of Table 3 reports the FP, W4, and OmniQuant G128 results of QuantWM [6] under its 50-iteration pro-tocol. PLDM Push-T uses 100 tasks from 96 source episodes; extended W4 additionally covers action-encoding and projection-head weights. 
+
+A.3. Uncertainty and hardware 
+
+Paired bootstrap intervals resample source trajectories, re-taining all windows and planner seeds within each sampled trajectory. We use 20,000 resamples for closed-loop com-parisons, 10,000 state-level resamples for fixed-pool diag-nostics, and 2,000 trajectory-level resamples for DROID. GPU experiments run on NVIDIA GeForce RTX 2080 Ti cards with memory upgraded to 22 GB, in the native model environments, including PyTorch 2.3.0/CUDA 12.1. The common-runtime fixed-pool analysis uses PyTorch 2.13.0 on CPU. 
+
+## B. Calibration Methods 
+
+B.1. Quantized weights and trainable parameters 
+
+The main setting is W4A32. G64 partitions each output row of an eligible weight matrix into consecutive groups of 64 elements; per-channel quantization uses the whole row as one group. Convolutional kernels are flattened along their input and spatial axes. Symmetric RTN initializes each group with scale sg = max j∈g |wj |/7 and integer codes in 
+
+[−7, 7] .Group calibration learns a log-scale αg and a rounding variable vj for each weight: 
+
+ewj = sref  
+
+> g
+
+eαg clip [−7,7] (bj + 1[vj > 0]) . (S1) Here bj is the lower code of the initializer’s adjacent-code pair. The forward pass uses hard codes, while a sig-moid straight-through estimator supplies rounding gradi-ents. Continuing from a calibrated checkpoint preserves its scales, hard-code choices, and admissible rounding grid at initialization. Original FP weights, biases, and modules out-side the quantization target set remain fixed. C-JEPA quantizes encoder projections, packed attention weights, Slot Attention GRU/update weights, and predic-tor projections. Thus its calibration can adjust features be-fore and within object aggregation. The other architectures target their native visual encoders and predictors; auxiliary modules retain their native precision. 
+
+B.2. Observed states and recursive FP targets 
+
+Each calibration window supplies six snapshots at off-sets 0, 5, . . . , 25 and eight five-step action sequences: the recorded sequence and seven fixed Gaussian alternatives in normalized action coordinates. Each latent action concate-nates five primitive two-dimensional controls. These eight 11 training sequences are separate from CEM’s planning pop-ulation. The frozen FP teacher encodes each of the six snapshots independently. It also starts from its own initial encoding and recursively predicts under every action sequence. The student independently encodes the same snapshots and rolls out from its own initial state. Future images supervise the direct state term; recursive student predictions receive the initial observation and actions. FP targets and training-side feature normalization stay fixed throughout fitting. 
+
+B.3. Local and global supervision 
+
+Local reconstruction runs each quantized block on inputs captured from the FP model and matches that block’s FP output. Repeated calls are averaged within each block, and blocks receive equal weight: 
+
+Llocal = 1
+
+|B| 
+
+X
+
+> b∈B
+
+mean j MSE 
+
+
+
+f Qb (xFP  
+
+> b,j
+
+), y FP 
+
+> b,j
+
+
+
+. (S2) C-JEPA uses 24 native reconstruction units spanning the en-coder, aggregation, and predictor. Each output loss updates the quantizers inside its block. Global FP supervision instead evaluates the assembled student. Let zj denote an encoded visual state and (ˆ zih, ˆpih)
+
+a recursive visual/proprioceptive prediction for action se-quence i at horizon h. The objective is 
+
+Lglobal = mean j D(zQj , z FP  
+
+> j
+
+)+ mean i,h D(ˆ zQ,i h , ˆzFP ,i h )+ mean i,h Dp(ˆ pQ,i h , ˆpFP ,i h ).
+
+(S3) The three terms have equal coefficients. D is MSE after channelwise normalization by FP training standard devia-tions. For C-JEPA’s four unordered 128-dimensional slots, it minimizes this distance over slot permutations indepen-dently for each state or candidate/horizon pair. Ordered patch and vector representations retain their native corre-spondence. Dp is normalized proprioception MSE and is omitted for architectures without that output. DDP-WM ad-ditionally aligns its selector logits with the FP selector. The state term directly updates encoder and aggregation quantizers. The prediction terms differentiate through all student rollout steps and its initial encoding, coupling en-coder and predictor calibration. FP predictions remain de-tached. All action branches, including the recorded one, use FP recursive predictions as future targets. For the matched C-JEPA local/global comparison, both branches start from the same hard G64 checkpoint. This common initialization was fitted for 500 updates using one initial observation, 64 fixed Gaussian action sequences per window, and FP recursive prediction targets. Each compar-ison branch then receives 550 updates, with identical data order and AdamW settings, using either local reconstruc-tion or Equation (S3). Each update consumes one fitting window and its complete training action pool. The exported checkpoint uses the final hard codes and scales. Supervi-sion ablations remove the corresponding loss term; scale-only fitting holds all rounding decisions fixed. 
+
+B.4. PTQ initializations 
+
+The PTQ comparison uses the same C-JEPA weight cover-age and G64 layout. Each initialization is followed by 550 updates of global FP supervision, with its method-specific variables: 
+
+RTN and OMSE. RTN uses group absmax scales. OMSE searches smaller clipping ranges and selects the scale minimizing groupwise weight MSE. Global calibra-tion then learns group scales and rounding choices. 
+
+AWQ and SmoothQuant. Both use an equivalent input-channel rescaling, 
+
+fW = Q64 (W D )D−1, (S4) with diagonal D. AWQ selects activation-aware scales and clipping ranges by affine-output reconstruction on fitting in-puts. SmoothQuant balances input and weight maxima with smoothing exponent 0.5. In our W4A32 setting, activations remain FP32, so SmoothQuant acts only as an equivalent weight transformation. The subsequent global stage fixes D
+
+and updates the quantizer’s scales and rounding variables. 
+
+OmniQuant. Learnable equivalent transformations and weight clipping are fitted sequentially over the 24 native blocks. A block receives inputs from the calibrated pre-fix and matches the complete FP teacher’s block output. Equivalent transformations include reciprocal input/weight scaling and Q/K scaling; translation stays zero. Local fit-ting uses 20 epochs per block. Global calibration subse-quently optimizes these transformation and clipping vari-ables through the assembled model. 
+
+G64 block MSE. The local and global conditions use the common G64 initialization described above. Their differ-ence is the supervision location: native block outputs ver-sus encoded states and recursive predictions. The grouped scale/rounding parameterization is shared. 
+
+B.5. Interface compensation 
+
+Interface compensation freezes the quantized backbone and learns residual corrections at its encoder and predictor out-puts. The encoder branch projects normalized tokens to a low-rank hidden space, combines each token with pooled state context, applies SiLU, and projects back to the native 12 latent dimension. The predictor branch conditions its cor-rection on the current state, the proposed latent increment, and native action/proprioception inputs. These inputs mod-ulate the low-rank hidden features before the output pro-jection. An auxiliary head corrects proprioception where present. Output projections initialize to zero, so fitting be-gins with the original quantized model. The encoder correction is applied to observations and goals. Predictor corrections enter every recursive step and feed the next prediction. In C-JEPA, encoder compensation acts on the four visual slots after Slot Attention. C-JEPA, DINO-WM, and DDP-WM use rank 32; LeWM and Scope-WM use rank 16. State supervision aligns the same six independently en-coded snapshots used in global quantizer calibration. Future supervision uses FP encodings of recorded observations for the executed action branch and FP recursive predictions for unexecuted alternatives. On the latter, we match both the candidate-mean feature and candidate-dependent deviations from that mean: 
+
+Lcontrast = mean h
+
+mean i,f (dQihf − dTihf )2
+
+max(mean i,f (dTihf )2, τ ) , (S5) where dih = Fih − ¯Fh, ¯Fh averages eligible candidates, f
+
+indexes feature coordinates, and τ is a fitting-data variance floor. Only horizons with at least two eligible candidates contribute. Ordered representations use normalized native features; C-JEPA uses a fixed permutation-invariant sum-mary of its normalized visual slots. The visual pool loss combines observed-future align-ment with FP candidate-mean and contrast terms, weighted 
+
+1, 0.05 , and 0.25 . The full objective adds six-frame state alignment, observed/future proprioception alignment, and output-projection regularization. Gradients traverse the frozen native dynamics to train both compensation branches. The main compensation recipe uses 50 state-only warmup updates followed by 500 joint updates and development-based checkpoint selection. The controlled C-JEPA location comparison uses 550 joint updates from the same zero-output initialization. 
+
+## C. Residual Construction and Injection 
+
+C.1. Paired residual banks 
+
+For each interface, a training bank stores reference states and their paired residuals, 
+
+B = {(cj , r j )}nj=1 , cj = vec( zBj ), rj = vec( zQj −zBj ).
+
+(S6) Both models receive identical images, actions, and initial-ization seeds. C-JEPA/LeWM encoder-strength curves use encoder RTN minus a jointly calibrated reference, while re-taining that reference’s predictor. Full-model replay, cross-model transfer, and the comparison at matched prediction error use G64 RTN minus FP. Because LeWM’s direct-W4 results use native per-output-channel RTN, Section F additionally transfers LeWM residuals generated with that quantizer. Encoder banks contain six snapshots from each of 100 fitting windows. C-JEPA keeps separate current/goal banks of 4 × 128 residual tensors; LeWM uses 192-dimensional vectors. DDP-WM and Scope-WM retain complete 196 ×
+
+384 visual tensors. Native slot or patch order is preserved. Predictor residuals compare FP and quantized predictions given the same FP history and actions. Banks are sepa-rated by native call and output horizon. C-JEPA/LeWM use all eight training actions; the larger DDP-WM/Scope-WM banks retain the recorded action and one fixed alternative per window. 
+
+C.2. Fitted residual distributions 
+
+Let μ and Σ be the empirical mean and population covari-ance of a bank. We compare five samplers: 
+
+Isotropic Gaussian. Draw zero-mean Gaussian noise with variance E∥r∥22/d , matching the bank’s average squared residual magnitude. 
+
+Covariance-matched Gaussian. Draw ˆr ∼ N (μ, Σ) , re-taining correlations across channels and tokens. Sampling from the centered residual matrix avoids explicitly storing a large dense covariance. 
+
+Empirical resampling. Draw one complete residual ten-sor uniformly from the bank, retaining its joint coordinate structure. 
+
+Core–tail mixture. Split residuals at the training 95th percentile of tensor norm. Fit a full-covariance Gaussian to each subset and sample the components according to their observed frequencies. 
+
+State-conditioned residuals. Standardize reference-state coordinates using fitting-data means and standard devia-tions. Find the 32 nearest bank states to the receiver’s cur-rent interface output and uniformly draw one of their asso-ciated residual tensors. Distances for large predictor tensors use a fixed subset of 1,536 coordinates; each sampled resid-ual retains all coordinates. Residuals are injected in native latent units. Sampling uses a separate, deterministic state-keyed random-number stream, so repeated interface values receive the same residual independently of CEM sampling. 
+
+C.3. Injection interfaces and strength 
+
+Encoder injection adds βE ˆrE to current and goal represen-tations before candidate rollouts. C-JEPA intervenes after 13 Slot Attention; LeWM intervenes on its encoded state vec-tor; DDP-WM and Scope-WM intervene on the visual out-put while preserving proprioception and their native selec-tors. At each MPC cycle, the new observation is encoded and perturbed again. Predictor injection acts after each native prediction and before its use in the next-step history: 
+
+qh+1 = PR( eHh, a h), ezh+1 = qh+1 + βP ˆrP,h (qh+1 ).
+
+(S7) Visual-interface experiments perturb visual coordinates, re-taining native action/proprioception handling. Full-model replay also includes C-JEPA’s nonvisual predictor outputs. Identical current states expanded over candidates receive the same encoder perturbation; distinct predicted states query their own predictor residuals. The receiving model, cost function, CEM, and MPC execution remain fixed. For C-JEPA, LeWM, and DDP-WM, encoder levels L1– L7 correspond to seven training-side prediction-error tar-gets. Let E(β) be five-step visual MSE after encoder in-jection, averaged over the fixed eight-action pools, and let 
+
+ERTN be the error of the encoder-RTN control. We fit a nonnegative multiplier to minimize 
+
+E(β) − E(0) + t ERTN − E (0)  , (S8) for t = 0, 1/6, . . . , 1. Levels are thus defined rela-tive to each model’s own encoder-RTN error, so equal level indices do not imply equal perturbation amplitudes across models; LeWM’s levels, in particular, are bounded by its small encoder-RTN error (Section F compares re-ceivers at a common relative amplitude). Scope-WM uses evenly spaced multipliers directly. Predictor-only and dual-interface curves also use β = 0 , 1/6, . . . , 1. The action-response plots score 121 matched actions and project all conditions onto the same model-specific PCA basis fitted to FP predictions. Measured (Oracle) replay computes zFP +λ(zW4 −zFP )
+
+online, evaluating both branches on the receiver’s same cur-rent input/history. The blended output enters subsequent recursive steps. Fitted replay replaces the measured differ-ence with a state-conditioned bank sample. Both use the same encoder/full-predictor interfaces and five strengths in the main-paper replay comparison. 
+
+C.4. Cross-model residual transfer 
+
+Cross-model transfer draws complete empirical G64 RTN-minus-FP donor residuals and maps them into a fixed re-ceiver. Let σD and σR be FP latent RMS values after sub-tracting the respective training mean latent. RMS averages over samples and feature coordinates. For a donor residual row vector r and dimension map A, define 
+
+δD→R(r) = ( rA ) rms( r)rms( rA )
+
+σR
+
+σD
+
+. (S9) This preserves donor-relative amplitude in receiver units: 
+
+rms( δD→R)/σ R = rms( r)/σ D .For C-JEPA and LeWM, a fixed Gaussian QR basis 
+
+Q ∈ R512 ×192 maps flattened C-JEPA slots to LeWM vec-tors; the reverse direction uses Q⊤. Self-transfer uses the identity. The RMS restoration in Equation (S9) compen-sates for projection-induced magnitude changes. For C-JEPA to DDP-WM, we preserve the token/channel factorization. Fixed orthonormal-column matrices U ∈
+
+R196 ×4 and V ∈ R384 ×128 map a residual r ∈ R4×128 
+
+as 
+
+δD→R(r) = U rV ⊤
+
+r 196 · 384 4 · 128 
+
+σR
+
+σD
+
+. (S10) The dimension factor restores per-coordinate RMS. Predic-tor transfer uses the same map with separate FP scales and residual banks for each horizon. Perturbations enter the lat-est visual prediction before recursion. Mapped encoder banks retain separate current/goal roles. A deterministic hash of the receiver state selects a bank en-try, so repeated states receive the same transferred residual and candidate expansion reuses that perturbation. Cross-model selection uses this state hash in place of within-model nearest-neighbor sampling. Projection bases and normal-ization statistics remain fixed throughout evaluation. Trans-ferred residuals retain donor-relative RMS values of ap-proximately 1.07 for C-JEPA and 0.082 for LeWM. Sec-tion F repeats the transfer with additional random projec-tions, at matched relative amplitude, and with LeWM resid-uals from its native quantizer. 
+
+## D. Supplementary Comparisons 
+
+D.1. Quantizer freedom and compensation location 
+
+In the main C-JEPA checkpoint, global FP supervision jointly optimizes group scales and rounding logits. It changes 402,827 group scales and 25,768,386 rounding log-its, yet none of these logit changes alters a hard integer code, so all codes remain at their G64 initialization. Consis-tent with this, explicitly freezing rounding and fitting only scales yields 253/300, compared with 255/300 for full joint calibration. Recovery under global supervision is therefore driven mainly by scale adaptation. Table S2 separates encoder and predictor compensation and tests compensation after joint calibration. The loca-tion comparison uses the common G64 initialization of Section B.3 (200/300) and a matched compensation pa-rameter budget. This initialization is the parent of the local-reconstruction checkpoint in Table 1, which reaches 214/300 after 550 further updates. Encoder-only com-pensation recovers 22 additional tasks, compared with 6 for predictor-only compensation, and applying both yields 224/300, consistent with the encoder-dominated degrada-tion in Section 5.3. Joint calibration already matches FP 14 Table S2. C-JEPA success counts out of 300 with interface com-pensation. Single-interface branches match the total parameter budget of both branches. Quantized base None Encoder Predictor Both G64 initialization 200 222 206 224 Joint calibration 255 – – 247 Table S3. C-JEPA precision sweep on 300 expert tasks. MSE is the horizon-5 prediction error and differs from the NMSE in Table 6. Weights Success MSE Top-30 overlap (%) FP32 255 0 100.0 W8 253 0.000345 93.08 W7 257 0.001598 87.41 W6 245 0.005166 76.44 W5 144 0.017514 51.58 W4 113 0.022303 42.05 W3 17 0.446170 16.37 W2 16 0.117930 9.64 
+
+success (255/300), and adding compensation on top of it yields 247/300. Compensation thus helps on the weaker base but not on top of joint calibration. 
+
+D.2. Weight precision 
+
+Table S3 varies weight precision using direct G64 RTN and FP32 activations; prediction and candidate-selection met-rics use shared action pools. C-JEPA retains near-FP suc-cess at W6–W8, while W5 and W4 produce substantially larger losses. Top-30 overlap falls monotonically as bit width decreases, whereas prediction MSE is not monotonic below W4: W2 has a lower MSE than W3 (0.118 vs. 0.446) although both fail (16 and 17/300). This provides another instance in which aggregate prediction error does not track planning outcome. 
+
+D.3. Residual structure at matched prediction error 
+
+Table S4 tests whether residual structure affects planning when prediction error is held fixed. In jointly calibrated C-JEPA, we compare covariance-matched Gaussian and state-conditioned encoder residuals, both sampled from G64 RTN-minus-FP banks. For a target fraction of the prediction-error increase from the unperturbed model to en-coder RTN, both samplers’ amplitudes are fitted on train-ing windows to produce the same five-step prediction error. The match is then verified on the first or final CEM pool of the first MPC cycle and accepted when the absolute MSE difference is within 2% of the two samplers’ mean. The fractions 1/3 on the first pool and 1/6 on the final pool pass this check (0.52% and 1.04%). The matched pair at 2/3 on the first pool fails it (8.03%) and is therefore not evaluated            
+
+> Table S4. Covariance-matched Gaussian and state-conditioned en-coder residuals at matched prediction error. Counts are successes out of 300. MSE gap is the absolute difference between the two samplers’ prediction errors relative to their mean; only target frac-tions with a gap of at most 2% are shown. CEM pool Target fraction Gaussian Conditioned MSE gap First 1/3182 192 0.52% Final 1/6203 220 1.04%
+
+in closed loop. Accepted conditions run closed-loop on 300 matched tasks. At both matching points, state-conditioned residuals yield higher success than covariance-matched Gaussian residuals despite nearly identical prediction error: by 5.67 points on the final pool (paired 95% interval [0 .67 , 10 .67] )and by 3.33 points on the first pool ( [−1.67 , 8.33] ). 
+
+## E. Diagnostics and Resource Measurements 
+
+E.1. Prediction and candidate selection 
+
+For the five-step NMSE comparison, errors are measured against FP predictions on the same inputs and normalized by FP latent variance. C-JEPA/DDP-WM use shared can-didate pools and training-side FP variance; LeWM/PLDM use recorded segments and their corresponding FP vari-ance. C-JEPA visual errors minimize over slot permuta-tions; patch/vector representations retain coordinate order. Because C-JEPA and DDP-WM share the same protocol, their entries in Table 6 are directly comparable: DDP-WM under encoder L7 has a higher NMSE than C-JEPA under G64 RTN (0.744 vs. 0.424), yet retains 79.0% rather than 37.7% success. The fixed-pool study uses 50 expert state/goal pairs and four FP CEM pools per state, with 300 action sequences each. FP and both calibrated checkpoints score these same 60,000 sequences from their own encoded states in one CPU runtime. Prediction MSE includes horizon-5 visual and pro-prioceptive errors; native cost combines visual set matching and proprioception. For costs cFP  
+
+> i
+
+and cQi in a shared pool, FP-referenced selection regret is 
+
+Regret( Q) = cFP  
+
+> iQ
+
+− min  
+
+> i
+
+cFP  
+
+> i
+
+, iQ = arg min  
+
+> i
+
+cQi .
+
+(S11) Top-1 agreement counts identical selected candidates. Top-
+
+k overlap is the intersection of the two best-k sets divided by k. Pairwise ranking reversal counts oppositely ordered candidate pairs among FP non-ties. FP top-two gap error measures the error in the cost difference between the two best FP candidates. Pool comparisons and bootstrap resam-pling retain the four pools belonging to each state. 15 0 5 10 15 20              
+
+> Local reconstruction MSE (×0.001)
+> 0510 15 20
+> Global FP supervision MSE (×0.001)
+> Mean MSE −15.8% 282/300 below diagonal
+> Candidate ACandidate BCandidate CFP Local reconstruction Global FP supervision
+> 0+1.142 +1.964 0-1.994 +0.157 0-0.899 -1.083
+> Candidate ACandidate BCandidate C0.0 0.5 1.0 1.5 2.0
+> FP-referenced selection regret (×0.001)
+> 0.000 1.142 1.964 Regret +72.0%
+> aPrediction fidelity bCandidate ordering cDecision fidelity
+> FP rank 1 FP rank 7 FP rank 10
+
+Figure S1. A fixed-pool C-JEPA example linking prediction fidelity and decision fidelity. (a) Each point is one of 300 shared action sequences; points below the dashed diagonal have lower horizon-5 prediction MSE with global FP supervision than with local reconstruc-tion. MSE sums matched visual and proprioceptive errors. (b) Native costs ( ×10 −3) for candidates A, B, and C, selected by FP, local reconstruction, and global FP supervision, respectively. Each row subtracts that model’s cost of candidate A, preserving its preferences; boxes mark the selected minimum. (c) FP-referenced selection regret of candidates A–C. Global FP supervision reduces mean prediction MSE but selects a candidate with higher FP cost. 
+
+Of the 200 fixed pools, 19 show higher selection regret under global FP supervision, and 16 of these also have lower prediction MSE; across all 200 pools, global FP supervision reduces selection regret by 57.1%. Figure S1 shows the pool with the median regret increase among these 16. In this pool, mean horizon-5 prediction MSE decreases by 15.8%, while the selected candidate ranks tenth by FP, compared with seventh for local reconstruction. The three models score the same observation, goal, and 300 action sequences. 
+
+E.2. Open-loop image predictions 
+
+Figure S2 visualizes DINO-WM predictions under the same recorded action sequence. W4 RTN distorts the decoded ob-ject’s geometry and rotation; G64 calibration and interface compensation produce sequences closer to FP. The original frozen FP decoder renders each model’s latent predictions. In the W4 RTN row, the T shape becomes more coherent from h = 1 to h = 5 . Table S5 reports the correspond-ing errors for this sequence. The predictor uses a rolling three-frame context; from h = 4 onward, this context con-tains only previously predicted states. This pattern is con-sistent with the encoder-side sensitivity observed in Sec-tion 5.3: once the context no longer contains encoder out-puts, encoder-induced feature distortions stop entering di-rectly, and the decoded shape becomes more coherent while errors in object position and orientation persist. 
+
+Table S5. Errors for the W4 RTN sequence in Figure S2. Latent MSE is relative to FP predictions; image MSE is relative to the recorded future, with RGB values in [0 , 1] .Error h = 1 h = 5 
+
+Latent MSE 1.449 0.473 Image MSE 0.00362 0.00600 
+
+E.3. DROID Action Score 
+
+DROID evaluation uses 64 recorded windows from 14 tra-jectories for V-JEPA2-AC. Each window receives one CEM planning call with horizon 3, 15 iterations, 300 candidates, 10 elites, visual L2 cost, and recursive context length 2. For window w, let 
+
+ew = X
+
+> j∈{ x,y,z }
+
+X
+
+> t
+
+aplan  
+
+> w,t,j
+
+− X
+
+> t
+
+arecorded  
+
+> w,t,j
+
+. (S12) The offline Action Score is max(0 , 800(0 .1 − mean w ew)) ,with maximum 80. Averaging precedes truncation. It mea-sures agreement with the recorded displacement. G64 fit-ting uses layerwise FP reconstruction, and the recovered score in Table 3 uses this fitting. 16 Observed h = 1 h = 2 h = 3 h = 4 h = 5 
+
+> FP W4 RTN G64 Interface compensation Ground truth Figure S2. Open-loop image predictions in DINO-WM. All models receive the same three-frame history and recorded actions. The first column repeats the last observed frame; the next five columns show recursive predictions, with five environment steps per latent step. W4 RTN uses per-output-channel symmetric quantization. G64 denotes the fitted W4 backbone; interface compensation adds the state and prediction corrections to that backbone. All predicted images use the same frozen FP VQ-VAE decoder. The bottom row shows the recorded future.
+
+E.4. Packed weights and memory 
+
+Each byte stores two four-bit codes. Exported files also con-tain FP32 scales, biases, unquantized weights, and trans-formation buffers. All sizes are reported in decimal MB (10 6 bytes). Persistent GPU storage sums resident codes, scales, retained FP weights, and buffers. H2D time is the median of 30 interleaved, CUDA-synchronized transfers from CPU-ready tensors on RTX 2080 Ti. DINO-WM packing disables its unused decoder. Shared DDP-WM weights are deduplicated; its transfer measure-ment uses tensors matching the exported shapes, dtypes, and byte counts. LeWM transfers its source and packed ten-sors. Scope-WM retains FP32 selection/background-update modules. In closed-loop planning, W4 weights are expanded to FP32 only when used, so packing reduces persistent mem-ory without altering planning: in a 300-candidate DINO-WM run, keeping linear weights packed between calls re-duces persistent model state from 168.72 to 27.55 MB, matching Table 4, while packed and expanded layouts pro-duce identical candidate pools, elite sets, and final actions. 
+
+## F. Robustness of Cross-Model Transfer 
+
+Table 5 shows that direct W4 success does not rank sensi-tivity to transferred residuals. We test whether this reversal depends on the projection basis, on the different amplitudes of the two donors, or on the quantizer used to generate the LeWM residuals. All conditions follow Section C.4, per-17 Table S6. Encoder-residual transfer under three random projec-tions. Success (%) over the 300 expert tasks; projection 1 is the one used in Table 5. Donor → receiver Receiver FP Proj. 1 Proj. 2 Proj. 3 LeWM → C-JEPA 85.0 83.3 85.0 86.3 C-JEPA → LeWM 85.3 30.7 26.7 35.7 C-JEPA → DDP-WM 88.7 87.0 85.3 85.0 
+
+turb only the encoder interface of a fixed FP receiver, retain the receiver’s native planner, and are evaluated on the 300 expert tasks. 
+
+F.1. Random projections 
+
+The cross-model maps in Table 5 use fixed random projec-tions drawn from one seed. We redraw them with two addi-tional seeds, keeping the donor residual banks and the am-plitude rule of Equation (S9) unchanged. Self-transfer uses the identity map and is not repeated. Model and planner seeds are held fixed, so the three conditions differ only in the projection. All three projections reproduce the pattern of Table 5 (Table S6). C-JEPA residuals reduce LeWM to 26.7– 35.7%, far below both its FP success of 85.3% and its direct-W4 success of 82.3%, whereas DDP-WM retains 85.0–87.0% under the same donor. LeWM residuals leave C-JEPA at 83.3–86.3%, against an FP baseline of 85.0%. The largest variation across projections, 9.0 points for C-JEPA →LeWM, is small relative to the nearly 50-point gap between that receiver’s FP and transferred success. 
+
+F.2. Matched relative amplitude 
+
+The two donors differ in amplitude as well as structure, with relative RMS values of approximately 1.07 for C-JEPA and 0.082 for LeWM. We therefore rescale each perturba-tion to a common relative RMS, measured against the re-ceiver’s mean-centered training-side FP latent RMS as in Equation (S9). Scales are fixed on the training residual banks before evaluation, separately for current and goal rep-resentations. As a structure-free reference, we include an isotropic Gaussian perturbation at the same relative RMS, drawn from a fixed bank of 600 vectors per role with a ran-dom stream independent of the model and planner. Cross-model conditions use projection 1. We test a relative RMS of 1.0, close to the C-JEPA donor level, and 0.0818, the LeWM donor level. At a common relative RMS of 1.0, the receiver accounts for most of the variation in planning success (Table S7): for each source, success differs by 54.0–58.0 points across receivers, whereas for each receiver the three sources dif-fer by at most 8.7 points. In particular, LeWM residuals rescaled to this amplitude reduce LeWM to 28.3%, compa-                              
+
+> Table S7. Encoder perturbations rescaled to a common relative RMS. Success (%) over the 300 expert tasks. FP entries repeat Table 5; dashes denote conditions not evaluated. Perturbation source Receiver FP C-JEPA LeWM Gaussian
+> Relative RMS 1.0
+> C-JEPA 85.0 53.3 62.0 59.0 LeWM 85.3 30.7 28.3 28.3 DDP-WM 88.7 84.7 85.7 86.3
+> Relative RMS 0.0818
+> C-JEPA 85.0 83.0 83.3 85.7 LeWM 85.3 86.0 85.0 86.7 DDP-WM 88.7 ––88.7
+
+rable to its 30.7% under C-JEPA residuals. Since LeWM is the most sensitive receiver at this amplitude yet loses only 3.0 points under direct W4, its direct-W4 robustness stems from the small distortions its quantization produces rather than from tolerance to latent perturbations. Source depen-dence is largest for C-JEPA (53.3–62.0%), the model for which Table S4 also shows an effect of residual structure; the two comparisons match amplitude differently, by latent RMS here and by prediction error there. At a relative RMS of 0.0818, every perturbation, includ-ing the isotropic Gaussian, leaves the receivers within 2.0 points of FP. The near-FP results under LeWM residuals in Table 5 therefore reflect their small amplitude. The same holds when LeWM residuals are generated with the native per-output-channel RTN of its direct-W4 result instead of G64 RTN: their relative RMS is 0.099, about one tenth of the C-JEPA donor level, and they leave LeWM and C-JEPA at 84.3% and 85.0%, within 1.0 point of FP. Together, these controls show that the robustness rever-sal is stable across the tested random projections, persists when donor amplitude is matched, and does not depend on the quantizer used to generate the LeWM residuals. At a fixed amplitude, changing the receiver alters success far more than changing the perturbation source, supporting the separation of distortion generation and planning tolerance in Section 5.2. 18

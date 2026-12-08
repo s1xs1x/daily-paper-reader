@@ -1,0 +1,2073 @@
+LoSpAttn: Fast Training-Free Hybrid Attention for Vision and Diffusion
+Transformers
+J Karthik Palaniappan
+Akshay Kiran Jose
+Anvitha Vinod*
+Pravin Nair
+Department of Electrical Engineering
+Indian Institute of Technology Madras, Chennai, India
+ee25s010@smail.iitm.ac.in, ee25m009@smail.iitm.ac.in,
+anvithavinod24@gmail.com, pravinnair@ee.iitm.ac.in
+Abstract
+Softmax attention is central to modern vision and diffu-
+sion transformers, but its quadratic complexity in tokens
+remains a major computational bottleneck. Uniformly re-
+placing softmax attention with linear or sparse attention
+in large pretrained models often degrades performance,
+as attention rank and sparsity vary across heads and lay-
+ers, and additionally across denoising timesteps in diffu-
+sion transformers. We show that selectively exploiting these
+two complementary structures enables inference accelera-
+tion in large pretrained models while retaining competitive
+task performance, with the largest gains at long token se-
+quences. In particular, we propose Low-Rank and Sparse
+Attention (LoSpAttn), a training-free hybrid framework that
+uses fast, one-time calibration to select low-rank or block-
+sparse replacements, retaining exact softmax when neither
+is sufficiently accurate. For reliable low-rank replacement,
+we develop a numerically stable Nyström approximation us-
+ing symmetric kernel lifting and preconditioning, with the-
+oretical error guarantees for normalized attention. Exper-
+iments on ViT-Large, DiT-XL/2, and PixArt-Σ demonstrate
+inference acceleration while maintaining classification ac-
+curacy and generation quality comparable to the original
+pretrained models. For example, on PixArt-Σ at 2K reso-
+lution (16,384 tokens), LoSpAttn achieves up to 1.4× end-
+to-end and 11× attention speedup over the FlashAttention-
+2. Code provided at https://github.com/J-Karthik-
+palaniappan/LospAttn
+1. Introduction
+Transformers have become central to various computer vi-
+sion tasks, including visual recognition, image restoration,
+and image generation [17].
+In particular, Vision Trans-
+formers (ViTs) [10] and Diffusion Transformers (DiTs) [24]
+*Work done during internship at Indian Institute of Technology Madras.
+use self-attention [28] to model dependencies between vi-
+sual tokens, typically representing image patches or latent
+patches. However, global self-attention has quadratic com-
+putational complexity in the number of tokens, making it in-
+creasingly expensive at high image resolutions. Both ViTs
+and DiTs comprise multiple transformer blocks with multi-
+head self-attention, but the computational challenge is fur-
+ther amplified in DiTs, where the entire network is evalu-
+ated repeatedly across successive denoising steps.
+Let X ∈RN×di be the input feature map correspond-
+ing to the N visual tokens, each with the di-dimensional
+features. For every attention head, the input is linearly pro-
+jected into query, key, and value matrices Qh, Kh ∈RN×d
+and Vh ∈RN×dv. The self-attention output is
+Oh = ShVh, Sh = D−1
+h Gh, Gh = exp
+QhK⊤
+h
+√
+d
+
+(1)
+where Gh ∈RN×N is the matrix of the unnormalized
+attention kernel, Dh = diag(Gh1N), and Sh is the soft-
+max attention matrix.
+Evaluating Oh requires O(N 2d)
+complexity in time and O(N 2 + Nd) in storage when
+dv = O(d). FlashAttention [6, 7] avoids storing the full
+attention matrix, reducing memory use, but the computa-
+tion grows quadratically with the number of tokens. Numer-
+ous approaches reduce attention complexity through kernel-
+based linearization [5, 16], low-rank projections [29], Nys-
+tröm approximations [4, 30], sparse attention [12, 18, 20],
+and hybrid schemes that combine complementary attention
+mechanisms [8, 37]. However, to preserve the performance
+of softmax attention, these approaches require training or
+fine-tuning, which can incur substantial computational costs
+when adapting large pretrained models.
+Training-free drop-in methods reduce attention compu-
+tation without updating model weights. KDEformer [34]
+uses importance sampling to approximate attention, while
+Thinformer [2] computes attention over a representative
+subset of key–value pairs. WildCat [27] selects keys and
+1
+arXiv:2611.39521v1  [cs.CV]  29 Nov 2026
+
+
+Softmax
+attention matrix
+Our low-rank
+approximation
+Sparse
+approximation
+Low-rank
+Reference
+Low error
+High error
+Sparse
+Reference
+High error
+Low error
+Neither
+Retain exact
+High error
+High error
+(a) Complementary attention structures
+Pretrained
+FlashAttention-2 baseline
+Low-rank only
+replacement
+LoSpAttn
+N = 16,384
+100% softmax
+30% LR
+30%LR, 45% SP
+N = 4,096
+100% softmax
+30% LR
+30%LR, 43% SP
+N = 1,024
+100% softmax
+44% LR
+44%LR, 45% SP
+(b) Generation with selective head replacement
+Figure 1. Structure Guides Attention. (a) Some Pixart-Σ attention heads are accurately captured by our low-rank or sparse approximation,
+while neither approximation accurately captures the third head (b) Adding sparse replacement to low-rank replacement increases end-to-
+end speedup over the pretrained baseline from 1.17× to 1.40× at N = 16,384, while both maintaining comparable visual quality to the
+baseline. LR/SP denote low-rank/sparse replacement percentages and the remainder uses exact attention.
+uses Nyström weights to combine the original values into
+a smaller representation. MonarchAttention [31] approx-
+imates Sh with a structured Monarch matrix, enabling a
+subquadratic approximation of the output in (1). Scatter-
+brain [3] adds sparse corrections to a low-rank approxima-
+tion of Gh, while SpargeAttention [36] predicts which at-
+tention blocks can be skipped. For diffusion transformers,
+DiTFastAttn [33] and DiTFastAttnV2 [35] combine sparse
+attention with attention-output reuse, the latter selecting
+strategies per head. CalibAtt [32] reuses calibrated sparse
+patterns across inputs, while HEART [38] calibrates head-
+wise sparsity and adaptively reuses patterns across denois-
+ing steps. Despite these advances, it remains unclear how
+effectively head-wise selection among low-rank, sparse,
+and exact attention can accelerate diverse large pretrained
+models while retaining competitive task performance.
+We address this question with LoSpAttn, a training-free
+framework that couples our preconditioned Nyström ap-
+proximation with one-time calibration of attention choices
+across heads and, in diffusion models, across denoising
+timesteps. The attention structure of each head depends on
+its learned projection matrices and the distribution of input
+characteristics, making it suitable for a low-rank approx-
+imation, a sparse approximation, both, or none [3]. For
+example, in Fig. 1(a), the low-rank and sparse DiT atten-
+tion maps are accurately recovered only by their respective
+approximations, while neither approximation accurately re-
+covers the third map. These observations motivate adapting
+the attention computation to individual heads and, addition-
+ally, to denoising timesteps in diffusion models. Our main
+contributions are as follows:
+• We introduce a fast one-time calibration preprocessing
+step for each model architecture. This step selects low-
+rank, block-sparse, or exact softmax attention for individ-
+ual heads across layers of vision transformers, and addi-
+tionally across denoising steps for diffusion transformers.
+• We develop a numerically stable Nyström approximation
+for low-rank heads using symmetric kernel lifting and
+preconditioning, with a bound on the error in approximat-
+ing the normalized attention matrix.
+• Experiments on ViT-Large, DiT-XL / 2 and PixArt- Σ
+demonstrate the applicability of the same calibration
+strategy across classification and generation, with the
+largest inference gains at high resolutions.
+Fig. 1(b)
+2
+
+
+shows a representative result in which selective low-
+rank and sparse approximations accelerate inference
+while maintaining generation quality comparable to the
+FlashAttention-2 baseline.
+2. Proposed Method
+LoSpAttn adapts the attention computation in each head, se-
+lecting our stable Nyström approximation, standard local-
+window attention [33], or exact softmax attention.
+Sec-
+tion 2.1 presents the derivation, algorithm, and theoretical
+guarantees of our low-rank approximation. Section 2.2 de-
+scribes our efficient calibration procedure, performed once
+per pretrained model, that assigns low-rank, block-sparse,
+or exact softmax attention across heads and layers, with
+timestep-specific assignments in diffusion transformers. At
+inference, selected heads use the low-rank or sparse approx-
+imation assigned during calibration, reducing computation
+while the remaining heads retain exact softmax attention.
+2.1. Numerically Stable Nyström Attention
+We first develop a low-rank approximation for softmax at-
+tention Sh in (1). We omit the head index for the sake of
+clarity. Recall from (1) that the unnormalized attention ma-
+trix is G = exp(QK⊤/
+√
+d), where the exponential is ap-
+plied elementwise. The attention output can be written as
+O = (GV) ⊘(G1N),
+(2)
+where ⊘denotes row-wise division. Our objective is to ap-
+proximate the two matrix products in (2) without comput-
+ing or storing the full N × N matrix. Since G is generally
+asymmetric, we adopt a symmetric lifting strategy [4], em-
+bedding queries and keys into a joint feature set to construct
+a symmetric positive-semidefinite matrix,
+Z =
+Q
+K
+
+∈R2N×d.
+(3)
+The corresponding exponential Gram matrix is
+H=exp
+ZZ⊤
+√
+d
+
+=
+exp(QQ⊤/
+√
+d)
+G
+G⊤
+exp(KK⊤/
+√
+d)
+
+The exponential kernel H is symmetric positive semidefi-
+nite [15], with G appearing as its upper-right block. We
+next construct paired landmarks Qm, Km ∈Rm×d by aver-
+age pooling queries and keys over the same non-overlapping
+spatial windows [21], and define
+M =
+
+Qm
+Km
+
+∈R2m×d,
+m ≪N.
+This landmark construction preserves the correspondence
+between the query and key representations of visual tokens.
+Algorithm 1 Preconditioned Symmetric Nyström Attention
+Require: Q, K ∈RN×d, V ∈RN×dv, landmarks m, iter-
+ations t
+1: Obtain Qm, Km by spatial pooling; M = [Qm; Km].
+2: Compute A as in (4).
+3: Compute normalized matrices ˜B and ˜C as in (6).
+4: ˜Binv ←IterPinv( ˜B, t).
+5: Vaug ←[V, 1N].
+6: Y ←A
+  ˜Binv( ˜CVaug)
+
+.
+7: bOi,: ←Yi,1:dv/Yi,dv+1.
+8: Return bO.
+We then form three smaller exponential-kernel factors:
+A = exp
+QM⊤
+√
+d
+
+∈RN×2m,
+B = exp
+MM⊤
+√
+d
+
+∈R2m×2m,
+C = exp
+MK⊤
+√
+d
+
+∈R2m×N.
+(4)
+Applying Nyström approximation to the symmetric matrix
+H and extracting its upper-right block yields
+bG = AB†C.
+(5)
+Thus, the approximation requires neither the construction
+of H nor its dense blocks N × N. However, computing B†
+in (5) can be numerically unstable, as the exponential en-
+tries of B may span several orders of magnitude [14]. For
+example, exp(12) ≈1.63 × 105 overflows in FP16, while
+exp(−20) ≈2.06 × 10−9 underflows to zero. These rep-
+resentation errors are amplified during pseudoinversion, de-
+grading the resulting attention approximation (see Table. 5).
+To mitigate this stability issue, we apply row-wise pre-
+conditioning by normalizing B and C. Defining
+DB = diag(B12m),
+DC = diag(C1N),
+we obtain
+˜B = D−1
+B B,
+˜C = D−1
+C C.
+(6)
+Independent normalization modifies our approximation as,
+bG = A ˜B† ˜C,
+(7)
+which generally differs from the classical approximation
+Nyström in (5). We then normalize its rows:
+bS = diag( bG1N)−1 bG.
+(8)
+The experiments in Section 3 demonstrate improved numer-
+ical stability and accurate approximation of S by bS. Algo-
+rithm 1 computes bO = bSV without forming bG or bS. Step 2
+3
+
+
+evaluates a row-scaled A using row-max shifts; this scaling
+cancels in the final division. Step 3 computes ˜B, ˜C using
+stable row-wise softmax, and Step 4 approximates the pseu-
+doinverse using a fixed number of matrix iterations [25],
+avoiding expensive SVD operations.
+Next, we establish conditions under which the precondi-
+tioned approximation bS in (8) is close to S. For query–key
+vectors X = {qi, ki}N
+i=1 and landmarks M = {mℓ}2m
+ℓ=1,
+define the maximum landmark approximation error as
+hm = max
+x∈X min
+z∈M ∥x −z∥2.
+(9)
+Theorem 1 (Approximation Error). Suppose all query, key,
+and landmark vectors have Euclidean norm at most R0, ˜B
+is invertible, and ∥˜B−1 ˜C∥∞≤M0. Then,
+∥S −bS∥∞≤R0
+√
+d
+(1 + M0)hm,
+(10)
+where ∥· ∥∞denotes the induced matrix infinity norm.
+Moreover, bS = S when m = N and M = [Q; K].
+Fig. 4 in Section 3 compares measured approximation
+errors with the theoretical bound across sampled heads and
+landmark budgets. The proof for Theorem. 1 is provided
+in the appendix. With full landmarks (m = N), bG differs
+from G only by a positive row scaling, which cancels upon
+normalization to recover S exactly.
+2.2. Structure-Guided Head Selection
+We now introduce an efficient one-time calibration strat-
+egy to select heads for low-rank or block-sparse approxi-
+mation in a pretrained model. For each head, we measure
+the errors of the proposed Nyström approximation and the
+standard local-window attention on calibration samples. A
+small Nyström error indicates that the attention matrix is
+approximately low rank, while a small local-window error
+indicates that it is accurately captured by a diagonally sparse
+pattern. These errors guide head selection, with exact soft-
+max attention retained for heads not selected for either ap-
+proximation.
+Recall from Section 2.1 that our normalized Nyström ap-
+proximation has rank at most 2m. For each head, we eval-
+uate low-rank candidates with landmark budgets m ∈M
+and a block-sparse candidate with local-window radius b =
+N/8 [33]. Given a calibration set D = {X(s)}S
+s=1, let S(s)
+h
+denote the exact attention matrix and bS(s)
+h,a its normalized
+approximation in branch a ∈{lr, sp}. We evaluate both
+branches using the average relative Frobenius error
+Eh,a = 1
+S
+S
+X
+s=1
+∥S(s)
+h
+−bS(s)
+h,a∥F
+∥S(s)
+h ∥F
+.
+(11)
+Algorithm 2 Structure-Guided Head Selection
+Require: Network fθ with H heads, calibration set D,
+required low-rank percentage P, candidate landmark
+budgets M, low-rank tolerance grid Gϵ, sparse toler-
+ance ϵsp, window radius b
+Ensure: Low-rank heads HLR, sparse heads HSP, land-
+mark budget m
+1: K ←⌈PH/100⌉, HLR ←∅
+2: Run calibration forward passes on D; obtain Qh, Kh,
+and exact attention Sh for each head and sample
+3: Compute block-sparse approximations bSh,sp with ra-
+dius b and errors Eh,sp for all heads using (11)
+4: for m ∈M in increasing order do
+5:
+Compute low-rank approximations bSh,lr(m) and er-
+rors Eh,lr(m) for all heads using (11)
+6:
+Find the smallest ϵlr ∈Gϵ such that at least K heads
+satisfy Eh,lr(m) ≤ϵlr; set ϵlr ←∞if none exists
+7:
+if ϵlr < ∞then
+8:
+HLR ←{h : Eh,lr(m) ≤ϵlr}
+9:
+break
+10:
+end if
+11: end for
+12: HSP ←{h /∈HLR : Eh,sp ≤ϵsp}
+13: Retain exact softmax attention for all remaining heads
+14: return HLR, HSP, m
+For the low-rank branch, we write Eh,lr(m) to indicate its
+dependence on the landmark budget.
+For a network with H attention heads across all layers,
+the minimum required low-rank percentage P corresponds
+to K = ⌈PH/100⌉heads. Let Gϵ denote the candidate low-
+rank error tolerances and ϵsp the sparse error tolerance. We
+examine landmark budgets m ∈M in increasing order. For
+each budget, we find the smallest ϵlr ∈Gϵ such that at least
+K heads satisfy Eh,lr(m) ≤ϵlr. In the first feasible bud-
+get, all heads satisfying this tolerance form the low-rank set
+HLR. If no budget is feasible, HLR = ∅. Among the re-
+maining heads, those satisfying Eh,sp ≤ϵsp form the sparse
+set HSP and all others retain exact softmax attention. Algo-
+rithm 2 summarizes the procedure.
+For vision transformers, calibration assigns an attention
+branch to each head (Fig. 2(a)). For diffusion transformers,
+the temporal variation in the rank of the self-attention heads
+in Fig. 2(b) motivates a schedule with low-rank attention
+followed by exact softmax and then block-sparse attention.
+We index the sampling steps as t = 1, . . . , T in denoising
+order. Applying (11) at each step gives the errors Eh,t,lr(m)
+and Eh,t,sp. For each candidate budget m and tolerance ϵlr,
+the low-rank phase ends at the first step exceeding the toler-
+ance, i.e.,
+τ lr
+h = min {t : Eh,t,lr(m) > ϵlr} .
+(12)
+4
+
+
+(a) Head structure across ViT-Large layers.
+(b) Head structure across DiT-XL/2 timesteps.
+Figure 2. Complementary attention structures. Calibration identifies heads suitable for low-rank approximation, sparse approximation,
+both, or neither (“Softmax”) under the prescribed error tolerances. Suitability varies across (a) ViT-Large heads and layers and (b) DiT-
+XL/2 heads and denoising timesteps.
+We set τ lr
+h = T + 1 if the tolerance is never exceeded. Fol-
+lowing the search order in Algorithm 2, we select (m, ϵlr)
+such that PH
+h=1(τ lr
+h −1) ≥⌈PHT/100⌉. If no feasible
+configuration exists, we set τ lr
+h = 1 for all heads.
+For each head, sparse attention begins at the earliest step
+from which its error satisfies ϵsp at every subsequent step:
+τ sp
+h = min
+
+t ≥τ lr
+h :
+max
+u=t,...,T Eh,u,sp ≤ϵsp
+
+.
+(13)
+The search is restricted to t ≤T, with τ sp
+h
+= T + 1 if
+no such step exists. The head h therefore uses low-rank at-
+tention for t < τ lr
+h , exact softmax for τ lr
+h ≤t < τ sp
+h , and
+block-sparse attention for t ≥τ sp
+h . Any of these phases may
+be empty. The complete algorithm for diffusion transform-
+ers is provided in the appendix. One-time calibration for
+ViT-Large uses 5000 calibration samples at a batch-size of
+128 taking 1 min 40 s with 10 GB peak GPU memory. Dif-
+fusion models are calibrated using 50 samples, with 50 and
+20 denoising steps for DiT and PixArt-Σ, respectively. DiT-
+XL/2 requires 7 min 30 s with 14 GB peak memory at batch
+size 32. PixArt-Σ at 1K requires 17 min with 24 GB peak
+memory at batch size 16; at 2K, calibration requires 6 h with
+38 GB peak memory at batch size 5. All measurements are
+reported in an NVIDIA RTX Pro 6000 GPU and include all
+calibration forward passes and the complete head-selection
+search.
+Inference and computational complexity.
+Given a pre-
+trained vision or diffusion transformer, LoSpAttn performs
+a one-time calibration to assign low-rank, block-sparse,
+or exact softmax attention to each head, with timestep-
+dependent assignments in diffusion models. For each sub-
+sequent input, the heads apply their calibrated branches to
+the current queries, keys, and values. The three branches
+require O(Nmd + m3), O(Nwd), and O(N 2d) time per
+head, respectively, where w is the average number of re-
+tained keys per query.
+3. Experiments
+We evaluate LoSpAttn on pretrained ViT-Large for Im-
+ageNet [9] classification, DiT-XL/2 for ImageNet class-
+conditional generation, and PixArt-Σ at 1K/2K for text-to-
+image generation using MS-COCO [19] captions. We also
+benchmark our low-rank approximation on BigGAN [1]
+using ImageNet, where existing drop-in methods perform
+well. Timings use an NVIDIA RTX PRO 6000 GPU with
+FP16 unless otherwise specified. Our DiT-XL/2 uses 32-
+step DDIM with classifier-free guidance (CFG) scale 1.5;
+PixArt-Σ uses 50-step DPM-Solver with CFG scale 4.0.
+We compute Inception Score (IS; mean ± standard devia-
+tion over 10 splits) [22, 26] and Fréchet Inception Distance
+(FID) [13, 23].
+Ablations assess the theoretical error bounds and head-
+allocation effects on accuracy, generation quality, latency,
+and peak memory.
+Runtime analyses vary token count
+and landmark budget and profile individual components.
+Checkpoint identifiers, preprocessing, dataset subsets, mea-
+surement protocols, and further comparisons and ablations
+are provided in the appendix.
+3.1. Comparison Results
+Text-to-Image Generation. Table 1 compares LoSpAttn
+with the pretrained PixArt-Σ models at 1K and 2K res-
+olutions.
+LoSpAttn uses 30% low-rank and 43% sparse
+head–timestep pairs at 1K, and 30% low-rank and 45%
+sparse pairs at 2K; the remainder retains exact attention.
+These allocations achieve 1.12× and 1.40× end-to-end in-
+ference speedups, respectively, with unchanged peak GPU
+5
+
+
+PixArt-Σ 2K N = 16,384
+PixArt-Σ 1K N = 4,096
+DiT-XL/2 512 × 512, N = 1,024
+Native exact
+attention
+MonarchAttn
+First half network
+DiTFastAttn
+separate pipeline
+LoSpAttn
+Low-Rank
+LoSpAttn
+Low-Rank + Sparse
+Figure 3. Qualitative comparison across models and resolutions. Two examples each are shown for PixArt-Σ at 2K and 1K and DiT-
+XL/2 at 512 × 512. MonarchAttention replaces the first half of attention layers; DiTFastAttn uses its own inference pipeline. LoSpAttn is
+shown with low-rank-only and hybrid replacement. Hybrid (LR, SP) allocations are (30%, 45%), (30%, 43%), and (44%, 45%) for the
+three settings, respectively, measured over head–timestep pairs; the remainder uses exact attention.
+memory.
+FID increases by 0.45 at 1K and 0.55 at 2K,
+while IS remains nearly unchanged at 1K. In our evalua-
+tion, since exact-attention FID and IS differ between na-
+tive PixArt-Σ and DiTFastAttn, we report comparisons with
+matched baselines in the appendix. The PixArt-Σ exam-
+ples in Fig. 3 shows that our visual quality is comparable to
+FlashAttention-2 at both 1K and 2K.
+Class-Conditional Image Generation. Table 2 evaluates
+DiT-XL/2 at 512 × 512, using 44% low-rank, 45% sparse,
+and 11% exact head–timestep pairs.
+Efficiency is mea-
+sured relative to each framework’s exact-attention baseline:
+SDPA in FP32 and FlashAttention-2 in FP16.
+In FP16,
+LoSpAttn achieves the lowest FIDref among the reported
+approximations (6.54) and an IS of 158.23 ± 6.78, com-
+pared to 157.93 ± 7.09 for exact attention. LoSpAttn pro-
+vides a 1.024× speedup with 3.9% higher peak memory.
+DiTFastAttn achieves 1.049× speedup while using 192.3%
+of its baseline memory.
+Figure 3 illustrates comparable
+visual quality with 89% of head–timestep pairs replaced.
+We also evaluate BigGAN, where several existing drop-
+in approximations preserve generation quality. As shown
+in Table 3, our low-rank approximation from Section 2.1
+achieves competitive quality, with FID of 30.74 and an IS
+of 56.17 ± 3.28.
+Replacing exact attention reduces the
+attention-layer cost from 10.737 to 1.993 GFLOPs, a re-
+duction of 81.4%.
+Image Classification. On ViT-Large (Table 4), 50% low-
+rank replacement achieves the highest accuracy among
+evaluated approximations (86.722% top-1, 98.214% top-5)
+at 36.5 ms. Adding 10% sparse heads yields 86.530% top-1
+accuracy at 37.8 ms. Both configurations are more accurate
+but slower than MonarchAttention. The (65, 5, 30) alloca-
+6
+
+
+Table 1. PixArt-Σ generation at 1K and 2K, evaluated using 30k
+and 5k generated images, respectively. FID uses real MS-COCO
+reference images. End-to-end time and peak GPU memory are
+measured at batch size eight.
+Method
+FID ↓
+IS ↑
+Inference Time
+(sec) ↓
+Peak Memory
+(GB) ↓
+PixArt-Σ, 1K (N = 4096)
+Original softmax
+52.72
+24.49
+47.20
+28.13
+LoSpAttn
+53.17
+24.44
+42.17
+28.13
+PixArt-Σ, 2K (N = 16384)
+Original softmax
+32.43
+35.14
+295.68
+60.17
+LoSpAttn
+32.98
+34.97
+211.27
+60.17
+Table 2. DiT-XL/2 generation at 512×512. FIDref compares 10k
+generated images with exact-attention reference samples. Speedup
+and peak memory at batch size eight are relative to each method’s
+matched exact-attention baseline, separately for FP32 and FP16.
+Method
+FIDref ↓
+IS ↑
+Speedup
+(×) ↑
+Peak memory
+(% of baseline) ↓
+FP32
+Exact (fused)
+–
+158.05 ± 6.84
+1.000
+100.0
+SpargeAttention
+79.04
+22.18 ± 0.47
+0.885
+130.3
+Scatterbrain
+227.04
+2.58 ± 0.04
+0.963
+127.8
+KDEformer
+264.01
+2.98 ± 0.05
+0.934
+128.6
+Thinformer
+309.50
+2.79 ± 0.03
+0.876
+107.2
+WildCat
+343.92
+1.58 ± 0.01
+0.463
+110.7
+MonarchAttention
+12.01
+111.39 ± 3.69
+1.066
+101.9
+LoSpAttn
+7.07
+155.96 ± 7.89
+1.031
+90.72
+FP16: method-specific frameworks
+Exact (matched baseline)
+–
+157.93 ± 7.09
+1.000
+100.0
+MonarchAttention
+12.14
+112.28 ± 2.44
+0.933
+102.0
+DiTFastAttn
+7.42
+159.35 ± 6.11
+1.049
+192.3
+LoSpAttn
+6.54
+158.23 ± 6.78
+1.024
+103.9
+Table 3. BigGAN generation quality on 5k generated images, with
+FID computed against exact real ImageNet-1K reference images.
+GFLOPs cover only the self-attention layer.
+Method
+FID ↓
+IS ↑
+GFLOPs ↓
+Exact attention
+32.18
+58.36 ± 4.21
+10.737
+SpargeAttention
+30.60
+56.60 ± 5.21
+9.351
+Scatterbrain
+40.29
+35.15 ± 3.90
+3.164
+KDEformer
+30.51
+57.39 ± 3.97
+2.596
+Thinformer
+30.47
+56.75 ± 3.75
+1.846
+WildCat
+31.88
+57.57 ± 3.87
+1.043
+MonarchAttention
+31.61
+57.72 ± 4.65
+1.275
+LoSpAttn
+30.74
+56.17 ± 3.28
+1.993
+tion achieves 85.930% top-1 accuracy with marginal accel-
+eration (35.3 versus 35.7 ms for fused exact attention). Peak
+memory remains comparable to exact attention.
+Table 4. ViT-Large/16 on the full 50k-image ImageNet-1K vali-
+dation set. Network latency and peak GPU memory are measured
+for a forward pass at batch size eight. LoSpAttn tuples denote per-
+centages of low-rank, sparse, and exact softmax heads.
+Method
+Top-1
+(%) ↑
+Top-5
+(%) ↑
+Network
+latency
+(ms) ↓
+Peak GPU
+memory
+(MB) ↓
+Exact (fused)
+87.096
+98.308
+35.7
+1425.6
+SpargeAttention
+81.042
+95.200
+42.7
+1592.0
+Scatterbrain
+80.074
+95.130
+42.6
+1767.4
+KDEformer
+81.682
+95.794
+45.5
+1660.7
+Thinformer
+74.680
+91.738
+70.2
+1437.6
+MonarchAttention
+86.394
+98.138
+35.0
+1446.4
+LoSpAttn (50, 0, 50)
+86.722
+98.214
+36.5
+1425.9
+LoSpAttn (50, 10, 40)
+86.530
+98.150
+37.8
+1402.4
+LoSpAttn (65, 5, 30)
+85.930
+97.962
+35.3
+1402.8
+(a) Error plots - DiT and Pixart (b) Corresponding hm and M0
+Figure 4. Theorem. 1 Averages over five randomly sampled heads
+per model: DiT-XL/2 (5122) and PixArt-Σ (1K). (a) Approxima-
+tion errors and bounds (log scale). (b) Landmark coverage hm and
+stability factor M0. Both panels vary m/N.
+3.2. Ablation study
+ViT-Large Ablations. Table 5 examines the allocation of
+the heads and the choice of the low-rank approximation.
+Uniform low-rank or sparse replacement substantially de-
+grades accuracy, whereas hybrid allocations retain 86.21%–
+86.87% top-1 accuracy.
+Increasing replacement cover-
+age reduces hybrid latency from 487.69 to 468.76 ms, ap-
+proaching the original baseline (505.01 ms). In the fixed al-
+location (41.67, 10.42, 47.92), our approximation achieves
+the lowest latency among the low-rank methods tested, with
+86.63% top-1 accuracy; WildCat is slightly more accurate
+but slower. Removing preconditioning reduces top-1 accu-
+racy to 64.42% due to numerical instability, demonstrating
+the importance of preconditioning.
+Head Allocation in Diffusion Transformers. Table 6 eval-
+uates DiT-XL/2 allocations on head–timestep pairs. Uni-
+form low-rank and sparse replacement yield FID scores
+of 224.00 and 113.62, respectively, whereas hybrid allo-
+cations achieve 5.63–10.00. Increasing replacement cover-
+age reduces hybrid latency from 1201.67 to 1184.47 ms but
+increases FID, revealing an accuracy–efficiency trade-off.
+7
+
+
+256
+576
+1K
+4K
+16K
+Token count N
+0.01
+0.02
+0.05
+0.1
+0.2
+0.5
+1
+2
+Single-head attention latency (ms)
+best @ 4K
+best @ 16K
+FlashAttention
+Sparse (b = N/8)
+Low-rank (m = 16)
+Low-rank (m = 32)
+Low-rank (m = 64)
+Low-rank (m = 72)
+(a) Single-head attention latency.
+m = 16
+m = 32
+m = 64
+Landmark budget
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+Latency (ms)
+42%
+32%
+16%
+25%
+50%
+27%
+35%
+29%
+0.046 ms
+0.065 ms
+0.137 ms
+Measured full latency
+Landmarks
+Key-side attention
+Pseudoinverse
+Query-side attention
+(b) Low-rank runtime breakdown.
+1
+2
+4
+8
+16
+Batch size
+0.8
+0.9
+1.0
+1.1
+1.2
+1.3
+1.4
+End-to-end inference speedup (×)
+1 ×
+1.40 ×
+DiT-XL/2, 5122
+PixArt-Σ, 10242
+PixArt-Σ, 20482
+(c) End-to-end speedup across batch sizes.
+Figure 5. Runtime analysis. (a) Single-head latency across token counts: low-rank attention offers larger gains over FlashAttention at
+longer sequences. (b) Low-rank runtime breakdown at N = 4096: pseudoinversion dominates at larger landmark budgets. (c) End-to-end
+speedup across batch sizes, reaching 1.40× on PixArt-Σ at 2K resolution and batch size eight.
+Table 5. ViT-Large ablations over head allocation and low-rank re-
+placement. LR, SP, and SM denote low-rank, sparse, and softmax
+attention; LR methods are compared at a fixed allocation. Timings
+are reported at a batch-size 64 on RTX 4090 GPU.
+Configuration
+Top-1 ↑
+Top-5 ↑
+Latency
+(ms) ↓
+(a) Head allocation (LR, SP, SM) %
+Exact (0, 0, 100)
+87.090
+98.300
+505.01
+(0, 100, 0)
+68.170
+87.052
+509.85
+(100, 0, 0)
+22.540
+38.342
+429.98
+(26.56, 6.00, 67.45)
+86.870
+98.270
+487.69
+(41.67, 10.42, 47.92)
+86.630
+98.210
+476.80
+(55.73, 17.19, 27.08)
+86.210
+97.990
+468.76
+(b) LR approximation at (41.67, 10.42, 47.92)
+Ours
+86.630
+98.210
+476.80
+Nyströmformer
+86.630
+98.142
+495.38
+Performer
+76.794
+93.306
+534.02
+WildCat
+86.732
+98.156
+640.73
+Ours w/o precond.
+64.418
+79.394
+480.66
+The fastest hybrid provides a modest 1.9% latency reduc-
+tion relative to the exact attention (1207.22 ms).
+Empirical Error Bounds. Figure 4 evaluates the bound
+in Theorem 1 across landmark budgets. Mean approxima-
+tion errors remain below the corresponding mean bounds,
+although the bounds are conservative. Increasing the land-
+mark budget generally reduces the coverage error hm, while
+the variation in the stability factor M0 means that the bound
+does not need to decrease monotonically.
+Attention Runtime. Figure 5a compares the single-head
+latency of exact, sparse, and low-rank attention branches
+across token counts. At N = 16,384, low-rank attention
+with m = 32 reduces latency from 3.274 to 0.139 ms, corre-
+sponding to a 23.6× speedup over FlashAttention-2, while
+sparse attention achieves a 3.7× speedup.
+Low-rank at-
+Table 6. Head-allocation ablation on DiT-XL/2. LR, SP, and SM
+denote low-rank, sparse, and softmax attention. Timings are re-
+ported at a batch-size of 8 on RTX 4090 GPU.
+Head allocation (%)
+(LR, SP, SM)
+FIDref ↓
+IS ↑
+Latency
+(ms) ↓
+Exact (0, 0, 100)
+–
+125.63
+1207.22
+(0, 100, 0)
+113.617
+15.30
+1234.72
+(100, 0, 0)
+224.000
+3.37
+1132.14
+(26.1, 21.9, 52.0)
+5.630
+123.07
+1201.67
+(35.2, 36.2, 28.6)
+6.720
+123.59
+1196.47
+(44.2, 44.7, 11.1)
+8.470
+125.99
+1190.62
+(44.2, 52.9, 2.9)
+10.003
+116.81
+1184.47
+tention offers increasing speedups over FlashAttention-2 at
+longer sequences but remains slower at N = 256 and 576
+due to landmark construction and inversion overheads.
+Low-Rank Runtime Breakdown. Figure 5b decomposes
+the low-rank branch in N = 4096 into different steps in
+Algorithm. 1. Increasing the landmark budget from m =
+16 to m = 64 increases the attention latency from 0.046
+to 0.137 ms. At m = 16, key-side attention (computing
+˜CV) dominates the latency. At m = 64, inversion accounts
+for approximately 50% of the total latency. This identifies
+inversion as the main computational bottleneck at larger m.
+Effect of Batch Size and Resolution. Figure 5c reports
+end-to-end inference speedup over the FlashAttention-2
+across batch sizes. PixArt-Σ benefits more at higher res-
+olution: in 20482, the speedup increases from 1.30× at
+batch size 1 to 1.40× at batch size 8, whereas the speedup
+at 10242 remains close to 1.1× in batch sizes. DiT-XL/2
+incurs overhead in small batches and provides modest gains
+from batch size four.
+These results show the benefit of
+LoSpAttn with both the sequence length and batch size.
+8
+
+
+4. Conclusion
+LoSpAttn shows that selectively exploiting low-rank struc-
+ture and sparsity results in accurate, accelerated drop-in
+variants of large pretrained vision and diffusion transform-
+ers. Our fast, general calibration strategy selects low-rank,
+sparse, or exact attention for each head.
+The low-rank
+branch uses our efficient, preconditioned Nyström approxi-
+mation with theoretical error guarantees for normalized at-
+tention. Current limitations include a one-time calibration
+cost and limited acceleration at short sequence lengths. Fu-
+ture work is to develop an efficient fused kernel for hybrid
+attention to further improve inference speed.
+References
+[1] Andrew Brock, Jeff Donahue, and Karen Simonyan. Large
+scale GAN training for high fidelity natural image synthe-
+sis. Proc. International Conference on Learning Represen-
+tations, 2019. 5
+[2] Annabelle Michael Carrell, Albert Gong, Abhishek Shetty,
+Raaz Dwivedi, and Lester Mackey. Low-rank thinning. Proc.
+International Conference on Machine Learning, 267:6811–
+6848, 2025. 1
+[3] Beidi Chen, Tri Dao, Eric Winsor, Zhao Song, Atri Rudra,
+and Christopher Ré. Scatterbrain: Unifying sparse and low-
+rank attention. Proc. Advances in Neural Information Pro-
+cessing Systems, 34:17413–17426, 2021. 2
+[4] Yifan Chen, Qi Zeng, Heng Ji, and Yun Yang. Skyformer:
+Remodel self-attention with gaussian kernel and nystr\" om
+method. Proc. Advances in Neural Information Processing
+Systems, 34:2122–2135, 2021. 1, 3
+[5] Krzysztof Marcin Choromanski,
+Valerii Likhosherstov,
+David Dohan, Xingyou Song, Andreea Gane, Tamas Sar-
+los, Peter Hawkins, Jared Quincy Davis, Afroz Mohiud-
+din, Lukasz Kaiser, David Benjamin Belanger, Lucy J Col-
+well, and Adrian Weller. Rethinking attention with perform-
+ers. Proc. International Conference on Learning Represen-
+tations, 2021. 1
+[6] Tri Dao. Flashattention-2: Faster attention with better paral-
+lelism and work partitioning. Proc. International Conference
+on Learning Representations, 2024:35549–35562, 2024. 1
+[7] Tri Dao, Dan Fu, Stefano Ermon, Atri Rudra, and Christo-
+pher Ré. Flashattention: Fast and memory-efficient exact
+attention with io-awareness. Proc. Advances in neural infor-
+mation processing systems, 35:16344–16359, 2022. 1
+[8] Jyotikrishna Dass, Shang Wu, Huihong Shi, Chaojian Li,
+Zhifan Ye, Zhongfeng Wang, and Yingyan Lin.
+Vital-
+ity: Unifying low-rank and sparse approximation for vision
+transformer acceleration with a linear taylor attention. Proc.
+International Symposium on High-Performance Computer
+Architecture, pages 415–428, 2023. 1
+[9] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li,
+and Li Fei-Fei. Imagenet: A large-scale hierarchical image
+database. Proc. IEEE Conference on Computer Vision and
+Pattern Recognition, pages 248–255, 2009. 5
+[10] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image
+is worth 16x16 words: Transformers for image recognition
+at scale. Proc. International Conference on Learning Repre-
+sentations, 2021. 1
+[11] Yifei Gao, Yong Chen, and Chen Zhang.
+Fame: Adap-
+tive functional attention with expert routing for function-on-
+function regression. Proc. Advances in Neural Information
+Processing Systems, 38:61544–61573, 2026. 11
+[12] Ali Hassani, Steven Walton, Jiachen Li, Shen Li, and
+Humphrey Shi. Neighborhood attention transformer. Proc.
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 6185–6194, 2023. 1
+[13] Martin Heusel, Hubert Ramsauer, Thomas Unterthiner,
+Bernhard Nessler, and Sepp Hochreiter. Gans trained by a
+two time-scale update rule converge to a local nash equi-
+librium. Proc. Advances in Neural Information Processing
+Systems, 30, 2017. 5
+[14] Nicholas J Higham. Accuracy and stability of numerical al-
+gorithms. Society for Industrial and Applied Mathematics,
+2002. 3
+[15] Purushottam Kar and Harish Karnick. Random feature maps
+for dot product kernels.
+Proc. Artificial intelligence and
+statistics, pages 583–591, 2012. 3
+[16] Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and
+François Fleuret. Transformers are RNNs: Fast autoregres-
+sive transformers with linear attention. Proc. International
+Conference on Machine Learning, pages 5156–5165, 2020.
+1
+[17] Salman
+Khan,
+Muzammal
+Naseer,
+Munawar
+Hayat,
+Syed Waqas Zamir, Fahad Shahbaz Khan, and Mubarak
+Shah. Transformers in vision: A survey. ACM computing
+surveys (CSUR), 54(10s):1–41, 2022. 1
+[18] Jingyun Liang, Jiezhang Cao, Guolei Sun, Kai Zhang, Luc
+Van Gool, and Radu Timofte.
+SwinIR: Image restoration
+using swin transformer. Proc. IEEE/CVF International Con-
+ference on Computer Vision Workshops, pages 1833–1844,
+2021. 1
+[19] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Dollár, and C Lawrence
+Zitnick.
+Microsoft coco:
+Common objects in context.
+Proc.European conference on computer vision, pages 740–
+755, 2014. 5
+[20] Songhua Liu, Zhenxiong Tan, and Xinchao Wang. CLEAR:
+Conv-like linearization revs pre-trained diffusion transform-
+ers up. Proc. Advances in Neural Information Processing
+Systems, 2025. 1
+[21] Jiachen Lu, Jinghan Yao, Junge Zhang, Xiatian Zhu, Hang
+Xu, Weiguo Gao, Chunjing Xu, Tao Xiang, and Li Zhang.
+Soft: Softmax-free transformer with linear complexity. Proc.
+Advances in Neural Information Processing Systems, 34:
+21297–21309, 2021. 3
+[22] Anton Obukhov, Maximilian Seitzer, Po-Wei Wu, Semen
+Zhydenko, Jonathan Kyl, and Elvis Yu-Jing Lin.
+High-
+fidelity performance metrics for generative models in py-
+torch, 2020. 5
+[23] Gaurav Parmar, Richard Zhang, and Jun-Yan Zhu.
+On
+aliased resizing and surprising subtleties in gan evaluation.
+9
+
+
+Proc. IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition, pages 11410–11420, 2022. 5
+[24] William Peebles and Saining Xie. Scalable diffusion models
+with transformers. Proc. IEEE/CVF International Confer-
+ence on Computer Vision, pages 4172–4182, 2023. 1
+[25] M Kafaei Razavi, Asghar Kerayechian, Mortaza Gachpazan,
+and Stanford Shateyi. A new iterative method for finding
+approximate inverses of complex matrices. Abstract and Ap-
+plied Analysis, 2014(1):563787, 2014. 4
+[26] Tim Salimans, Ian Goodfellow, Wojciech Zaremba, Vicki
+Cheung, Alec Radford, Xi Chen, and Xi Chen. Improved
+techniques for training gans. Proc. Advances in Neural In-
+formation Processing Systems, 29, 2016. 5
+[27] Tobias Schröder and Lester Mackey. WildCat: Near-linear
+attention in theory and practice. Proc. International Confer-
+ence on Machine Learning, 2026. 1
+[28] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N Gomez, Lukasz Kaiser, and Illia
+Polosukhin. Attention is all you need. Proc. Advances in
+Neural Information Processing Systems, 30, 2017. 1
+[29] Sinong Wang, Belinda Z Li, Madian Khabsa, Han Fang, and
+Hao Ma. Linformer: Self-attention with linear complexity.
+arXiv preprint arXiv:2006.04768, 2020. 1
+[30] Yunyang Xiong, Zhanpeng Zeng, Rudrasis Chakraborty,
+Mingxing Tan, Glenn Fung, Yin Li, and Vikas Singh. Nys-
+trömformer: A nyström-based algorithm for approximating
+self-attention.
+Proc. AAAI conference on artificial intelli-
+gence, 35(16):14138–14148, 2021. 1
+[31] Can Yaras, Alec Xu, Pierre Abillama, Changwoo Lee, and
+Laura Balzano. Monarchattention: Zero-shot conversion to
+fast, hardware-aware structured attention. Proc. Advances in
+Neural Information Processing Systems, 2025. 2
+[32] Shai Yehezkel, Shahar Yadin, Noam Elata, Yaron Ostrovsky-
+Berman, and Bahjat Kawar. Accelerating text-to-video gen-
+eration with calibrated sparse attention.
+Proc. European
+Conference on Computer Vision, pages 599–615, 2026. 2
+[33] Zhihang Yuan, Hanling Zhang, Pu Lu, Xuefei Ning, Lin-
+feng Zhang, Tianchen Zhao, Shengen Yan, Guohao Dai, and
+Yu Wang. Ditfastattn: Attention compression for diffusion
+transformer models. Proc. Advances in Neural Information
+Processing Systems, 37:1196–1219, 2024. 2, 3, 4
+[34] Amir Zandieh, Insu Han, Majid Daliri, and Amin Karbasi.
+KDEformer: Accelerating transformers via kernel density
+estimation.
+Proc. International Conference on Machine
+Learning, pages 40605–40623, 2023. 1
+[35] Hanling Zhang, Rundong Su, Zhihang Yuan, Pengtao Chen,
+Mingzhu Shen, Yibo Fan, Shengen Yan, Guohao Dai, and
+Yu Wang. Ditfastattnv2: Head-wise attention compression
+for multi-modality diffusion transformers. Proc. IEEE/CVF
+International Conference on Computer Vision, pages 16399–
+16409, 2025. 2
+[36] Jintao Zhang, Chendong Xiang, Haofeng Huang, Jia Wei,
+Haocheng Xi, Jun Zhu, and Jianfei Chen. SpargeAttention:
+Accurate and training-free sparse attention accelerating any
+model inference.
+Proc. International Conference on Ma-
+chine Learning, 267:76397–76413, 2025. 2
+[37] Jintao Zhang, Haoxu Wang, Kai Jiang, Shuo Yang, Kai-
+wen Zheng, Haocheng Xi, Ziteng Wang, Hongzhou Zhu,
+Min Zhao, Ion Stoica, et al.
+Sla:
+Beyond sparsity in
+diffusion transformers via fine-tunable sparse–linear atten-
+tion. Proc. International Conference on Learning Represen-
+tations, 2026:138288–138305, 2026. 1
+[38] Xuzhe Zheng, Yuexiao Ma, Jing Xu, Xiawu Zheng, Ron-
+grong Ji, and Fei Chao. Heart: Exploiting head heterogene-
+ity in sparse attention for video diffusion.
+arXiv preprint
+arXiv:2605.14513, 2026. 2
+10
+
+
+Appendix
+In the appendix, we show the proof of Theorem 1, descrip-
+tion of structure-guided head selection for DiTs, empirical
+results supporting our theorem, further descriptions of our
+proposed method, and more visual comparison results for
+image generation.
+A. Proof of Theorem 1
+Define the exponential kernel
+κ(x, y) = exp(x⊤y/
+√
+d).
+Let ith row of landmark matrix M be denoted as mi.
+Then the normalized exponential-kernel distributions over
+the landmarks and keys has entries
+pM(x) =
+κ(x, mj)
+P2m
+ℓ=1 κ(x, mℓ)
+pK(x) =
+κ(x, kj)
+PN
+ℓ=1 κ(x, kℓ)
+.
+Since ˜B and ˜C are row-stochastic, we have
+˜B−1 ˜C1N = 12m,
+where 1n denotes all ones vector of dimension n. Conse-
+quently,
+bSi,: = pM(qi) ˜B−1 ˜C,
+Si,: = pK(qi).
+(14)
+For any landmark mℓ, pM(mℓ) = ˜Bℓ,: and pK(mℓ) =
+˜Cℓ,:. Thus,
+pM(mℓ) ˜B−1 ˜C = ˜Bℓ,: ˜B−1 ˜C = e⊤
+ℓ˜C
+= ˜Cℓ,: = pK(mℓ),
+(15)
+where eℓis the ℓ-th standard basis vector. Thus, the normal-
+ized Nyström approximation exactly recovers the attention
+distribution at every landmark. For each query qi, choose a
+nearest landmark mℓsatisfying ∥qi −mℓ∥2 ≤hm. Com-
+bining (14) and (15),
+∥bSi,: −Si,:∥1
+≤∥[pM(qi) −pM(mℓ)] ˜B−1 ˜C∥1 + ∥pK(mℓ) −pK(qi)∥1
+≤∥pM(qi) −pM(mℓ)∥1∥˜B−1 ˜C∥∞+ ∥pK(mℓ) −pK(qi)∥1
+≤M0∥pM(qi) −pM(mℓ)∥1 + ∥pK(mℓ) −pK(qi)∥1.
+Since softmax σ is 1-Lipschitz from ℓ∞to ℓ1 [11],
+∥pK(x) −pK(y)∥1 ≤
+
+K(x −y)
+√
+d
+
+∞
+=
+1
+√
+d
+max
+j
+|k⊤
+j (x −y)|
+≤
+1
+√
+d
+max
+j
+∥kj∥2∥x −y∥2
+≤R0
+√
+d
+∥x −y∥2,
+(16)
+where the last two inequalities follow from Cauchy–
+Schwarz and ∥kj∥2 ≤R0. Similarly, since ∥mℓ∥2 ≤R0
+for all landmarks, we obtain
+∥pM(x) −pM(y)∥1 ≤R0
+√
+d
+∥x −y∥2.
+(17)
+Therefore,
+∥bSi,: −Si,:∥1 ≤R0
+√
+d
+(1 + M0)hm.
+Taking the maximum over i proves (10).
+When m = N and M = [Q; K], let E = [IN 0] denote
+the matrix selecting the first N rows. Then A = EB and
+EC = G. Consequently,
+bG = AB−1DBD−1
+C C
+= EDBD−1
+C C = D(Q)
+B (D(Q)
+C )−1G,
+(18)
+where D(Q)
+B
+and D(Q)
+C
+are the leading N × N diagonal
+blocks. Thus,
+bGij = (DB)ii
+(DC)ii
+Gij.
+Since the scaling is positive and constant within each row,
+bSij =
+(DB)iiGij/(DC)ii
+(DB)ii(G1N)i/(DC)ii
+= Sij.
+Thus bS = S, completing the proof.
+□
+B. Algorithm for head selection for DiT
+Algorithm 3 calibrates attention choices over HT head–
+timestep pairs, where H counts attention heads across all
+layers and T denotes sampling steps indexed in denoising
+order. The average relative errors of low-rank and local-
+window approximations are computed using (11). The tar-
+get P specifies the minimum percentage of head–timestep
+pairs assigned to low-rank attention. For each landmark
+budget and tolerance, we identify the first step at which each
+head’s low-rank error exceeds the tolerance. For each head,
+the sparse phase begins at the earliest step after its low-rank
+phase from which the sparse error remains within ϵsp at ev-
+ery remaining step. The steps in between retain exact soft-
+max attention. The resulting schedule therefore consists of
+low-rank, exact, and sparse phases, any of which may be
+empty, and is reused for subsequent inputs without repeat-
+ing calibration.
+C. More Quantitative Ablations and Results
+Comparison with DiTFastAttn. We extend the qualita-
+tive comparison in Fig. 3 with a quantitative evaluation of
+LoSpAttn and DiTFastAttn. For a comparison within the
+11
+
+
+Algorithm 3 Structure-Guided Head Selection for DiTs
+Require: Pretrained DiT fθ with H heads and T sampling
+steps, calibration set D, required low-rank percentage
+P, candidate landmark budgets M, low-rank tolerance
+grid Gϵ, sparse tolerance ϵsp, window radius b
+Ensure: Low-rank
+and
+sparse
+head–timestep
+sets
+HLR, HSP,
+switching steps {(τ lr
+h , τ sp
+h )}H
+h=1,
+land-
+mark budget m
+1: K ←⌈PHT/100⌉, found ←false
+2: Run calibration denoising trajectories on D; obtain
+Qh,t, Kh,t and exact attention Sh,t for each head, step,
+and sample
+3: Compute local-window approximation errors Eh,t,sp
+with radius b using (11)
+4: for m ∈M in increasing order do
+5:
+Compute low-rank approximation errors Eh,t,lr(m)
+using (11)
+6:
+for ϵlr ∈Gϵ in increasing order do
+7:
+Compute τ lr
+h for all heads using (12), with T + 1
+for an empty defining set
+8:
+if PH
+h=1(τ lr
+h −1) ≥K then
+9:
+found ←true
+10:
+break
+11:
+end if
+12:
+end for
+13:
+if found then
+14:
+break
+15:
+end if
+16: end for
+17: if found = false then
+18:
+τ lr
+h ←1 for all heads; m ←∅
+19: end if
+20: Compute τ sp
+h for all heads using (13), with T +1 for an
+empty defining set
+21: HLR ←{(h, t) : 1 ≤h ≤H, 1 ≤t < τ lr
+h }
+22: HSP ←{(h, t) : 1 ≤h ≤H, τ sp
+h ≤t ≤T}
+23: Retain exact softmax attention for all remaining pairs
+24: return HLR, HSP, {(τ lr
+h , τ sp
+h )}H
+h=1, m
+same inference pipeline, we integrate LoSpAttn into Hug-
+ging Face Diffusers. All experiments use a single NVIDIA
+RTX PRO 6000 GPU. LoSpAttn calibration uses 15 images
+per resolution, 50 denoising steps, and landmark budgets
+M = {32, 64, 128}, with local-window sizes of 512 and
+2048 tokens at 1K and 2K, respectively.
+Table 7 shows that both methods retain FID and IS val-
+ues close to the exact baseline. DiTFastAttn achieves 1.09×
+and 1.34× end-to-end speedups at 1K and 2K, compared
+with 1.06× and 1.30× for LoSpAttn. LoSpAttn uses 15.7%
+and 27.3% less peak GPU memory than DiTFastAttn, re-
+spectively.
+LoSpAttn calibration takes 9 min 40 s at 1K and 41 min
+54 s at 2K. The corresponding DiTFastAttn calibration
+times are 1 h 43 min and 4 h 6 min, respectively.
+Table 7. PixArt-Σ generation at 1K and 2K, evaluated using 10k
+and 5k generated images, respectively. DiTFastAttention replace-
+ment uses D3 compression (δ = 0.075). FID uses real MS-COCO
+reference images. End-to-end time and peak GPU memory are
+measured at batch size 4.
+Method
+FID ↓
+IS ↑
+Inference Time
+(sec) ↓
+Peak Memory
+(GB) ↓
+PixArt-Σ, 1K (N = 4096)
+Original softmax
+56.93
+23.43 ± 0.82
+17.70
+22.07
+DiTFastAttn(D3)
+56.84
+23.24 ± 1.02
+16.27
+24.12
+LoSpAttn(29%, 44%) 57.46
+23.53 ± 1.04
+16.71
+20.33
+PixArt-Σ, 2K (N = 16384)
+Original softmax
+59.18 21.52 ± 0.94
+129.11
+48.02
+DiTFastAttn(D3)
+58.93 21.63 ± 0.91
+96.37
+55.55
+LoSpAttn(18%, 46%) 59.56 21.59 ± 0.89
+99.10
+40.36
+Head Selection and Timestep Adaptation. Table 8 ex-
+tends Table 6 with low-rank-only, sparse-only, static, and
+random assignments. Low-rank-only and sparse-only con-
+figurations replace 44.2% and 44.7% of head–timestep
+pairs, achieving FIDref scores of 7.80 and 7.799, respec-
+tively.
+Static calibration assigns one attention branch to each
+head and reuses it across all denoising steps.
+Com-
+pared with static assignments, timestep-dependent selec-
+tion reduces FIDref from 14.33 to 7.80 for low-rank re-
+placement, with a smaller change from 7.91 to 7.799
+for sparse replacement. Random assignment at the same
+(44.2, 44.7, 11.1) allocation substantially degrades genera-
+tion, yielding FIDref = 204.28 and IS 3.34, compared with
+8.47 and 125.99 for calibrated selection.
+Per-Head Error Analysis. Figure 6 extends the averaged
+analysis in Fig. 4 by showing individual-head errors and
+their corresponding bounds from Theorem 1. For both mod-
+els, every sampled head’s error remains below its corre-
+sponding bound across the tested landmark budgets. Thus,
+the empirical agreement holds for individual heads as well
+as their averages, although the bounds remain conservative.
+Preconditioning Ablation. Our formulation in (6) normal-
+izes B and C independently using DB = diag(B12m) and
+DC = diag(C1N). As a control, we use DC to normalize
+both factors. For invertible B, exact inversion gives
+A(D−1
+C B)−1(D−1
+C C) = AB−1C,
+recovering the classical Nyström approximation.
+Table 9 shows that independent normalization yields
+lower or matching attention errors and lower output errors
+across all reported heads. For DiT head (27, 0), the atten-
+tion error decreases from 40.539 to 0.731, and the output
+error from 14.256 to 0.275. The improvements vary across
+12
+
+
+Table 8. Extension of 6, Head-allocation ablation on DiT-XL/2.
+LR, SP, and SM denote low-rank, sparse, and softmax attention.
+FID calculated with 5000 images.
+Head allocation (%)
+(LR, SP, SM)
+FIDref ↓
+IS ↑
+Exact (0, 0, 100)
+–
+125.63 ± 6.1
+(0, 100, 0)
+113.617
+15.30 ± 0.6
+(100, 0, 0)
+224.000
+3.37 ± 0.1
+(26.1, 21.9, 52.0)
+5.630
+123.07 ± 4.1
+(35.2, 36.2, 28.6)
+6.720
+123.59 ± 5.5
+(44.2, 44.7, 11.1)
+8.470
+125.99 ± 5.6
+(44.2, 52.9, 2.9)
+10.003
+116.81 ± 5.1
+(44.2, 0, 55.8)
+7.80
+129.8 ± 7.9
+(0, 44.7, 55.3)
+7.799
+116.30 ± 5.7
+Static (44.2, 0, 55.8)
+14.33
+117.77 ± 4.4
+Static (0, 44.7, 55.3)
+7.91
+112.27 ± 5.7
+Random (44.2, 44.7, 11.1)
+204.28
+3.34 ± 0.07
+(a) Error Bound plot - DiT XL2
+512
+(b) PixArt-Σ 1K
+Figure 6. Per-head error bounds. Extension of Fig. 4 for five
+randomly sampled heads per model: (a) DiT-XL/2 at 512 × 512
+and (b) PixArt-Σ at 1K. Solid curves show approximation errors
+and dashed curves show theoretical bounds; thin curves represent
+individual heads and thick curves their means. Errors use the in-
+duced matrix infinity norm on a logarithmic scale, with normalized
+landmark budget m/N on the horizontal axis.
+heads, with the largest gains occurring where shared nor-
+malization produces large approximation errors.
+Landmark Selection. We construct landmarks using adap-
+tive 2D average pooling, which exploits the spatial layout of
+image tokens. The dependence of our error bound (10) on
+landmark coverage hm motivates comparison with k-means
+clustering. Table 10 shows that k-means reduces attention
+and output errors for most sampled heads. However, it in-
+creases landmark-selection time from 0.62 to 2.29 ms on
+DiT-XL/2 and from 0.97 to 2.35 ms on PixArt-Σ at 1K. We
+therefore use pooling to limit landmark-construction over-
+head.
+End-to-End Efficiency in Diffusers. Table 11 evaluates
+efficiency across models, resolutions, and batch sizes. Rel-
+ative to the matched exact-attention baseline, LoSpAttn
+achieves 1.04–1.06× speedups on PixArt-Σ at 1K and
+Table 9. Relative attention and output errors for randomly sam-
+pled heads using independent normalization (ours) or shared nor-
+malization of the Nyström factors. Both variants use m = 32 and
+six pseudoinverse iterations.
+(Layer, Head)
+Independent
+normalization
+Attention error ↓
+Independent
+normalization
+Output error ↓
+Shared
+Normalization
+Attention error ↓
+Shared
+Normalization
+output error ↓
+DiT XL2(N = 512)
+(27, 0)
+0.731
+0.275
+40.539
+14.256
+(24, 4)
+0.857
+0.336
+2.086
+0.970
+(13, 7)
+0.633
+0.420
+0.685
+0.466
+(1, 4)
+0.362
+0.172
+0.362
+0.178
+PixArt-Σ, 1K (N = 4096)
+(7, 8)
+0.966
+0.656
+0.970
+0.668
+(3, 4)
+0.829
+0.288
+0.844
+0.331
+(23, 1)
+0.822
+0.312
+0.856
+0.379
+(12, 10)
+0.693
+0.351
+1.753
+1.441
+Table 10.
+Effect of landmark selection on relative attention
+and output errors for randomly sampled heads, using m = 64
+and eight pseudoinverse iterations. Bold rows report landmark-
+selection time in milliseconds.
+2D average pooling k-means clustering
+(Layer, Head)
+Attention
+error ↓
+Output
+error ↓
+Attention
+error ↓
+Output
+error ↓
+DiT-XL/2 (N = 512)
+(2, 3)
+0.021
+0.064
+0.010
+0.023
+(11, 7)
+0.385
+0.230
+0.299
+0.173
+(16, 9)
+0.962
+0.537
+0.984
+0.482
+(25, 8)
+0.988
+0.728
+1.026
+0.741
+Landmark time (ms) ↓
+0.62
+2.29
+PixArt-Σ, 1K (N = 4096)
+(0, 1)
+0.029
+0.008
+0.021
+0.006
+(12, 9)
+0.603
+0.273
+0.391
+0.152
+(15, 15)
+0.775
+0.295
+0.416
+0.173
+(27, 11)
+0.964
+0.364
+0.894
+0.278
+Landmark time (ms) ↓
+0.97
+2.35
+1.28–1.32× at 2K. DiTFastAttn has lower latency at all mu-
+tually feasible configurations, while LoSpAttn consistently
+uses less peak memory.
+At 2K and batch size eight, DiTFastAttn runs out of
+memory, whereas LoSpAttn completes generation using
+60.41 GB, compared with 75.95 GB for exact attention, and
+reduces runtime from 258.71 to 202.30 s. On DiT-XL/2,
+LoSpAttn remains slower than exact attention across all
+tested batch sizes, although it reduces peak memory from
+39.50 to 31.84 GB at batch size 64.
+Pseudoinverse Iterations.
+Table 12 examines the
+accuracy–runtime trade-off as the iteration count increases.
+From two to eight iterations, attention error decreases from
+0.618 to 0.520 and output error from 0.373 to 0.263, while
+13
+
+
+Table 11. Inference efficiency of LoSpAttn (LoSP) and DiTFastAttn (DFA) in shared Diffusers pipelines with 50 sampling steps, using
+FP16 on a single NVIDIA RTX PRO 6000 Blackwell Max-Q GPU. Original uses DFA’s processor with exact attention at every step; all
+methods share the flash_attn backend for exact attention. Throughput is batch size divided by end-to-end time. Per-step time is end-to-
+end time divided by 50 and therefore includes pipeline overheads. Peak memory covers the full pipeline; OOM denotes out of memory.
+End-to-end Time (s) ↓
+Throughput (img/s) ↑
+Time per Step (ms) ↓
+Peak Memory (GB) ↓
+Model
+Batch Original
+LoSP
+DFA
+Original
+LoSP
+DFA
+Original
+LoSP
+DFA
+Original
+LoSP
+DFA
+DiT-XL/2, 5122
+1
+0.943
+1.570
+0.942
+1.060
+0.637
+1.061
+18.87
+31.40
+18.84
+2.31
+2.41
+2.65
+4
+2.842
+3.093
+2.766
+1.407
+1.293
+1.446
+56.84
+61.85
+55.33
+4.09
+3.81
+4.78
+8
+5.517
+5.986
+5.321
+1.450
+1.336
+1.503
+110.35
+119.72
+106.43
+6.58
+5.81
+7.75
+16
+11.248
+12.218
+10.961
+1.423
+1.310
+1.460
+224.95
+244.35
+219.23
+11.57
+9.82
+13.68
+64
+51.958
+56.264
+49.598
+1.232
+1.137
+1.290
+1039.16
+1125.28
+991.95
+39.50
+31.84
+47.31
+PixArt-Σ, 10242
+1
+4.409
+4.213
+4.031
+0.227
+0.237
+0.248
+88.18
+84.25
+80.61
+14.94
+14.68
+15.63
+4
+17.695
+16.714
+16.269
+0.226
+0.239
+0.246
+353.90
+334.28
+325.38
+22.07
+20.33
+24.12
+8
+38.860
+36.717
+35.644
+0.206
+0.218
+0.224
+777.20
+734.34
+712.89
+32.07
+28.36
+35.95
+16
+77.785
+74.531
+71.631
+0.206
+0.215
+0.223
+1555.70
+1490.62 1432.61
+48.08
+40.43
+55.61
+PixArt-Σ, 20482
+1
+30.863
+23.326
+22.674
+0.032
+0.043
+0.044
+617.25
+466.52
+453.48
+23.57
+21.82
+25.62
+4
+129.113
+99.097
+96.368
+0.031
+0.040
+0.042
+2582.27
+1981.93 1927.37
+48.02
+40.36
+55.55
+8
+258.713
+202.303
+OOM
+0.031
+0.040
+OOM
+5174.26
+4046.05
+OOM
+75.95
+60.41
+OOM
+Table 12. Effect of pseudoinverse iterations on the symmetric Nys-
+tröm approximation for PixArt-Σ at 1K, with m = 64. Errors
+are averaged over the lowest-error 50% of heads. Runtime covers
+pseudoinverse computation only.
+Iters
+Attention error ↓
+Output error ↓
+time (ms)
+2
+0.618371
+0.372898
+0.1619
+4
+0.554779
+0.300066
+0.2674
+6
+0.527682
+0.273288
+0.3739
+8
+0.520001
+0.263001
+0.4775
+10
+0.529456
+0.262264
+0.5889
+12
+0.558936
+0.266088
+0.6888
+inversion time increases from 0.162 to 0.478 ms. Eight it-
+erations achieve the lowest attention error; ten yield only
+a marginal further reduction in output error (0.262).
+At
+twelve iterations, both errors increase, indicating that ad-
+ditional computation does not consistently improve approx-
+imation accuracy.
+T2T-ViT Classification. Similar to the BigGAN evalua-
+tion in the main paper, we compare LoSpAttn with existing
+drop-in approximations on T2T-ViT, a setting where these
+methods perform well. We replace the two attention lay-
+ers in the T2T module while leaving the ViT backbone un-
+changed. Table 13 shows that LoSpAttn reduces GFLOPs
+from 161.12/10.07 to 19.96/3.09, with top-1 accuracy de-
+creasing from 82.55% to 81.24%. The competing approxi-
+mations retain higher classification accuracy in this setting.
+Table 13. T2T-ViT classification accuracy (%) on the 50k-image
+ImageNet-1K validation set. GFLOPs are reported separately for
+the first and second attention layers in the T2T module (L1/L2).
+Method
+Top-1 ↑
+Top-5 ↑
+GFLOPS (L1/L2)
+Original
+82.55
+96.06
+161.12 / 10.07
+SpargeAttention
+81.73
+95.85
+161.14 / 10.09
+Scatterbrain
+82.12
+95.93
+5.49 / 0.34
+KDEformer
+82.07
+95.86
+5.05 / 0.30
+WildCat
+82.27
+95.94
+11.65 / 2.55
+Thinformer
+82.20
+95.87
+9.79 / 3.28
+MonarchAttention
+82.38
+96.03
+18.70 / 2.33
+LoSpAttn
+81.24
+95.56
+19.96 / 3.09
+D. Additional qualitative comparisons
+Additional Qualitative Comparisons. Figures 7 and Fig-
+ures 8–9 present seven examples each for PixArt-Σ at 2K
+and 1K, respectively.
+Columns show original softmax,
+MonarchAttention, DiTFastAttn, and LoSpAttn, with each
+row corresponding to the same prompt. In the 2K exam-
+ples, MonarchAttention introduces pronounced texture arti-
+facts and structural changes in the bathrooms and bicycle.
+DiTFastAttn and LoSpAttn more closely retain the original
+scene layout, subject appearance, and lighting. At 1K, all
+methods produce recognizable scenes, with differences in
+object proportions, poses, and fine details. LoSpAttn re-
+tains the facial detail of the elderly portrait and the lighting
+and reflections of the night street, although subject poses
+vary, particularly in the motorcycle example.
+14
+
+
+Original
+Monarch
+DiTFastAttn
+LoSpAttn
+Figure 7. Qualitative comparisons on PixArt-Σ at 2K resolution (examples 1–4). Columns show original softmax, MonarchAttention,
+DiTFastAttn, and LoSpAttn. Prompts, from top to bottom: (1) A room with blue walls and a white sink and door.; (2) A black metal
+bicycle with a clock inside the front wheel.; (3) Two husky’s hanging out of the car windows.; (4) This is a blue and white bathroom with
+a wall sink and a lifesaver on the wall..
+15
+
+
+Original
+Monarch
+DiTFastAttn
+LoSpAttn
+Figure 8. Qualitative comparisons on PixArt-Σ at 1K resolution (examples 1–4). Columns show original softmax, MonarchAttention,
+DiTFastAttn, and LoSpAttn. Prompts, from top to bottom: (1) A bicycle replica with a clock as the front wheel (2) A cat eating a bird it
+has caught (3) A picture of a man playing a violin in a kitchen (4) A shot of an elderly man inside a kitchen.
+16
+
+
+Original
+Monarch
+DiTFastAttn
+LoSpAttn
+Figure 9. Qualitative comparisons on PixArt-Σ at 1K resolution (examples 5–7). Columns show original softmax, MonarchAttention,
+DiTFastAttn, and LoSpAttn. (5) An old man is wearing an odd hat (6) A small child climbs atop a large motorcycle (7) Empty fog covered
+streets in the night amongst traffic lights.
+17

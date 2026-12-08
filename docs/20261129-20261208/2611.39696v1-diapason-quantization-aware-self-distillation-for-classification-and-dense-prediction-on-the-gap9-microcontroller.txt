@@ -1,0 +1,617 @@
+Title: DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller
+
+URL Source: https://arxiv.org/pdf/2611.39696v1
+
+Published Time: Tue, 01 Dec 2026 03:45:12 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Eugenio Lomurno *1, Greta Corti 1, Giacomo Bossi 1, Manuel Pariente 2, and Matteo Matteucci 1
+
+> 1
+
+Politecnico di Milano, AIRLab, Italy 
+
+> 2
+
+EssilorLuxottica Italia S.p.A., Italy 
+
+Abstract 
+
+Neural accelerators can run deep networks on microcontrollers, whose memory is limited. Quantization reduces the memory footprint, and some accelerators accept 2-bit weights. Quantization is applied after or during training. Post-training quantization converts a trained network without retraining it, but can degrade accuracy, especially at low bit-widths. Quantization-aware training simulates quantization during training, so that the network adapts to it. Recent methods distill the quantized network, the student, from its full-precision version, the teacher. This work proposes DI stillation Across 
+
+Pixels, Affinities, Scenes, and Outputs from One Network ( DIAPASON ), a quantization-aware self-distillation method for classification, segmentation and depth estimation. The student learns from the teacher’s outputs and the task labels. In segmentation and depth estimation, distillation covers every pixel and adds pair-wise feature affinities. Segmentation also uses an adversarial term on the whole output map. On the CIFAR-10 and CIFAR-100 classification benchmark of prior self-distillation methods, DIAPASON improves the best published result in 9 of 12 configurations. Beyond this benchmark, DIAPASON brings its students to the GAP9 microcontroller as fully integer networks, with 8-bit activations and first and last layers. Before export, all these students with 8-bit weights, and the dense ones with 4-bit weights, match or exceed their teachers, whereas post-training quantization loses up to 85% of the teacher’s task metric even at 8 bits. With 2-bit weights, the students keep on average 97.6% of their teachers’ task metric in classification and segmentation, and run up to 2.82 times faster on the GAP9 chip than with 8-bit weights. 
+
+Keywords: quantization-aware training · knowledge distillation · semantic segmentation · monocular depth estimation 
+
+· low-bit quantization 
+
+# 1 Introduction 
+
+Running a deep network on a microcontroller, next to the sensor, avoids sending the data to a remote server: the response is faster, the energy of wireless transmission is saved and the data stay on the device [3]. The constraint is memory. A microcontroller has from about a hundred kilobytes to a few megabytes [50], two to three orders of magnitude less than a mobile phone [33]. Quantiza-tion reduces the footprint of a network by representing its weights and activations with few bits, and some recent microcontrollers include neural accelerators that compute in integer arithmetic with weights of 2 to 8 bits [18]. Fewer bits, however, mean a larger rounding error, and a quan-tized network is useful only if it keeps most of the accuracy of its full-precision version. Post-training quantization (PTQ) obtains the quantized network from a trained full-precision one by calibrating the quantization ranges on a few batches of data, and works well at 8 bits on many architectures. With fewer bits, and sometimes even at this bit-width, the rounding error costs accuracy. Quantization-aware training (QAT) reduces this drop by simulating quantization during training, so that weights and ranges adapt to the rounding [23, 41]. QAT methods differ in how they train the quantized network, for example in how the gradient crosses the rounding [31].  
+
+> ∗Corresponding author: eugenio.lomurno@polimi.it
+
+Recent QAT methods rely on distillation: a full-precision teacher guides the quantized student, typically by minimiz-ing the Kullback–Leibler divergence between their soft-ened outputs [25]. In quantization-aware self-distillation, the teacher is the full-precision version of the network itself and the student is its quantized copy, initialized from the teacher’s weights [66]. Later works add a distance be-tween intermediate features of the student and the teacher [30], or select the data augmentation with a metric com-puted from the teacher [27]. These methods address classification, usually with the first and last layers in float-ing point. None of the self-distillation methods is deployed on a microcontroller: at most, they measure the inference speed of 8-bit models on a GPU board [30, 66]. Quantization has also been applied to dense prediction tasks, such as semantic segmentation and depth esti-mation, whose output is a map with one prediction per pixel. Segmentation and depth networks have been quan-tized after training [52] or during training [37, 62], and distillation during quantization-aware training has been applied to segmentation [36, 63, 64]. To our knowledge, however, no quantization-aware self-distillation method addresses classification, segmentation and depth estima-tion together, with weights down to 2 bits in all three tasks and deployment on a microcontroller. To address this gap, we propose DI stillation Across 
+
+Pixels, Affinities, Scenes, and Outputs from One Network 1arXiv:2611.39696v1 [cs.CV] 29 Nov 2026 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+(DIAPASON ), a quantization-aware self-distillation method for classification and dense prediction. The quantized copy of a full-precision network learns from the task loss and from the distillation of the teacher’s outputs. In segmentation and depth estimation, this distillation applies to every pixel and is complemented by pair-wise feature affinities and, for segmentation, by an adversarial term on the whole output map. For each task, the same objective is used at every bit-width of weights and activations and in both quantization schemes under which DIAPASON is evaluated. The first is the benchmark scheme of prior work, used for the comparison with the published methods on CIFAR: weights and activations have the same bit-width, and the first and last layers stay in floating point. In this scheme, the results of DIAPASON are averaged over three seeds. The second is the device scheme, in which the network runs natively on the NE16 accelerator of the GAP9 micro-controller. The whole network is integer: the weights have 2, 4 or 8 bits, while the activations, the first and last layers, and the input and output of the network have 8 bits. In this scheme, DIAPASON is compared with PTQ and with a QAT baseline trained without distillation; the students are compiled with the GAP9 toolchain, and the latency and energy per inference of each setting are measured on the GAP9 chip. The contributions of this work are: • One method for three tasks. DIAPASON applies quantization-aware self-distillation to classification, semantic segmentation and depth estimation net-works, at the bit-widths chosen for weights and acti-vations. • Accuracy. DIAPASON improves the best published result on CIFAR-10 and CIFAR-100 in 9 of 12 config-urations. Beyond this benchmark, it is more accurate than the QAT baseline in all 21 classification settings and, on average over three seeds, in 15 of the 18 segmentation and depth settings. • Deployment on a microcontroller. The students of the three tasks are deployed on GAP9, where 2-bit weights speed up inference up to 2.82 times over 8-bit weights. Section 2 reviews related work, Section 3 presents DIA-PASON and Section 4 the experimental setup. Sections 5 and 6 report the results in the benchmark and device schemes, and Section 7 the deployment on GAP9. Sec-tion 8 discusses limitations and future directions, and Section 9 concludes. 
+
+# 2 Related work 
+
+Quantization. The quantizer of QAT has been parametrized in several ways. DoReFa-Net normal-izes the weights with a hyperbolic tangent before uniform quantization [67], PACT learns the clipping value of the activations [10], LSQ learns the quantization step size [15], and EWGS learns the quantization intervals and scales the gradient of each element according to its quantization error [31]. Re-implemented in a common framework, QAT methods differ less than in their original reports, and none is best on all architectures [32]. DIAPA-SON keeps the uniform quantizer of EWGS and changes the training objective (Section 3.1). On dense tasks, QuartDepth quantizes monocular depth networks to 4 bits after training [52], GDRQ quantizes a PSPNet on Cityscapes [11] with distribution reshaping [62], and Lu et al. [37] fine-tune a self-supervised depth network under quantization, at 4 bits in the encoder and 8 bits in the decoder; none of them uses a teacher. 
+
+Knowledge distillation. Knowledge distillation was de-veloped to compress an ensemble of models into a single model that is easier to deploy: a student is trained to match the softened output distribution of a teacher [22]. How much the student gains depends on the teacher, and a more accurate teacher does not always produce a more accurate student [8]. On dense tasks, distillation has usually compressed a large full-precision teacher into a smaller full-precision student [35, 53]. Structured Knowledge Distillation (SKD) transfers three levels of structure from a large segmenta-tion network to a compact one: the class distribution of each pixel, the similarity between pairs of positions of a feature map, and a holistic score given by an adversarially trained critic [34]. Its extended version applies the pair-wise and pixel-wise terms to object detection and the pair-wise and holistic terms to depth estimation [35]. Channel-Wise Knowledge Distillation normalizes each channel of a dense map into a spatial distribution and matches it with the Kullback–Leibler divergence [53]. Teacher and student share the architecture in some depth estimation work, to estimate uncertainty [45] or to improve accuracy [21], not to compress the network. In quantization-aware training, Apprentice [39] and QKD [25] distill a low-precision student from a full-precision teacher, PTG trains the quantized network in progressive stages [68], SPEQ builds the teacher from the student itself with stochastic precision [5], and CMT-KD uses sev-eral quantized teachers [43]; most of these methods need several training phases or train the teacher jointly with the student [66]. Self-Supervised Quantization-Aware Knowl-edge Distillation (SQAKD) drops both requirements: the teacher is the pretrained full-precision copy of the stu-dent, the student starts from the teacher weights, and the loss is the Kullback–Leibler divergence alone, without la-bels or balancing weights [66]. SQuaT adds the distance between an intermediate feature of the student and the teacher feature projected onto the quantization grid of the student [30]. Both methods use the EWGS quantizer for convolutional networks on CIFAR and measure infer-ence at 8 bits on an NVIDIA Jetson Nano, a board with a GPU [30, 66]. Data-Augmented Quantization-Aware Knowledge Distillation (DA-QAKD) ranks candidate data augmentations with a metric computed from the teacher, without training the student, and adds cross-entropy to the distillation term [27]. None of these methods is evaluated on semantic segmentation or depth estimation. 2DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Distillation during quantization-aware training has also been applied to segmentation. MFD distills DeepLabV3, PSPNet and SegFormer students with weights down to 2 bits from a larger teacher whose quantization param-eters are perturbed [63], and ZAQ distills a quantized DeepLabV3 from its full-precision version on synthetic images instead of real data [36]. Other works address a single domain: medical images with 1- to 4-bit networks [59, 64] and crop and weed segmentation with a 1-bit net-work [24]. GPUSQ-ViT distills 8- and 4-bit transformers from a sparse copy of the same network in classification, detection and segmentation, but does not address depth estimation [61]. These works measure runtime on GPUs or CPUs [24, 61, 63, 64]; Nano-U runs on an ESP32-S3 microcontroller, for one binary segmentation task at 8 bits and with a much larger teacher [44]. On monocular depth, the works reviewed here that use a full-precision reference do not train the quantized weights. QSCA adds auxiliary modules in 16-bit floating point to a 4-bit network and trains only these modules on unlabeled images, with the full-precision copy as the teacher [60], and SPA-Q fits channel-wise affine parameters to the full-precision features and depth maps after quantization [9]. DIAPASON extends the self-distillation of SQAKD to se-mantic segmentation and monocular depth estimation with the structured terms of SKD, and trains students with weights down to 2 bits in all three tasks. 
+
+Deployment on microcontrollers. Rusci et al. [49] lower the most memory-demanding layers of a classi-fication network to 4 or 2 bits until it fits the memory of an STM32H7 microcontroller, and convert it to integer-only form after quantization-aware training. Microcontrollers with a neural accelerator differ in the precision they ac-cept. The eIQ Neutron of the NXP MCX N series uses 8-bit weights [38], whereas the Arm Ethos-U accelera-tors use 8-bit weights and, for selected operators, also accept 4-bit weights through the TOSA compilation path [2]. The MAX78000 accepts weights of 1, 2, 4 or 8 bits [1], the F28P55x of Texas Instruments 2, 4 or 8 bits [54], the STM32N6 4 or 8 bits [57] and the NE16 accelerator of GAP9 any width from 2 to 8 bits [18, 47], in all cases with 8-bit activations available. A comparison of microcontroller accelerators uses 8-bit models only and leaves accuracy out of its scope [38]. On GAP9, which combines a cluster of RISC-V cores with NE16 [18], this work deploys stu-dents with 2-, 4- and 8-bit weights and reports their task metric together with the latency and energy measured on the chip. 
+
+# 3 Method 
+
+DIAPASON is the quantization-aware training method pro-posed in this work. The teacher is a full-precision network trained for the task; the student is its quantized copy, which starts from the teacher’s weights and is trained with the task loss and with distillation from the teacher (Fig-ure 1). The method addresses classification, semantic segmentation and depth estimation, with one objective per task (Sections 3.2 and 3.3). The bit-widths of weights and activations and the precision of the first and last layers are set independently (Section 3.1), and the objective of each task does not change with them. After training, the students of the device scheme are exported and run on GAP9 (Section 3.4). 
+
+3.1 Quantizer 
+
+DIAPASON quantizes weights and activations with the uniform quantizer of EWGS [31]. For a layer with weights 
+
+w and input activations a, the quantizer clips w to a learn-able range [lW , u W ] and a to a learnable range [lA, u A],normalizes both to [0 , 1] , and rounds them to 2bW and 
+
+2bA levels, where bW and bA are the bit-widths of weights and activations; the rounded weights are then mapped to 
+
+[−1, 1] :
+
+ˆw = 2 QbW
+
+
+
+clip 
+
+ w − lW
+
+uW − lW
+
+, 0, 1
+
+
+
+− 1,
+
+ˆa = QbA
+
+
+
+clip 
+
+ a − lA
+
+uA − lA
+
+, 0, 1
+
+
+
+,Qb(t) = round  (2 b − 1) t
+
+2b − 1 .
+
+(1) The layer then applies its convolution or matrix product to 
+
+ˆw and ˆa and multiplies the output by a learned output scale 
+
+s. Each range is shared by a whole tensor, except for the weights of depthwise convolutions and of the linear layers of DeiT-Tiny, whose output channels differ most in range and therefore have one range each (Appendix A). The ranges and output scales of all layers form the quantizer parameters Λ, and fθ, Λ denotes the quantized network with weights θ.In the backward pass, the rounding has zero gradient almost everywhere. EWGS lets the gradient cross it and scales each element according to its rounding error, with a factor set from an estimate of the Hessian [31]; the pa-pers of SQAKD and SQuaT describe a nonzero factor for their convolutional networks on CIFAR [30, 66]. DIA-PASON sets this factor to zero in every network, so that the gradient crosses the rounding unchanged, as with the straight-through estimator [4]. Before training, the ranges are initialized from percentiles. For the activations, lA and uA are the 0.1th and 99.9th percentiles of the layer input, averaged over 8 calibration batches. The weight range is symmetric, with uW = −lW
+
+equal to the 99.9th percentile of |w|. The output scale starts at s = uW (uA − lA), which maps the product of the normalized weights and activations back to the range of the float layer when lA = 0 ; for a nonzero lA, the shift by 
+
+lA changes each output channel by a constant, which is folded into the bias at initialization, where the layer has one, so that the student starts close to the teacher. The public code of SQAKD initializes the ranges on one batch, from three standard deviations, and the output scale from the ratio between the mean absolute outputs of the float and quantized layer [66]. DIAPASON uses this one-batch initialization at 1 bit, and custom ranges for some DeiT-Tiny students (Appendix A). The first and last layers can stay in floating point or be quantized with the same quantizer, with a bit-width of their 3DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller y y yy
+
+Input CIFAR-10/100 CamVid NYUv2 FP32 teacher 
+
+frozen 
+
+Quantized student 
+
+copy of the weights, same architecture 
+
+Classification dog dog KL task Segmentation Pi Pa 
+
+D
+
+Ho task Depth Estimation Pi Pa task Quantization schemes Benchmark float W = A, 8/4/2/1 bit float Device 8 bit W 8/4/2 bit, A 8 bit 8 bit 
+
+task loss with the labels KL on the logits pixel-wise pair-wise affinity 
+
+D holistic, WGAN-GP critic 
+
+To the device ONNX graph 
+
+standard, quantized 
+
+NNTool 
+
+code generation 
+
+GVSOC 
+
+GAP9 simulator 
+
+GAP9 
+
+microcontroller  
+
+> Figure 1: Overview of DIAPASON. Top: the frozen FP32 teacher and its quantized students in classification, segmentation and depth estimation, with the objective terms of each task. Bottom: the benchmark and device schemes, and the deployment pipeline on GAP9.
+
+own; Section 4 defines the two quantization schemes of the experiments. 
+
+3.2 Self-distillation setting and classifica-tion objective 
+
+In all three tasks, DIAPASON follows the self-distillation setting of SQAKD [66]. The teacher fθ∗ is the trained full-precision network, with weights θ∗, and stays frozen; the student fθ, Λ is its quantized copy, with θ initialized to θ∗. Training minimizes a loss L(θ, Λ) over both the weights and the quantizer parameters of the student. For classification, the loss adds the cross-entropy with the label to a distillation term that matches the softened output distributions of student and teacher: 
+
+Lcls = LCE + LKL , LCE = CE( zs, y ),
+
+LKL = T 2 KL  σ(zt/T ) σ(zs/T ), T = 4 , (2) where zs and zt are the logits of student and teacher, y
+
+is the label, σ is the softmax, CE and KL are the cross-entropy and the Kullback–Leibler divergence, and T is the temperature, set to 4 as in SQAKD [66]. The factor T 2
+
+compensates the 1/T 2 scaling of the gradients of the soft-ened outputs [22]. SQAKD minimizes LKL alone, without labels [66], and DA-QAKD gives LKL twice the weight of 
+
+LCE [27]. DIAPASON weights the two terms equally for every network and bit-width; Appendix B compares this objective, under the same teacher, with LKL alone, LCE 
+
+alone and LKL with double weight. 
+
+3.3 Structured distillation for dense predic-tion 
+
+Following SKD [34, 35], the distillation signal for dense prediction acts at three levels: on single output pixels, with the pixel-wise term Lpi ; on pairs of positions of an intermediate feature map, with the pair-wise term Lpa ;and, in segmentation only, on the whole output map, with the adversarial holistic term Lho . The objectives of the two tasks are: 
+
+Lseg = LCE + Lpi + Lpa + λho Lho , λho = 0 .1,
+
+Ldepth = LberHu + Lpi + Lpa . (3) In segmentation, LCE is the cross-entropy with the label of each pixel, with void pixels ignored; in depth estimation, the task loss LberHu is the reverse Huber loss with the 4DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+ground-truth depth [28]. SKD weights the pixel-wise and pair-wise terms by 10 and the holistic term by 0.1 [35]; DIAPASON gives weight 1 to the pixel-wise and pair-wise terms and keeps 0.1 for the holistic term, for all networks and bit-widths. 
+
+Pixel-wise term. With Ω the set of output pixels, zsp and 
+
+ztp the class logits of student and teacher at pixel p in segmentation, and dsp and dtp their predicted depths, the pixel-wise term applies LKL of Eq. (2) to every pixel in segmentation and is the mean absolute difference from the teacher’s depth in depth estimation: 
+
+Lseg pi = T 2
+
+|Ω|
+
+X
+
+> p∈Ω
+
+KL  σ(ztp/T ) σ(zsp/T ),
+
+Ldepth pi = 1
+
+|Ω|
+
+X
+
+> p∈Ω
+
+dsp − dtp .
+
+(4) SKD casts depth estimation as classification over discrete depth intervals and uses the pair-wise and holistic terms without the pixel-wise one [35]; DIAPASON treats depth as a regression, matches the teacher’s depth directly and uses no holistic term. 
+
+Pair-wise term. The pair-wise term trains the student to reproduce how similar the positions of an intermediate feature map are to one another in the teacher. The feature map is taken at the same layer of both networks: the output of the pyramid pooling module for Fast-SCNN and R18-PSPNet, and the bottleneck for UNet-small. It is average-pooled to a square grid of min( h, 16) × min( h, 16) 
+
+cells, where h is its height, so that it has N = min( h, 16) 2
+
+positions (Appendix A gives N for each network). The affinity aij between positions i and j is the cosine similarity of their feature vectors fi and fj , and the pair-wise term is the mean squared difference between the affinities of student and teacher: 
+
+aij = f ⊤ 
+
+> i
+
+fj
+
+∥fi∥2 ∥fj ∥2
+
+,
+
+Lpa = 1
+
+N 2
+
+> N
+
+X
+
+> i=1
+> N
+
+X
+
+> j=1
+
+ asij − atij 
+
+2.
+
+(5) This is the pair-wise loss of SKD computed over all pairs of positions [35]. Because teacher and student share the architecture, the two feature maps have the same shape and need no adaptation layer. 
+
+Holistic term. In segmentation, a critic network Dϕ learns to tell the output map of the teacher from that of the stu-dent, given the input image, and the student is trained to raise the score that the critic gives to its map. The input of the critic is u = [ x; σ(z)] , the input image x concatenated along the channels with the map of class probabilities, computed from the logits of the student ( us) or of the teacher ( ut). As in SKD [35], the critic is trained with the Wasserstein objective and a gradient penalty [19]: 
+
+max  
+
+> ϕ
+
+EDϕ(ut) − EDϕ(us)
+
+− λgp E
+
+h ∥∇ ˆuDϕ(ˆ u)∥2 − 12i
+
+,
+
+Lho = −EDϕ(us),
+
+(6) where ˆu is a random interpolation between ut and us and 
+
+λgp = 10 . Critic and student are updated in alternation, with one critic step before each student step; the critic is used only during training. 
+
+3.4 Deployment pipeline 
+
+After training, each student of the device scheme is ex-ported to an ONNX graph in the QDQ format, in which QuantizeLinear and DequantizeLinear nodes placed around standard operators represent the quantization [42]. The weights keep the integer codes of training, with one scale per output channel once batch normalization is folded in (Appendix A), and each activation range be-comes a scale and an 8-bit zero-point. Each graph is then checked on two conditions. Its structure must match the graph that ONNX Runtime static quantization [42] produces from the same float model, the only difference being the number of weight levels when the weights have fewer than 8 bits. Its task metric in ONNX Runtime must stay close to that of the trained student at the same in-put resolution: it may drop by at most 2.5 points of top-1 accuracy or 1.5 mIoU, and the RMSE may change by at most 3%. The checked graph then goes through the GAP9 developer flow: NNTool imports it and generates code that runs either on the chip or on GVSOC, a sim-ulator of GAP9 that executes the same code [7, 16, 17]. Section 7 reports the task metric of the exported graphs, measured in ONNX Runtime and GVSOC, and the latency and energy per inference measured on the chip. 
+
+# 4 Experimental setup 
+
+Quantization schemes. In the benchmark scheme ,
+
+bW = bA ∈ { 1, 2, 4, 8}, and the first and last layers stay in floating point; its settings are labeled W1A1, W2A2, W4A4 and W8A8. In the device scheme , which matches the integer pipeline of GAP9, bW ∈ { 2, 4, 8}, bA = 8 , and the first and last layers are quantized to 8 bits, so that the whole graph is integer; its settings are labeled W8A8, W4A8 and W2A8. During training, the output of the last layer is not quantized; it receives its 8-bit scale at export. 
+
+Datasets and networks. Classification is evaluated with top-1 accuracy on CIFAR-10, with ResNet-20 and VGG-8, and on CIFAR-100, with ResNet-32 and VGG-13, the benchmarks of SQAKD [20, 26, 56, 66], and on Tiny-ImageNet, with ResNet-18, MobileNetV2 and the distilled DeiT-Tiny [29, 51, 58]. Segmentation on CamVid [6] is evaluated with the mean intersection over union (mIoU), and depth estimation on NYUv2 [55] with the root mean square error (RMSE, in meters). Both tasks use three networks: R18-PSPNet, a PSPNet head [65] on a dilated ResNet-18; Fast-SCNN [46]; and UNet-small, a small U-Net [48]. Appendix A gives the number of test images and the input resolution of each dataset, and the number of parameters of each network. 
+
+Teachers. On CIFAR, each network has two teachers, so that the comparison with published results can sep-arate, as far as possible, the effect of DIAPASON from that of a more accurate teacher. The reference teachers 
+
+5DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+have an accuracy close to that of the teachers of SQAKD and serve the comparison with SQAKD and SQuaT: on CIFAR-100 they follow the training setup of the public SQAKD code, on CIFAR-10 an SGD setup of ours, and their accuracy is within 0.45 points of the teachers of SQAKD, except for VGG-8 (+0.91; Table 1). The final teachers are more accurate and place DIAPASON in the setting of DA-QAKD, whose teachers are trained with Cut-Mix: they are trained with AutoAugment [12], Cutout [14] and an exponential moving average of the weights. The Tiny-ImageNet teachers are fine-tuned from ImageNet-1k weights [13]. The dense teachers are trained on CamVid and NYUv2, starting from models trained on Cityscapes [11], from an ImageNet-1k backbone or from scratch, de-pending on the network. Appendix A gives every teacher setup. 
+
+Student training. On CIFAR, the batch size, weight de-cay and epochs of the students follow SQAKD [66]. From W2A2 to W8A8 and in the device scheme, the CIFAR students add TrivialAugment [40], the augmentation that DA-QAKD selects for VGG-8 and VGG-13 on CIFAR [27], to random crops and flips; at W1A1 they use crops and flips only. The weight learning rate of the dense students is three times higher at W2A8 than at W4A8 and W8A8, and DeiT-Tiny at W2A2 uses a learning rate ten times lower than the other Tiny-ImageNet students (Section 5.2). Ap-pendix A lists the hyper-parameters per task, bit-width and quantization scheme. 
+
+Baselines. The published results are reported as they appear in the cited papers, with their own teachers and training setups; Appendix A lists the source of each value. The QAT baseline trains the same student as DIAPASON, from the same teacher weights and with the same quan-tizer, optimizer, budget and augmentation, with the task loss only, so that the comparison isolates the contribution of distillation. The PTQ baseline initializes the quantizer as in Section 3.1 and updates the batch-normalization statistics, without training. 
+
+Evaluation protocol. Students train for the full budget. PTQ does not train and is evaluated once per calibration seed. Each setting is trained with three seeds, and the tables report the mean and the sample standard deviation; SQAKD and DA-QAKD report one value per setting, and SQuaT does not state its number of runs. Differences between two of our rows are paired by seed, and k/ 3
+
+counts the seeds in which the first of the two is better. Differences and gains are computed before rounding. In classification, the two runs of a pair share the seed, the initial weights, the calibration batches and the seeds of the augmentation workers. In the dense tasks the aug-mentation is not seeded: the two runs share the initial weights and the images of the calibration batches, but their augmentation differs. 
+
+Hardware and software. Training ran on two servers, with two NVIDIA L40S GPUs (PyTorch 2.12.0, CUDA 13.2) or two NVIDIA RTX A6000 GPUs (PyTorch 2.10.0, CUDA 12.8); Appendix A lists the runs on each. Section 7 gives the deployment setup. 
+
+# 5 Results in the benchmark scheme 
+
+5.1 CIFAR 
+
+With the reference teachers. On CIFAR (Table 1), with teachers of accuracy similar to those of SQAKD, DIAPA-SON is above the best of SQAKD and SQuaT in all eight W2A2 and W4A4 settings, by 1.12 points on average and by 0.19 (ResNet-32, W2A2) to 3.19 points (VGG-13, W4A4). At W1A1, which uses its own training setup (Ap-pendix A), the comparison is mixed: DIAPASON matches SQAKD on VGG-8 (+0.01 points), is below SQuaT by 0.45 (ResNet-20) and 1.05 points (ResNet-32), and is below SQAKD by 1.15 points (VGG-13). 
+
+With the final teachers. The final teachers are 1.9 to 5.1 points more accurate than the teachers of SQAKD and 0.4 to 2.4 points more accurate than the CutMix teachers of DA-QAKD (FP32 rows of Table 1). With them, DIAPASON gives the best result in 9 of the 12 settings, including W1A1 on VGG-8 and VGG-13, by 0.91 and 2.06 points over the best published result; at W4A4 on ResNet-20, its margin over DA-QAKD, 0.02 points, is within one standard deviation of DIAPASON. The published results are best in the other three: SQuaT at W1A1 on ResNet-20 and ResNet-32, by 0.77 and 0.30 points, and DA-QAKD at W4A4 on VGG-8, by 0.19 points. 
+
+Variability and effect of the teacher. The results of DIAPASON vary little across seeds: in the 32 cells of the reference and final columns of Table 1, the standard deviation is at most 0.29 points. With the same loss, quantizer and augmentation, the final teacher gives a better student than the reference teacher in all 12 settings from W2A2 to W8A8 (Appendix C). 
+
+5.2 Tiny-ImageNet 
+
+Comparison with QAT and PTQ. On Tiny-ImageNet (Table 2), DIAPASON is above QAT in all nine settings, in 3/3 seeds each, by 2.19 to 17.45 points, and the 95% confidence interval of the paired difference is above zero in all nine (Appendix D). It is also above PTQ in all nine settings, by at least 0.24 points (DeiT-Tiny, W8A8). The QAT baseline, trained with the learning rate of DIAPASON, is below PTQ in 5 of the 9 settings. 
+
+Distance from the teacher. At W8A8 and W4A4, the student is within 1.65 points of its teacher. At W2A2, the drop from the teacher depends on the network: 4.53 points for ResNet-18, 12.63 for DeiT-Tiny and 19.60 for MobileNetV2. DeiT-Tiny at W2A2 does not converge with the setup of the other settings, so QAT and DIAPASON use their own setup there, with, among other changes, a learning rate ten times lower (Appendix A), and PTQ is evaluated with two calibration seeds. 
+
+Published results. The Tiny-ImageNet results of SQAKD and DA-QAKD on ResNet-18 and MobileNetV2, and those of SQuaT on ResNet-18, use teachers of 65.55 to 66.87% and 58.07 to 58.64%, respectively [27, 30, 66]. Our teachers are fine-tuned from ImageNet-1k weights, so they are pretrained on additional data, and are 4 to 13 6DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Table 1: CIFAR, benchmark scheme. Top-1 accuracy (%) of the published methods, as reported by each work, and of DIAPASON with the reference (ref.) and the final teacher, with the first and last layers in floating point, mean and standard deviation over three seeds. FP32: full-precision network or teacher of each work. ∆: DIAPASON final minus the best published value. Bold: best in each row.                                                                                                                                                                                                                                    
+
+> QAT QAT with distillation Self-distillation DIAPASON Network Bits EWGS KD QKD SPEQ SQAKD SQuaT DA-QAKD ref. final ∆
+> [31] [66] [25] [5] [66] [30] [27]
+> (a) CIFAR-10
+> ResNet-20 FP32 91.40 92.58 91.60 92.10 92.58 92.63 94.00 92.59 94.47 W1A1 85.60 –––86.47 86.97 ±0.14 –86.52 ±0.26 86.20 ±0.21 −0.77 W2A2 –91.44 90.50 91.40 91.80 91.90 ±0.11 92.33 92.23 ±0.07 92.57 ±0.09 +0.24 W4A4 ––93.10 –92.59 92.67 ±0.03 94.39 92.92 ±0.04 94.41 ±0.08 +0.02 W8A8 –––––––93.05 ±0.05 94.54 ±0.03 –VGG-8 FP32 ––––91.27 –92.91 92.18 93.33 W1A1 ––––89.05 ––89.06 ±0.11 89.96 ±0.14 +0.91 W2A2 ––––91.55 –92.66 92.45 ±0.14 92.85 ±0.06 +0.19 W4A4 ––––91.31 –93.66 92.81 ±0.03 93.47 ±0.03 −0.19 W8A8 –––––––92.84 ±0.05 93.64 ±0.12 –
+> (b) CIFAR-100
+> ResNet-32 FP32 ––70.80 70.30 71.33 71.40 74.57 71.69 76.47 W1A1 ––––59.41 61.12 ±0.19 –60.07 ±0.29 60.82 ±0.09 −0.30 W2A2 ––66.40 69.10 69.99 70.57 ±0.04 69.27 70.76 ±0.15 71.25 ±0.26 +0.68 W4A4 ––73.30 –71.65 71.94 ±0.05 75.31 72.81 ±0.09 76.35 ±0.28 +1.04 W8A8 –––––––72.86 ±0.03 76.93 ±0.08 –VGG-13 FP32 –76.36 ––76.36 –76.24 76.81 78.62 W1A1 –68.47 ––68.56 ––67.41 ±0.21 70.62 ±0.20 +2.06 W2A2 ––––74.65 –76.59 76.41 ±0.23 77.29 ±0.05 +0.70 W4A4 ––––74.67 –77.97 77.86 ±0.04 79.18 ±0.07 +1.21 W8A8 –––––––78.02 ±0.07 79.26 ±0.13 –Mean ∆over the 12 settings with published values; ∆>0in 9 of 12 +0.48
+
+points more accurate; for this reason, Table 2 does not include these results. 
+
+# 6 Results in the device scheme 
+
+6.1 Classification 
+
+In the device scheme, all classification students start from the final teacher (Table 3). The results of this section are those of the fake-quantized PyTorch models, before export; Section 7 follows them through deployment. 
+
+Comparison with QAT and PTQ. DIAPASON is above QAT in all 12 settings, in 3/3 seeds each, by 1.37 points on average and by 0.20 to 3.50 points; in every setting, the 95% confidence interval of the paired difference is above zero (Appendix D). The margin is largest on CIFAR-100: 1.66 to 1.78 points on ResNet-32 and 2.36 to 3.50 on VGG-13. DIAPASON is also above PTQ in all 12 settings, by 1.46 to 3.66 points at W8A8. At W2A8, PTQ falls to 8.96–75.23%, while DIAPASON reaches 74.47–93.88%. 
+
+Distance from the teacher. At W8A8 and W4A8, DIA-PASON is between 0.06 points below and 0.63 points above its teacher; at W2A8, it is 0.11 to 2.00 points below. With 8-bit activations, the 2-bit students are more accurate than in the benchmark scheme, where the activations also have 2 bits: ResNet-32, for example, reaches 74.47% at W2A8 and 71.25% at W2A2 (Tables 3 and 1). 
+
+6.2 Segmentation and depth estimation 
+
+Comparison with QAT. On average over three seeds, DIAPASON is better than QAT in 15 of the 18 dense settings of Table 4 ( p = 0 .0075 , two-sided sign test over the settings); it is better in 3/3 seeds in 12 of them and in 43 of the 54 paired runs ( p = 1 .4 × 10 −5, over the runs). The 95% confidence interval of the paired difference is above zero in 5 of the 18 settings and below zero in none (Appendix D). The gain reaches 1.16 mIoU on CamVid (R18-PSPNet, W2A8) and 0.0048 m of RMSE on NYUv2 (UNet-small, W8A8). QAT has the better mean in the other three settings, UNet-small on CamVid at W8A8 and W2A8 and Fast-SCNN on NYUv2 at W2A8, with confidence intervals that include zero. 
+
+Comparison with PTQ. DIAPASON is better than PTQ in all 18 settings, and the gap is largest at W2A8 for every network and dataset. At W2A8, PTQ falls to 0.41–10.18 mIoU on CamVid and to an RMSE of 1.258–2.383 m on NYUv2, while DIAPASON keeps 46.84–65.83 mIoU and an RMSE of 0.592–1.079 m. At W8A8 and W4A8, PTQ comes close to the teacher only with R18-PSPNet (65.33 and 65.02 mIoU against 66.63 on CamVid, 0.595 and 0.602 m against 0.582 on NYUv2); on CamVid, it stays at or below 17.71 mIoU with Fast-SCNN and UNet-small at every bit-width, and with UNet-small at W8A8 it keeps 7.13 mIoU, 15% of the teacher’s 48.12. 
+
+Distance from the teacher. At W8A8 and W4A8, the student of DIAPASON exceeds its full-precision teacher in all 12 settings, by 0.14 to 0.78 mIoU and by 0.0058 to 0.0142 m; QAT also exceeds the teacher in 8 of these 12 settings. At W2A8, the students of DIAPASON keep on average 95.6% of the teacher’s mIoU on CamVid, and at least 89% (Fast-SCNN, 5.59 mIoU below the teacher); on NYUv2, their RMSE is lower than that of the teacher with Fast-SCNN and UNet-small and 0.0095 m higher with R18-PSPNet. 
+
+Qualitative results. Figure 2 shows the predictions of the R18-PSPNet students of Table 4 (seed 1) at W8A8 7DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Table 2: Tiny-ImageNet, benchmark scheme. Top-1 accuracy (%) of PTQ, QAT and DIAPASON with the first and last layers in floating point, mean and standard deviation over three seeds (two calibration seeds for PTQ on DeiT-Tiny at W2A2). Gain over QAT: mean paired difference (Appendix D). Bold: best student in each column.                                                  
+
+> ResNet-18 MobileNetV2 DeiT-Tiny FP32 teacher: 71.10 FP32 teacher: 71.45 FP32 teacher: 73.49 Method W8A8 W4A4 W2A2 W8A8 W4A4 W2A2 W8A8 W4A4 W2A2 PTQ 68.83 ±0.03 67.39 ±0.13 4.65 ±0.22 68.79 ±0.03 59.15 ±0.87 0.64 ±0.03 73.09 ±0.09 64.34 ±0.06 0.48 ±0.01
+> QAT 65.23 ±0.13 64.51 ±0.23 56.89 ±0.38 67.24 ±0.22 65.24 ±0.44 34.40 ±1.52 62.95 ±0.17 57.83 ±0.26 58.67 ±0.13
+> DIAPASON 70.89 ±0.23 70.24 ±0.10 66.57 ±0.08 71.73 ±0.03 69.80 ±0.22 51.85 ±0.42 73.33 ±0.05 71.98 ±0.08 60.86 ±0.22
+> Gain over QAT +5.66 +5.73 +9.68 +4.49 +4.55 +17.45 +10.37 +14.15 +2.19
+
+Table 3: CIFAR, device scheme. Top-1 accuracy (%) of PTQ, QAT and DIAPASON with the final teachers and the first and last layers at 8 bits, mean and standard deviation over three seeds. Gain over QAT: mean paired difference (Appendix D). Bold: best student in each column.                                                                 
+
+> (a) CIFAR-10
+> ResNet-20 VGG-8 FP32 teacher: 94.47 FP32 teacher: 93.33 Method W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 PTQ 92.79 ±0.04 92.09 ±0.05 41.42 ±0.04 92.24 ±0.02 91.90 ±0.03 75.23 ±0.10
+> QAT 94.26 ±0.14 94.21 ±0.08 93.52 ±0.16 92.98 ±0.21 92.91 ±0.05 92.54 ±0.11
+> DIAPASON 94.57 ±0.05 94.41 ±0.11 93.88 ±0.11 93.70 ±0.02 93.64 ±0.03 93.22 ±0.14
+> Gain over QAT +0.31 +0.20 +0.36 +0.72 +0.73 +0.69
+> (b) CIFAR-100
+> ResNet-32 VGG-13 FP32 teacher: 76.47 FP32 teacher: 78.62 Method W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 PTQ 73.34 ±0.02 71.66 ±0.04 8.96 ±0.12 76.09 ±0.01 76.12 ±0.02 54.76 ±0.07
+> QAT 75.30 ±0.18 74.77 ±0.30 72.69 ±0.41 76.86 ±0.04 76.75 ±0.27 74.87 ±0.14
+> DIAPASON 77.00 ±0.07 76.43 ±0.09 74.47 ±0.43 79.25 ±0.13 79.11 ±0.09 78.37 ±0.16
+> Gain over QAT +1.69 +1.66 +1.78 +2.40 +2.36 +3.50
+
+and W2A8 next to those of the FP32 teacher, on two CamVid and four NYUv2 test images selected for legibility. The students follow the teacher in what it predicts well and in its errors. On CamVid, both students keep the regions predicted by the teacher and differ from it mainly in thin structures such as poles and signs. On NYUv2, the W8A8 maps are close to those of the teacher, and the W2A8 maps keep the layout of each scene with smoother transitions, as around the chairs of the last image; like the teacher, both students give maps smoother than the ground truth and do not resolve thin objects such as chair legs. 
+
+# 7 Deployment on GAP9 
+
+Deployed models. The DIAPASON students of every setting of Tables 3 and 4 are deployed on GAP9: the 12 classification settings with three seeds each and the 18 dense settings with seed 1, 54 models in total. All graphs follow the pipeline of Section 3.4 and pass both its checks: in ONNX Runtime, they differ from the trained students by −1.64 to +1 .23 points of top-1 accuracy (mean −0.10 )and by −0.94 to +0 .18 mIoU, and their RMSE is 0.06% to 1.87% higher. 
+
+Measurement setup. The 30 settings of Table 5 run on the GAP9 evaluation kit, with seed 1 for the classifiers. The application raises a digital output during each infer-ence; the latency is the duration of this pulse, and the energy is the integral of the measured power over the same interval. Both are averaged over 10 consecutive inferences. 
+
+Speed and energy. Lowering the weights from 8 to 2 bits makes every network faster, by 1.13 to 2.82 times, but the gain depends on the network. The VGG networks gain the most: VGG-8 and VGG-13 run 2.62 and 2.82 times faster at W2A8 than at W8A8, and ResNet-20 and ResNet-32 1.39 and 1.44 times faster. Among the dense models, the speed-up goes from 1.13 times, for Fast-SCNN on both tasks, to 1.58 times, for R18-PSPNet on NYUv2. The energy per inference falls with the latency, and its reduction from W8A8 to W2A8 follows the speed-up: 61% for VGG-13 and 13% for Fast-SCNN. In absolute terms, the four CIFAR networks run at 35.8 to 675.7 frames per second; among the dense models, only Fast-SCNN exceeds 30 frames per second, on CamVid at 192 × 384 .
+
+Task metric of the exported graphs. Figure 3 relates the speed-up over W8A8 on the chip to the task metric of the exported graph. For the classifiers, this metric comes from GVSOC on 1000 test images, as mean and standard deviation over three seeds; for the dense models, it comes from ONNX Runtime on the full test set, at the input resolution of Table 5, with seed 1. On CamVid, this resolution is lower than the test resolution of Table 4, so the mIoU in Figure 3 is not directly comparable with that table. 
+
+From 8 to 4 and from 4 to 2 bits. The step from W8A8 to W4A8 costs little accuracy: every network becomes 1.07 to 2.49 times faster, while the top-1 accuracy or mIoU decreases by at most 0.81 points and the RMSE increases by at most 0.0004 m. The step from W4A8 to W2A8 gives a further speed-up of 1.05 to 1.70 times, at a cost of up to 2.40 points of top-1 accuracy (ResNet-8DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller near far 
+
+Input Ground truth FP32 teacher DIAPASON W8A8 DIAPASON W2A8 (a) CamVid 
+
+Sky Building Pole Road Sidewalk Tree Sign Fence Car Pedestrian Bicyclist Void 
+
+(b) NYUv2 
+
+depth, log scale per row no ground truth 
+
+Figure 2: Qualitative results. Predictions of the FP32 R18-PSPNet teacher and of its DIAPASON students at W8A8 and W2A8 in the device scheme (seed 1), on CamVid (a) and NYUv2 (b) test images. Depth on a logarithmic scale per row, from the 1st to the 99th percentile of the ground truth. 
+
+9DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Table 4: Segmentation and depth estimation, device scheme. mIoU on CamVid and RMSE on NYUv2 of PTQ, QAT and DIAPASON with the first and last layers at 8 bits, mean and standard deviation over three seeds. Gain over QAT: mean paired difference, positive when DIAPASON is better (Appendix D). Bold: best student in each column.                                                                                                   
+
+> (a) CamVid, mIoU (%, higher is better)
+> Fast-SCNN R18-PSPNet UNet-small FP32 teacher: 52.43 FP32 teacher: 66.63 FP32 teacher: 48.12 Method W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 PTQ 17.71 ±0.37 10.22 ±0.31 0.41 ±0.00 65.33 ±0.13 65.02 ±0.01 10.18 ±0.21 7.13 ±0.09 8.08 ±0.21 4.25 ±0.30
+> QAT 52.05 ±0.31 51.75 ±0.29 46.31 ±0.63 66.62 ±0.19 66.55 ±0.03 64.68 ±0.16 49.21 ±0.06 48.86 ±0.05 48.59 ±0.28
+> DIAPASON 52.83 ±0.23 52.70 ±0.38 46.84 ±0.22 66.84 ±0.04 66.77 ±0.05 65.83 ±0.15 48.64 ±0.21 48.90 ±0.24 47.49 ±0.75
+> Gain over QAT +0.78 +0.95 +0.53 +0.22 +0.22 +1.16 −0.56 +0.04 −1.10
+> (b) NYUv2, RMSE (m, lower is better)
+> Fast-SCNN R18-PSPNet UNet-small FP32 teacher: 0.815 FP32 teacher: 0.582 FP32 teacher: 1.084 Method W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 PTQ 1.247 ±0.034 1.171 ±0.037 1.357 ±0.034 0.595 ±0.002 0.602 ±0.002 1.258 ±0.007 1.848 ±0.018 1.850 ±0.003 2.383 ±0.022
+> QAT 0.803 ±0.002 0.806 ±0.001 0.801 ±0.003 0.576 ±0.001 0.577 ±0.002 0.595 ±0.002 1.083 ±0.001 1.082 ±0.000 1.081 ±0.001
+> DIAPASON 0.801 ±0.001 0.802 ±0.003 0.805 ±0.003 0.574 ±0.000 0.575 ±0.002 0.592 ±0.002 1.078 ±0.000 1.078 ±0.001 1.079 ±0.001
+> Gain over QAT +0.003 +0.004 −0.004 +0.001 +0.002 +0.003 +0.005 +0.004 +0.003
+
+Table 5: Latency and energy on GAP9. Latency and energy per inference of the deployed DIAPASON students on the GAP9 chip, for one image, mean over 10 consecutive inferences (seed 1). Input: resolution of the deployed graph.                                                                                                   
+
+> Latency (ms) Energy (mJ) Dataset, network Input W8A8 W4A8 W2A8 W8A8 W4A8 W2A8 CIFAR-10, ResNet-20 32 ×32 2.06 1.70 1.48 0.134 0.108 0.089 CIFAR-10, VGG-8 32 ×32 11.70 4.69 4.47 0.709 0.387 0.286 CIFAR-100, ResNet-32 32 ×32 3.37 2.76 2.34 0.222 0.176 0.143 CIFAR-100, VGG-13 32 ×32 27.95 16.80 9.90 1.855 1.183 0.720 CamVid, Fast-SCNN 192 ×384 30.58 28.48 27.01 2.060 1.925 1.801 CamVid, R18-PSPNet 240 ×480 1624.65 1314.60 1215.72 108.935 83.316 70.508 CamVid, UNet-small 128 ×256 238.82 209.69 181.17 16.504 13.893 11.162 NYUv2, Fast-SCNN 288 ×384 39.18 36.74 34.76 2.691 2.519 2.350 NYUv2, R18-PSPNet 288 ×384 1564.11 1100.34 992.52 102.594 71.016 59.776 NYUv2, UNet-small 288 ×384 953.84 781.40 737.74 61.724 49.992 43.397
+
+32), 6.89 mIoU (Fast-SCNN on CamVid) and 0.030 m of RMSE (R18-PSPNet on NYUv2). Whether this second step pays off depends on the network: UNet-small on CamVid becomes 1.16 times faster for 0.02 mIoU, and VGG-13 1.70 times faster for 1.30 points of top-1 accuracy, whereas Fast-SCNN on CamVid gains only 1.05 times for the largest loss in mIoU. 
+
+# 8 Discussion, Limitations, and Fu-ture Directions 
+
+Two-bit weights. With 8-bit activations, the W2A8 stu-dents of DIAPASON keep on average 97.6% of their teacher’s task metric in classification and segmentation, and at least 89% (Tables 3 and 4); on GAP9, 2-bit weights make the same networks 1.13 to 2.82 times faster than 8-bit weights (Section 7). 
+
+Effect of the teacher. The comparison with published results mixes two effects: that of the method, including its training setup (TrivialAugment, the initialization of the ranges from percentiles and the straight-through gradi-ent), and that of the teacher (Section 5.1). The reference teachers reduce the second effect without removing it: in the reference-teacher column of Table 1, the teacher ac-curacy is within 0.91 points of that of SQAKD and SQuaT. The FP32 rows also show the teachers of DA-QAKD next to ours. 
+
+Labels in the classification objective. The classifica-tion objective of Eq. (2) uses labels, so the classification results do not measure distillation without labels, which is the setting of SQAKD. Appendix B compares Eq. (2) with each of its two terms alone, under the same teacher; there, with the TrivialAugment teachers, the cross-entropy alone has the highest mean in 5 of the 12 CIFAR settings of the benchmark scheme, all at W8A8 or W4A4, whereas at W2A2 the combined objective is above the cross-entropy alone in all four networks, by 0.22 to 1.74 points. 
+
+Selection of the training setup. Four choices come from single-seed runs evaluated on the test sets: the combina-tion of cross-entropy, distillation and TrivialAugment, the one-batch initialization at 1 bit, the setup of DeiT-Tiny at W2A2 and the bit-dependent learning rate of the dense students. 
+
+Dense tasks. On the dense tasks, DIAPASON is better than QAT in 15 of the 18 settings ( p = 0 .0075 ) and in 43 of the 54 paired runs, but with three seeds the confidence interval of the paired difference is above zero in 5 of the 18 settings and includes zero in the other 13 (Appendix D). In the leave-one-out at W2A2 in the benchmark scheme, the holistic term contributes most: removing it lowers the mIoU by 1.55 and 5.12 points in the two segmentation networks tested, against 0.11 and 0.85 points for the pair-wise term (Appendix B). The dense students exceed their teachers at W8A8 and W4A8; this suggests that the comparison with the teacher measures the additional training from the 10 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 1 1.5 2 2.5 Speed-up over W8A8 (faster →)93 94 95 96 Top-1 [%]  (better  →)
+
+(a) CIFAR-10 · classification ResNet-20 VGG-8 
+
+1 1.5 2 2.5 Speed-up over W8A8 (faster →)74 76 78 80 Top-1 [%]  (better  →)
+
+(b) CIFAR-100 · classification ResNet-32 VGG-13 
+
+1 1.1 1.2 1.3 Speed-up over W8A8 (faster →)45 50 55 60 65 mIoU [%]  (better  →)
+
+(c) CamVid · segmentation Fast-SCNN R18-PSPNet UNet-small 
+
+1 1.2 1.4 Speed-up over W8A8 (faster →)0.6 0.8 1.0 RMSE [m]  (better  →)
+
+(d) NYUv2 · depth Fast-SCNN R18-PSPNet UNet-small 
+
+W8A8 W4A8 W2A8  
+
+> Figure 3: Task metric and speed-up on GAP9. Task metric of the exported DIAPASON students against their speed-up over W8A8 on the GAP9 chip. Task metric from GVSOC for the classifiers (1000 test images, three seeds) and from ONNX Runtime for the dense models (full test set, seed 1).
+
+teacher weights as well as the cost of quantization. 
+
+Tiny-ImageNet. On Tiny-ImageNet, the teachers start from ImageNet-1k weights and Tiny-ImageNet is drawn from ImageNet [29], so the pretraining data may overlap with the validation images. The QAT baseline is below PTQ in 5 of these 9 settings (Section 5.2), so the margins of DIAPASON over it may overstate the effect of distillation. Tiny-ImageNet is evaluated in the benchmark scheme only, so none of its models is deployed. 
+
+Measurements of the deployed models. The task met-rics of the deployed models come from ONNX Runtime and GVSOC, not from the chip; on the chip, only the latency and the energy are measured, for seed 1 and over 10 inferences per setting. The dense models are deployed for one seed only. Activations below 8 bits and binary weights are outside the device scheme. 
+
+Future work. Future work will bring below 8 bits the ac-tivations and the input and output of the network, which the device scheme keeps at 8 bits, and will port the de-ployment pipeline to other microcontrollers with neural accelerators. 
+
+# 9 Conclusion 
+
+DIAPASON trains quantized networks for classifica-tion, semantic segmentation and depth estimation by quantization-aware self-distillation, with pixel-wise and pair-wise terms in the dense tasks and a holistic term in segmentation. On CIFAR-10 and CIFAR-100, it improves the best published result in 9 of 12 configurations. Be-yond this benchmark, it is more accurate than the QAT baseline in all 21 classification settings; in segmentation and depth estimation, it has a better mean in 15 of the 18 settings and is better in 43 of the 54 paired runs. The students run on GAP9 as integer networks: 54 students 11 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+are deployed, and the latency and energy of all 30 settings are measured on the chip, where 2-bit weights speed up inference up to 2.82 times over 8-bit weights. The main limitations are the dense tasks, where the confi-dence interval of the difference with QAT is above zero in 5 of the 18 settings, the use of the test sets to select the training setup, and the task metric of the deployed models, which is measured in GVSOC and ONNX Runtime, not on the chip. 
+
+# Acknowledgements 
+
+This work was carried out in the EssilorLuxottica Smart Eyewear Lab, a Joint Research Center between Essilor-Luxottica and Politecnico di Milano. 
+
+# References 
+
+[1] Analog Devices. ADI MAX78000/MAX78002 model training and synthesis. https://github.com/analo gdevicesinc/ai8x-synthesis , 2024. Accessed 21 November 2026. [2] Arm. Vela: Supported ops, Vela 5.2.0. https://gi tlab.arm.com/artificial-intelligence/ethos-u /ethos-u-vela/-/raw/5.2.0/SUPPORTED_OPS.md ,2026. Accessed 21 November 2026. [3] Colby Banbury, Vijay Janapa Reddi, Peter Torelli, Jeremy Holleman, Nat Jeffries, Csaba Kiraly, Pietro Montino, David Kanter, Sebastian Ahmed, Danilo Pau, Urmish Thakker, Antonio Torrini, Pete Warden, Jay Cordaro, Giuseppe Di Guglielmo, Javier Duarte, Stephen Gibellini, Videet Parekh, Honson Tran, Nhan Tran, Wenxu Niu, and Xuesong Xu. MLPerf tiny benchmark. In Proceedings of the Neural Information Processing Systems Track on Datasets and Bench-marks , volume 1, 2021. arXiv:2106.07597. [4] Yoshua Bengio, Nicholas Léonard, and Aaron Courville. Estimating or propagating gradients through stochastic neurons for conditional computa-tion, 2013. [5] Yoonho Boo, Sungho Shin, Jungwook Choi, and Wonyong Sung. Stochastic precision ensemble: Self-knowledge distillation for quantized deep neu-ral networks. In Proceedings of the AAAI Confer-ence on Artificial Intelligence , volume 35, pages 6794–6802, 2021. doi: 10.1609/aaai.v35i8.16839 .arXiv:2009.14502. [6] Gabriel J. Brostow, Julien Fauqueur, and Roberto Cipolla. Semantic object classes in video: A high-definition ground truth database. Pattern Recognition Letters , 30(2):88–97, 2009. doi: 10.1016/j.patrec.2 008.04.005 .[7] Nazareno Bruschi, Germain Haugou, Giuseppe Tagli-avini, Francesco Conti, Luca Benini, and Davide Rossi. GVSoC: A highly configurable, fast and ac-curate full-platform simulator for RISC-V based IoT processors. In Proceedings of the IEEE 39th Inter-national Conference on Computer Design (ICCD) ,pages 409–416, 2021. doi: 10.1109/ICCD53106.20 21.00071 .[8] Jang Hyun Cho and Bharath Hariharan. On the efficacy of knowledge distillation. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 4794–4802, 2019. [9] Jaemin Choi, Jincheol Yang, Nahyun Lim, Yun-Seong Jeong, Matti Zinke, Hyunwoo Yu, and Suk-Ju Kang. SPA-Q: Structure-preserving adaptive post-training quantization for monocular depth estimation. In Advances in Neural Information Processing Sys-tems , 2026. [10] Jungwook Choi, Zhuo Wang, Swagath Venkatara-mani, Pierce I-Jen Chuang, Vijayalakshmi Srini-vasan, and Kailash Gopalakrishnan. PACT: Parame-terized clipping activation for quantized neural net-works, 2018. [11] Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo Rehfeld, Markus Enzweiler, Rodrigo Benenson, Uwe Franke, Stefan Roth, and Bernt Schiele. The Cityscapes dataset for semantic urban scene under-standing. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) ,pages 3213–3223, 2016. [12] Ekin D. Cubuk, Barret Zoph, Dandelion Mané, Vijay Vasudevan, and Quoc V. Le. AutoAugment: Learning augmentation strategies from data. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 113–123, 2019. [13] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. ImageNet: A large-scale hier-archical image database. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) , pages 248–255, 2009. doi: 
+
+10.1109/CVPR.2009.5206848 .[14] Terrance DeVries and Graham W. Taylor. Improved regularization of convolutional neural networks with cutout, 2017. [15] Steven K. Esser, Jeffrey L. McKinstry, Deepika Bablani, Rathinakumar Appuswamy, and Dharmen-dra S. Modha. Learned step size quantization. In 
+
+International Conference on Learning Representa-tions (ICLR) , 2020. arXiv:1902.08153. [16] GreenWaves Technologies. GAP SDK: NNTool doc-umentation, release v4.22.0. https://github.c om/GreenWaves-Technologies/gap_sdk/tree/rel ease-v4.22.0/tools/nntool , 2022. Accessed 21 November 2026. [17] GreenWaves Technologies. CIFAR10 on GAP. ht tps://github.com/GreenWaves-Technologies/cifa r10_quant_import , 2023. Accessed 21 November 2026. 12 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+[18] GreenWaves Technologies. GAP9 datasheet, ver-sion 1.1. https://web.archive.org/web/20250126 112055/https://greenwaves-technologies.com/wp -content/uploads/2024/07/gap9datasheet_v1.1. pdf , 2024. Internet Archive copy of 26 January 2025, accessed 21 November 2026. [19] Ishaan Gulrajani, Faruk Ahmed, Martin Arjovsky, Vin-cent Dumoulin, and Aaron Courville. Improved train-ing of Wasserstein GANs. In Advances in Neural Information Processing Systems , volume 30. Curran Associates, Inc., 2017. [20] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog-nition. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) ,pages 770–778, 2016. [21] Xiankang He, Dongyan Guo, Hongji Li, Ying Cui, Libo Weng, Ruibo Li, and Chi Zhang. Distill any depth: Distillation creates a stronger monocular depth estimator. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recog-nition (CVPR) Findings , pages 591–601, 2026. doi: 
+
+10.1109/CVPRF71909.2026.00061 .[22] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distill-ing the knowledge in a neural network, 2015. NIPS 2014 Deep Learning Workshop. [23] Benoit Jacob, Skirmantas Kligys, Bo Chen, Meng-long Zhu, Matthew Tang, Andrew Howard, Hartwig Adam, and Dmitry Kalenichenko. Quantization and training of neural networks for efficient integer-arithmetic-only inference. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recog-nition (CVPR) , pages 2704–2713, 2018. [24] Hassan Khan, Sunbal Iftikhar, Rory Ward, Steven Davy, and John G. Breslin. BiAgriNet: Binarized knowledge-distilled network for real-time seman-tic segmentation in agriculture. IEEE Access , 13: 192374–192390, 2025. doi: 10.1109/ACCESS.2025. 3629617 .[25] Jangho Kim, Yash Bhalgat, Jinwon Lee, Chirag Patel, and Nojun Kwak. QKD: Quantization-aware knowl-edge distillation, 2019. [26] Alex Krizhevsky. Learning multiple layers of features from tiny images. Technical report, University of Toronto, 2009. URL https://www.cs.toronto.edu /~kriz/learning-features-2009-TR.pdf .[27] Justin Kur, Jon Maravilla, and Kaiqi Zhao. Data-augmented quantization-aware knowledge distilla-tion. In Proceedings of the International Joint Confer-ence on Neural Networks (IJCNN) , pages 1–8, 2026. doi: 10.1109/IJCNN69854.2026.11729846 .[28] Iro Laina, Christian Rupprecht, Vasileios Belagiannis, Federico Tombari, and Nassir Navab. Deeper depth prediction with fully convolutional residual networks. In Proceedings of the Fourth International Confer-ence on 3D Vision (3DV) , pages 239–248, 2016. doi: 
+
+10.1109/3DV.2016.32 .[29] Ya Le and Xuan Yang. Tiny ImageNet visual recog-nition challenge, 2015. URL https://cs231n.sta nford.edu/reports/2015/pdfs/yle_project.pdf .CS231n course report, Stanford University. [30] HyeonJun Lee, Hyeonsik Jo, Jinwoo Chung, and Jangho Kim. SQuaT: Self-supervised knowledge dis-tillation via student-aware quantized teacher features. In Proceedings of the 29th International Conference on Artificial Intelligence and Statistics (AISTATS) , vol-ume 300 of Proceedings of Machine Learning Re-search , pages 5023–5031, 2026. arXiv:2608.10709. [31] Junghyup Lee, Dohyung Kim, and Bumsub Ham. Network quantization with element-wise gradient scaling. In Proceedings of the IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) , pages 6448–6457, 2021. [32] Yuhang Li, Mingzhu Shen, Jian Ma, Yan Ren, Mingxin Zhao, Qi Zhang, Ruihao Gong, Fengwei Yu, and Junjie Yan. MQBench: Towards reproducible and deployable model quantization benchmark. In 
+
+Proceedings of the Neural Information Processing Systems Track on Datasets and Benchmarks , vol-ume 1, 2021. arXiv:2111.03759. [33] Ji Lin, Wei-Ming Chen, Yujun Lin, John Cohn, Chuang Gan, and Song Han. MCUNet: Tiny deep learning on IoT devices. In Advances in Neural In-formation Processing Systems , volume 33, pages 11711–11722. Curran Associates, Inc., 2020. [34] Yifan Liu, Ke Chen, Chris Liu, Zengchang Qin, Zhenbo Luo, and Jingdong Wang. Structured knowl-edge distillation for semantic segmentation. In Pro-ceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 2604– 2613, 2019. [35] Yifan Liu, Changyong Shu, Jingdong Wang, and Chunhua Shen. Structured knowledge distillation for dense prediction. IEEE Transactions on Pattern Analysis and Machine Intelligence , 45(6):7035–7049, 2023. doi: 10.1109/TPAMI.2020.3001940 . Preprint: arXiv:1903.04197v7. [36] Yuang Liu, Wei Zhang, and Jun Wang. Zero-shot adversarial quantization. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 1512–1521, 2021. arXiv:2103.15263. [37] Keyu Lu, Chengyi Zeng, and Yonghu Zeng. Self-supervised learning of monocular depth using quan-tized networks. Neurocomputing , 488:634–646, 2022. doi: 10.1016/j.neucom.2021.11.071 .[38] Josh Millar, Yushan Huang, Sarab Sethi, Hamed Haddadi, and Anil Madhavapeddy. Benchmarking ultra-low-power μNPUs. In Proceedings of the 31st Annual International Conference on Mobile Comput-ing and Networking (MobiCom) , pages 1060–1074, 2025. doi: 10.1145/3680207.3765264 .13 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+[39] Asit Mishra and Debbie Marr. Apprentice: Using knowledge distillation techniques to improve low-precision network accuracy. In International Con-ference on Learning Representations (ICLR) , 2018. [40] Samuel G. Müller and Frank Hutter. TrivialAugment: Tuning-free yet state-of-the-art data augmentation. In Proceedings of the IEEE/CVF International Con-ference on Computer Vision (ICCV) , pages 774–782, 2021. [41] Markus Nagel, Marios Fournarakis, Rana Ali Amjad, Yelysei Bondarenko, Mart van Baalen, and Tijmen Blankevoort. A white paper on neural network quan-tization, 2021. [42] ONNX Runtime developers. ONNX Runtime. https: //onnxruntime.ai , 2026. Version 1.27.0, accessed 21 November 2026. [43] Cuong Pham, Tuan Hoang, and Thanh-Toan Do. Collaborative multi-teacher knowledge distillation for learning low bit-width deep neural networks. In Pro-ceedings of the IEEE/CVF Winter Conference on Ap-plications of Computer Vision (WACV) , pages 6435– 6443, 2023. arXiv:2210.16103. [44] Federico Pizzolato, Francesco Pasti, and Nicola Bel-lotto. Nano-U: Efficient terrain segmentation for tiny robot navigation, 2026. Accepted at TAROS 2026. [45] Matteo Poggi, Filippo Aleotti, Fabio Tosi, and Ste-fano Mattoccia. On the uncertainty of self-supervised monocular depth estimation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 3227–3237, 2020. [46] Rudra P. K. Poudel, Stephan Liwicki, and Roberto Cipolla. Fast-SCNN: Fast semantic segmentation network. In Proceedings of the British Machine Vision Conference (BMVC) , 2019. arXiv:1902.04502. [47] PULP Platform. Neural engine 16-channels. https: //github.com/pulp- platform/ne16 , 2022. Ac-cessed 21 November 2026. [48] Olaf Ronneberger, Philipp Fischer, and Thomas Brox. U-Net: Convolutional networks for biomed-ical image segmentation. In Medical Image Com-puting and Computer-Assisted Intervention – MIC-CAI 2015 , volume 9351 of Lecture Notes in Com-puter Science , pages 234–241. Springer, 2015. doi: 
+
+10.1007/978-3-319-24574-4_28 .[49] Manuele Rusci, Alessandro Capotondi, and Luca Benini. Memory-driven mixed low precision quanti-zation for enabling deep network inference on micro-controllers. In Proceedings of Machine Learning and Systems (MLSys) , volume 2, pages 326–335, 2020. arXiv:1905.13082. [50] Swapnil Sayan Saha, Sandeep Singh Sandha, and Mani Srivastava. Machine learning for microcontroller-class hardware: A review. IEEE Sensors Journal , 22(22):21362–21390, 2022. doi: 
+
+10.1109/JSEN.2022.3210773 . arXiv:2205.14550. [51] Mark Sandler, Andrew Howard, Menglong Zhu, Andrey Zhmoginov, and Liang-Chieh Chen. Mo-bileNetV2: Inverted residuals and linear bottlenecks. In Proceedings of the IEEE Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 4510–4520, 2018. [52] Xuan Shen, Weize Ma, Jing Liu, Changdi Yang, Rui Ding, Quanyi Wang, Henghui Ding, Wei Niu, Yanzhi Wang, Pu Zhao, Jun Lin, and Jiuxiang Gu. QuartDepth: Post-training quantization for real-time depth estimation on the edge. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 11448–11460, 2025. arXiv:2503.16709. [53] Changyong Shu, Yifan Liu, Jianfei Gao, Zheng Yan, and Chunhua Shen. Channel-wise knowl-edge distillation for dense prediction. In Proceed-ings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 5311–5320, 2021. arXiv:2011.13256. [54] P. Siddappa, N. Eskandari, N. Dasan, T. Sharma, and A. Thonse. Neural-network processing unit (NPU) guide. Application Note SDAA185, Texas Instru-ments, 2026. URL https://www.ti.com/lit/a n/sdaa185/sdaa185.pdf . Accessed 21 November 2026. [55] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob Fergus. Indoor segmentation and support inference from RGBD images. In Computer Vision – ECCV 2012 , volume 7576 of Lecture Notes in Com-puter Science , pages 746–760. Springer, 2012. doi: 
+
+10.1007/978-3-642-33715-4_54 .[56] Karen Simonyan and Andrew Zisserman. Very deep convolutional networks for large-scale image recog-nition. In International Conference on Learning Rep-resentations (ICLR) , 2015. [57] STMicroelectronics. Neural-ART: Supported oper-ators and limitations, r1.4, ST Edge AI Core 4.1.0. 
+
+https://stedgeai-dc.st.com/assets/embedded-d ocs/stneuralart_operator_support.html , 2026. Accessed 21 November 2026. [58] Hugo Touvron, Matthieu Cord, Matthijs Douze, Fran-cisco Massa, Alexandre Sablayrolles, and Hervé Jé-gou. Training data-efficient image transformers & distillation through attention. In Proceedings of the 38th International Conference on Machine Learn-ing (ICML) , volume 139 of Proceedings of Machine Learning Research , pages 10347–10357, 2021. [59] Zhaoyang Wang and Dong Wang. Q 2: Quantization-aware gradient balancing and attention alignment for low-bit quantization, 2026. Preprint, version 2. [60] Jincheol Yang, Jaemin Choi, Matti Zinke, and Suk-Ju Kang. QSCA: Quantization with self-compensating auxiliary for monocular depth estimation. In Ad-vances in Neural Information Processing Systems ,volume 38, pages 31444–31465. Curran Associates, Inc., 2025. doi: 10.52202/085713-1055 .14 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+[61] Chong Yu, Tao Chen, Zhongxue Gan, and Jiayuan Fan. Boost vision transformer with GPU-friendly sparsity and quantization. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 22658–22668, 2023. doi: 10.1109/CVPR52729.2023.02170 .[62] Haibao Yu, Tuopu Wen, Guangliang Cheng, Jiankai Sun, Qi Han, and Jianping Shi. Low-bit quantiza-tion needs good distribution. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) Workshops , pages 2909– 2918, 2020. doi: 10.1109/CVPRW50498.2020.00348 .[63] Xuyi Yu, Yaohua Liu, Yinghai Zhao, Huipeng Zhang, and Kuizhi Mei. Beyond single supervision: Multi-perspective quantization-aware distillation for seman-tic segmentation. IEEE Transactions on Circuits and Systems for Video Technology , 36(9):14168–14183, 2026. doi: 10.1109/TCSVT.2026.3688538 .[64] Rongzhao Zhang and Albert C. S. Chung. MedQ: Lossless ultra-low-bit neural network quantization for medical image segmentation. Medical Image Analysis , 73:102200, 2021. doi: 10.1016/j.media.20 21.102200 .[65] Hengshuang Zhao, Jianping Shi, Xiaojuan Qi, Xiao-gang Wang, and Jiaya Jia. Pyramid scene parsing network. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) ,pages 2881–2890, 2017. [66] Kaiqi Zhao and Ming Zhao. Self-supervised quantization-aware knowledge distillation. In Pro-ceedings of the 27th International Conference on Ar-tificial Intelligence and Statistics (AISTATS) , volume 238 of Proceedings of Machine Learning Research ,pages 4375–4383, 2024. [67] Shuchang Zhou, Yuxin Wu, Zekun Ni, Xinyu Zhou, He Wen, and Yuheng Zou. DoReFa-Net: Training low bitwidth convolutional neural networks with low bitwidth gradients, 2016. [68] Bohan Zhuang, Chunhua Shen, Mingkui Tan, Lingqiao Liu, and Ian Reid. Towards effective low-bitwidth convolutional neural networks. In Proceed-ings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) , pages 7920–7928, 2018. arXiv:1711.00205. 
+
+# Appendix A. Training setups 
+
+Table A.1 lists the datasets and networks, Table A.2 gives the training setups of the classification results and Ta-ble A.3 those of the dense results; unless stated other-wise, a setup does not change across the networks of a dataset. The Tiny-ImageNet test images are the 10 000 of its official validation set, CamVid has 11 classes plus void, and on NYUv2 the RMSE is computed over the pixels with valid depth. UNet-small has 32 and 64 channels in the encoder and a 128-channel bottleneck, and for depth the dense networks have a one-channel output head. The classification teachers use SGD with momentum 0.9, and the classification students Adam for the weights and Adam without weight decay for the quantizer. The dense teachers use Adam without weight decay and batch 8, and the dense students one Adam optimizer with two parameter groups, without weight decay, with batch 8 and 120 epochs. Every learning rate follows a cosine decay, to zero for the students. The PTQ baseline uses one range per weight tensor in most layers; for classification it re-estimates the batch-normalization statistics on 49 920 training images, and for the dense models it updates them on the 8 calibration batches. A few settings change this setup. At W1A1, the CIFAR stu-dents use crops and flips without TrivialAugment and the one-batch initialization of the public code of SQAKD. One weight range per output channel is used where the ranges of the output channels differ most [41]: in the depthwise convolutions of MobileNetV2 and of the dense students, and in the linear layers of DeiT-Tiny, which also quantizes the attention softmax on a logarithmic grid. DeiT-Tiny at W8A8 sets the activation ranges at the 99.999th percentile and the weight ranges at the maximum of |w|. DeiT-Tiny at W2A2 uses learning rates of 5 · 10 −5 and 5 · 10 −7, no weight decay on LayerNorm, biases and tokens, ranges that minimize the mean squared error to the 2-bit grid, and 4-bit queries, keys and attention softmax. For VGG-13, the public code of SQAKD also keeps the second convolu-tion of the first block in floating point [66], so our VGG-13 students quantize one layer more than theirs. Most runs used the two NVIDIA L40S GPUs. The fi-nal CIFAR teachers, the Tiny-ImageNet teachers and some of the students ran on the two NVIDIA RTX A6000 GPUs: with the final teacher, some ResNet-20, VGG-8 and ResNet-32 runs, and on Tiny-ImageNet, seed 1; two MobileNetV2 QAT runs started there and finished on the L40S GPUs. The final CIFAR teachers use bfloat16 autocast in the forward pass. At export, the per-tensor scale of each layer is repeated for each output channel, the format of ONNX Runtime static quantization, and the batch normalization that follows the layer is folded into these scales, so that each channel has its own scale; the integer codes of the weights are those of training. The published results of Table 1 come from the cited pa-pers: EWGS from its paper, whose only CIFAR result with weights and activations at the same bit-width is ResNet-20 at W1A1 [31]; SQAKD, and the best of eleven distillation methods combined with EWGS, from Tables 4 and 7 of SQAKD, respectively [66]; QKD and SPEQ from their pa-pers [5, 25], where QKD distills from a ResNet-56 teacher (93.4% on CIFAR-10, 73.4% on CIFAR-100) trained jointly with the student and keeps the first and last layers at 8 bits; SQuaT from Tables 1 and 2 of SQuaT, which cover the ResNets only [30]; DA-QAKD from Table II of DA-QAKD, which covers W2A2 and W4A4 [27]. 15 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Table A.1: Datasets and networks. Test images, input resolution, networks with their number of parameters, and metric of each task. 
+
+Task Dataset Test images Input Networks (parameters) Metric Classification CIFAR-10 10 000 32 × 32 ResNet-20 (0.27 M), VGG-8 (3.92 M) top-1 CIFAR-100 10 000 32 × 32 ResNet-32 (0.47 M), VGG-13 (9.46 M) top-1 Tiny-ImageNet 10 000 64 × 64 , upsampled to 224 × 224 
+
+ResNet-18 (11.28 M), MobileNetV2 (2.48 M), DeiT-Tiny (5.60 M) top-1 Segmentation CamVid 233 360 × 480 R18-PSPNet (13.80 M), Fast-SCNN (1.14 M), UNet-small (0.47 M) mIoU Depth estimation NYUv2 654 288 × 384 R18-PSPNet, Fast-SCNN, UNet-small RMSE (m) 
+
+Table A.2: Training setups for classification. Hyper-parameters of the teachers and of the students on each dataset. 
+
+CIFAR-10 CIFAR-100 Tiny-ImageNet Networks ResNet-20, VGG-8 ResNet-32, VGG-13 ResNet-18, MobileNetV2, DeiT-Tiny 
+
+Reference teachers 
+
+Learning rate 0.1 0.05 –Weight decay 5 · 10 −4 5 · 10 −4 –Batch size 128 64 –Epochs 400 720 –Augmentation crop, flip crop, flip –
+
+Final teachers 
+
+Learning rate 0.1 0.05 0.01 Weight decay 5 · 10 −4 5 · 10 −4 10 −4
+
+Batch size 128 64 128 Epochs 1200 (ResNet-20), 400 (VGG-8) 720 30 Augmentation crop, flip, AutoAugment (CIFAR-10 policy), Cutout ( 16 × 16 )crop, flip, AutoAugment (CIFAR-10 policy), Cutout ( 16 × 16 )resized crop, color jitter, flip Weight average 0.9998 0.9999 –
+
+Students 
+
+Learning rate weights 10 −3 5 · 10 −4 5 · 10 −4
+
+quantizer 10 −5 5 · 10 −6 5 · 10 −6
+
+Weight decay 10 −4 5 · 10 −4 5 · 10 −4
+
+Batch size 256 64 64 Epochs 1200 (ResNet-20), 400 (VGG-8) 720 100 Augmentation crop, flip, TrivialAugment crop, flip, TrivialAugment resized crop, color jitter, flip BN statistics re-estimated on the training set before export 
+
+Table A.3: Training setups for segmentation and depth estimation. Hyper-parameters of the teachers and of the students on each dataset. Three values in a cell follow the order Fast-SCNN, R18-PSPNet, UNet-small. 
+
+Segmentation, CamVid Depth estimation, NYUv2 Images 367 training, 233 test 795 training, 654 test Resolution training crops of 352 × 352 , test 360 × 480 288 × 384 
+
+Augmentation scaling in [0 .75 , 1.5] , crop, flip, photometric TrivialAugment scaling in [1 .0, 1.4] , crop, flip, photometric TrivialAugment Task loss cross-entropy, void ignored berHu, c = 0 .2 max |ds − d|
+
+Teachers 
+
+Initialization Cityscapes, Cityscapes, scratch scratch, ImageNet-1k backbone, scratch Learning rate 10 −3, 3 · 10 −4, 10 −3 10 −3, 3 · 10 −4, 10 −3
+
+Epochs 150 100, 100, 200 
+
+Students 
+
+Learning rate weights 3 · 10 −4 at W2A8, 10 −4 at W4A8 and W8A8 3 · 10 −4 at W2A8, 10 −4 at W4A8 and W8A8 quantizer 10 −5 10 −5
+
+Pixel-wise term KL, T = 4 L1 to the depth of the teacher Pair-wise layer pyramid pooling, pyramid pooling, bottleneck pyramid pooling, pyramid pooling, bottleneck Pair-wise N 121, 256, 256 81, 256, 256 Holistic term weight 0.1 –Critic four convolutions; Adam, learning rate 10 −5,
+
+β = (0 .5, 0.9) 
+
+–
+
+16 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+# Appendix B. Ablations 
+
+B.1 Classification objective 
+
+Table B.1 compares the classification objective of Eq. (2) with its two terms alone, the distillation term (the objective of SQAKD) and the cross-entropy, on CIFAR in the bench-mark scheme. The students distill from a third teacher per network, the TrivialAugment teacher. It follows the refer-ence setup with TrivialAugment added, except on CIFAR-10, where it is trained with Adam (learning rate 10 −3, batch size 256, weight decay 10 −4) and, for ResNet-20, for 1200 epochs. The students also use TrivialAugment, with the training setup of Appendix A; every cell has three seeds except VGG-8 at W8A8 with CE+KL, which has one. The combined objective is above the distillation term alone in 10 of the 12 settings, and at most 0.02 points below it in the other two ( p < 0.005 , two-sided Wilcoxon signed-rank test over the settings). It has the highest mean in 6 of the 12 settings and is at most 0.64 points below the best of the three; the cross-entropy alone has the highest mean in 5, all at W8A8 or W4A4. Doubling the weight of the distillation term, as in DA-QAKD, does not improve on unit weights on average: over eight settings, with one to three seeds each, the change ranges from −0.27 to +0 .33 
+
+points, with a mean of −0.05 .
+
+B.2 Dense objectives 
+
+Table B.2 reports the segmentation objective at W2A2 in the benchmark scheme without the holistic or without the pair-wise term, with three seeds, for UNet-small on CamVid and for Fast-SCNN on Cityscapes [11], which has 19 classes. The holistic term contributes most: removing it lowers the mIoU by 1.55 and 5.12 points, against 0.11 and 0.85 points for the pair-wise term. 
+
+# Appendix C. Effect of a more accu-rate teacher 
+
+In Table C.1, the students keep the same loss, quantizer and augmentation, and only the teacher changes, from the reference to the final one; because the student starts from the teacher weights, the change affects both its initial-ization and its distillation target. From W2A2 to W8A8, the final teacher gives a better student in all 12 settings and in all three seeds of each, by 0.34 to 4.06 points (mean over seeds). 
+
+# Appendix D. Paired comparison with QAT 
+
+QAT and DIAPASON share the student architecture, the starting weights, the training setup and the seeds, so each seed gives a paired difference. Table D.1 reports the mean of the three differences and its 95% confidence interval (Student t, two degrees of freedom), in the de-vice scheme on CIFAR, CamVid and NYUv2 and in the benchmark scheme on Tiny-ImageNet. Over the 18 dense settings, DIAPASON is better than QAT in 43 of the 54 paired runs, with no ties; a two-sided sign test on these runs, treated as independent, gives p = 1 .4 × 10 −5. With the setting as the unit, which does not require indepen-dent runs, the sign test on the 15 of 18 settings with a better mean gives p = 0 .0075 .17 DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller 
+
+Table B.1: Classification objective. Top-1 accuracy (%) of CIFAR students in the benchmark scheme with the distillation term alone (KL), the cross-entropy alone (CE) or both (CE+KL), mean and standard deviation over three seeds (one seed where no standard deviation is shown), with the FP32 teacher in parentheses. Bold: highest mean. 
+
+Network (teacher) Bits KL CE CE+KL 
+
+CIFAR-10 
+
+ResNet-20 (93.37) W8A8 93.51 ±0.03 93.83 ±0.17 93.54 ±0.03 
+
+W4A4 93.18 ±0.04 93.81 ±0.15 93.17 ±0.03 
+
+W2A2 91.86 ±0.11 91.62 ±0.05 91.84 ±0.18 
+
+VGG-8 (92.58) W8A8 92.59 ±0.05 92.79 ±0.15 92.62 W4A4 92.59 ±0.08 92.84 ±0.18 92.81 ±0.05 
+
+W2A2 91.74 ±0.10 91.43 ±0.11 92.03 ±0.02 
+
+CIFAR-100 
+
+ResNet-32 (74.49) W8A8 74.67 ±0.04 75.08 ±0.41 74.93 ±0.03 
+
+W4A4 74.17 ±0.15 74.43 ±0.23 74.49 ±0.14 
+
+W2A2 70.01 ±0.14 70.14 ±0.04 70.83 ±0.18 
+
+VGG-13 (77.49) W8A8 77.91 ±0.17 76.97 ±0.13 78.29 ±0.19 
+
+W4A4 77.73 ±0.30 77.11 ±0.17 78.37 ±0.22 
+
+W2A2 76.18 ±0.17 74.79 ±0.10 76.53 ±0.01 
+
+Table B.2: Dense objectives. mIoU (%) of QAT and of the segmentation objective with all terms, without the holistic term or without the pair-wise term, at W2A2 in the benchmark scheme, mean over three seeds. 
+
+Objective UNet-small, CamVid Fast-SCNN, Cityscapes QAT (task loss only) 42.31 45.14 Eq. (3), all terms 43.38 49.21 without the holistic term 41.83 44.09 without the pair-wise term 43.27 48.36 
+
+Table C.1: Effect of a more accurate teacher. Top: top-1 accuracy (%) of the FP32 teachers. Bottom: improvement of the DIAPASON student with the final over the reference teacher, paired by seed, mean and standard deviation over three seeds. 
+
+CIFAR-10 CIFAR-100 ResNet-20 VGG-8 ResNet-32 VGG-13 
+
+FP32 teacher 
+
+reference 92.59 92.18 71.69 76.81 final 94.47 93.33 76.47 78.62 improvement +1.88 +1.15 +4.78 +1.81 
+
+Improvement of the DIAPASON student 
+
+W8A8 +1.49 ±0.03 +0.80 ±0.06 +4.06 ±0.11 +1.23 ±0.17 
+
+W4A4 +1.49 ±0.09 +0.66 ±0.05 +3.54 ±0.23 +1.32 ±0.09 
+
+W2A2 +0.34 ±0.07 +0.40 ±0.16 +0.49 ±0.29 +0.88 ±0.21 
+
+Table D.1: Paired comparison with QAT. Mean paired difference between DIAPASON and QAT over three seeds, positive when DIAPASON is better, with its 95% confidence interval in square brackets and, in parentheses, the seeds in which DIAPASON is better. 
+
+CIFAR-10 W8A8 W4A8 W2A8 ResNet-20 +0.31 [+0.02, +0.60] (3/3) +0.20 [+0.07, +0.34] (3/3) +0.36 [+0.21, +0.50] (3/3) VGG-8 +0.72 [+0.16, +1.28] (3/3) +0.73 [+0.57, +0.89] (3/3) +0.69 [+0.52, +0.86] (3/3) 
+
+CIFAR-100 W8A8 W4A8 W2A8 ResNet-32 +1.69 [+1.26, +2.13] (3/3) +1.66 [+0.82, +2.50] (3/3) +1.78 [+1.72, +1.83] (3/3) VGG-13 +2.40 [+2.15, +2.64] (3/3) +2.36 [+1.47, +3.25] (3/3) +3.50 [+2.75, +4.25] (3/3) 
+
+Tiny-ImageNet W8A8 W4A4 W2A2 ResNet-18 +5.66 [+4.90, +6.42] (3/3) +5.73 [+5.40, +6.06] (3/3) +9.68 [+8.87, +10.49] (3/3) MobileNetV2 +4.49 [+3.88, +5.10] (3/3) +4.55 [+3.28, +5.82] (3/3) +17.45 [+12.63, +22.27] (3/3) DeiT-Tiny +10.37 [+9.87, +10.88] (3/3) +14.15 [+13.42, +14.87] (3/3) +2.19 [+1.38, +3.00] (3/3) 
+
+CamVid (mIoU) W8A8 W4A8 W2A8 Fast-SCNN +0.78 [+0.60, +0.97] (3/3) +0.95 [ −0.43, +2.33] (3/3) +0.53 [ −0.60, +1.66] (3/3) R18-PSPNet +0.22 [ −0.27, +0.70] (3/3) +0.22 [+0.05, +0.40] (3/3) +1.16 [+0.42, +1.89] (3/3) UNet-small −0.56 [ −1.16, +0.03] (0/3) +0.04 [ −0.68, +0.76] (2/3) −1.10 [ −3.63, +1.43] (0/3) 
+
+NYUv2 (RMSE, mm) W8A8 W4A8 W2A8 Fast-SCNN +2.6 [ −4.0, +9.1] (2/3) +4.0 [ −4.1, +12.1] (3/3) −4.4 [ −17.5, +8.8] (1/3) R18-PSPNet +1.3 [ −1.0, +3.7] (3/3) +2.2 [ −1.6, +6.0] (3/3) +3.0 [ −4.4, +10.5] (2/3) UNet-small +4.8 [+2.5, +7.0] (3/3) +3.6 [+1.4, +5.8] (3/3) +2.8 [ −0.3, +6.0] (3/3) 
+
+18

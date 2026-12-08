@@ -1,0 +1,231 @@
+Title: Dynamic Hybrid Sparse Pruning via Fine-grained Sensitivity Allocation for Large Language Models
+
+URL Source: https://arxiv.org/pdf/2611.39240v1
+
+Published Time: Tue, 01 Dec 2026 03:02:18 GMT
+
+Number of Pages: 5
+
+Markdown Content:
+## DYNAMIC HYBRID SPARSE PRUNING VIA FINE-GRAINED SENSITIVITY ALLOCATION FOR LARGE LANGUAGE MODELS 
+
+## Dinghao Li 1, Junhao Liu 2, Yao Zhou 1,∗
+
+> 1
+
+## School of Artificial Intelligence, Sichuan University, Chengdu, China 
+
+> 2
+
+## Civil Aviation Flight University of China, Guanghan, China 
+
+ABSTRACT 
+
+The parameter scale of large language models (LLMs) makes compression a prerequisite for deployment. Semi-structured pruning is a practical route, but existing methods decide spar-sity at a coarse layer or matrix granularity, ignoring strong intra-matrix sensitivity variation and forcing sub-blocks of different importance into the same hardware pattern. This paper proposes a dynamic hybrid sparse pruning method featuring sensitivity-guided hybrid sparsity (SGHS). Semi-structured pruning is formulated as a sensitivity redistribution problem under a global sparsity constraint. A weight-level sparsity budgeting mechanism estimates matrix-level pruning tolerance from curvature statistics and converts the global target into matrix-specific budgets, and a sub-block pattern selection strategy scores sub-blocks from local saliency and mask-coverage evidence to assign heterogeneous N :M pat-terns within each matrix. Denser patterns are thus preserved where the model is sensitive without changing the compres-sion target. Experiments on multiple LLMs and benchmarks show consistently lower perplexity degradation and higher zero-shot accuracy than competing post-training pruning ap-proaches. 
+
+Index Terms — Large language models, network pruning, semi-structured sparsity, sensitivity analysis 
+
+1. INTRODUCTION 
+
+The parameter scale of large language models (LLMs) [1] has grown far faster than the memory and bandwidth of the hardware that serves them, making compression a prerequi-site for deployment. Post-training pruning removes weights without retraining, but the resulting sparsity must also be ex-ecutable: unstructured masks rarely translate into wall-clock gains, whereas semi-structured N :M sparsity runs directly on sparse tensor cores [2].   
+
+> ∗Corresponding author: Yao Zhou (yaozhou@scu.edu.cn). This work was supported in part by the National Natural Science Foundation of China (62376172), in part by the Health Commission of Sichuan Province Medical Science and Technology Program (24WSXT085), and in part by the Science and Technology Plan Project of Dazhou City (24DWHZ0003). Code is avail-able at https://github.com/SCUcookie/FYP .
+
+Pruning descends from OBD and OBS [3, 4] and magni-tude schedules [5]; at billion-parameter scale their retrain-ing is rarely affordable, so one-shot methods dominate. SparseGPT [6] prunes by layer-wise reconstruction with second-order statistics, Wanda [7] scores weights by magni-tude and input activation, and later work refines the saliency metric or the allocation policy [8, 9]. Structured variants remove whole channels or layers [10], recently by casting the budget as a constrained optimisation [11]. Within the N :M
+
+regime, learnable and probabilistic masks [12, 13, 14] and soft-mask annealing [15] raise quality at the cost of sparse retraining, and SpenseGPT [16] relaxes the strict 50% con-tract by splitting each matrix into sparse and dense regions. Closest to this work, OWL [17], DLP [18], LSA [19] and AlphaPruning [20] allocate non-uniform sparsity across lay-ers, and AlphaPruning even admits a per-layer integer N :8
+
+realisation. LLM-Barber [21] rebuilds masks block by block. All of these methods, however, still treat each weight matrix as homogeneous. This is at odds with the weights: curvature-based sensitivity varies strongly within a single matrix, so forcing high- and low-sensitivity regions into the same pat-tern spends the budget where it is most damaging and wastes the tolerance available elsewhere. None of these methods assigns heterogeneous hardware-valid patterns below matrix granularity under a fixed global budget. This paper proposes a dynamic hybrid sparse pruning method featuring sensitivity-guided hybrid sparsity (SGHS), which keeps the one-shot cost and the strict N :M constraint while recovering the flexibility they remove by allocating inside the matrix. • We formulate semi-structured LLM pruning as a global-to-local sparsity allocation problem, and design a
+
+weight-level sparsity budgeting mechanism that esti-mates matrix-level pruning tolerance from curvature statistics and turns the global target into matrix-specific budgets. • We develop a sub-block pattern selection strategy 
+
+that constructs sensitivity scores from local saliency and mask-coverage evidence, enabling heterogeneous 
+
+N :M patterns within each matrix while preserving the matrix budget. arXiv:2611.39240v1 [cs.LG] 29 Nov 2026 Input                
+
+> output
+> QK
+> VO
+> Layer N
+> Layer 3
+> Layer 2
+> Layer 1
+> QKVO
+> Rank
+> Q1 V1 Q2 O1 …
+> Allocate Sparsity
+> X0 X1 X2 X3 …Subblock
+> Mask
+> Score
+> Rank
+> N1
+> N2
+> N3
+> Pruning
+> Stage 3
+> Stage 2
+> Stage 1 Semi-Structure
+
+Fig. 1 . Overview of SGHS. The weight-level sparsity budgeting mechanism converts the global sparsity target into per-matrix budgets from curvature statistics; the sub-block pattern selection strategy then scores sub-blocks from curvature saliency and mask-coverage evidence and assigns heterogeneous N :M patterns under that budget. • Experiments on language modeling and zero-shot tasks show consistent gains over competing methods. 
+
+2. PROPOSED METHOD 2.1. Overview 
+
+As shown in Fig. 1, SGHS is organized around a single al-location principle: sensitivity is propagated from the matrix level to the sub-block level before a hardware-valid pattern is selected. The weight-level sparsity budgeting mechanism first estimates the pruning tolerance of every weight matrix from curvature statistics and assigns it a bounded budget un-der the global target. The sub-block pattern selection strat-egy then scores local regions inside each matrix and converts that ranking into heterogeneous N :M patterns, so that sen-sitive sub-blocks retain denser patterns while less sensitive regions absorb more sparsity. Because the strategy is budget-preserving, the overall compression target is unchanged. 
+
+2.2. Weight-level Sparsity Budgeting 
+
+The pruning sensitivity of a weight matrix is the degree to which perturbations of W affect the loss E(W). Asecond-order expansion gives ∆E ≈ 12 ∆W⊤H∆W with 
+
+H = ∇2E(W), and we summarise the j-th matrix of layer i
+
+by the normalised Hessian trace sen i,j = 1 
+
+> n
+
+Tr( Hi,j ), i.e. the average sensitivity per parameter. Matrices are then ranked globally and the budget is as-signed proportionally to relative tolerance: 
+
+spa i,j = L + rank(sen i,j )
+
+Nmatrix − 1 (R − L), (1) where L = 1 −p−α, R = 2(1 −p)−L, p is the global sparsity level and α is the half-width of the admissible interval. Con-fining spa i,j to [L, R ] keeps every matrix within a bounded deviation from the global target and prevents the budget from collapsing onto high-magnitude projections. 
+
+2.3. Sub-block Pattern Selection 
+
+Each matrix is partitioned into n × n sub-blocks. For sub-block Bk we combine curvature saliency with mask-coverage evidence, 
+
+σk = λ1 S(Bk) + λ2 γk, (2) 
+
+S(Bk) = X
+
+> (i,j )∈Bk
+
+W 2
+
+> i,j
+
+diag( H−1)2
+
+> i,j
+
+, (3) where γk is the fraction of weights that an unstructured mask at the same budget would retain inside Bk. The two terms are complementary: S(Bk) measures how costly it is to remove weights in Bk, while γk measures how much the block would keep if it were free of the N :M constraint, and therefore how much that constraint is expected to hurt. Sub-blocks are ranked by σk and assigned patterns from a candidate set of hardware-valid N :M configurations, densest first, until the matrix budget spa i,j from Eq. (1) is exhausted. The assignment is thus heterogeneous within a matrix but ex-act at the matrix level, and every emitted pattern remains di-rectly executable on sparse tensor cores. 
+
+2.4. Why Granularity Below the Matrix Matters 
+
+Layerwise allocation methods assign each layer a continuous 
+
+sparsity ratio. Under an N :M constraint that ratio must be realised as an integer number of surviving weights per group, Algorithm 1 SGHS pruning of one Transformer block                                                                 
+
+> Require: weights {Wi,j }, calibration batch X, global sparsity p,pattern set P, sub-block grid n
+> 1: estimate sen i,j =1
+> nTr( Hi,j )from X
+> 2: rank all matrices and obtain budgets spa i,j by Eq. (1)
+> 3: for all weight matrices Wi,j do
+> 4: partition Wi,j into n×nsub-blocks {Bk}
+> 5: compute unstructured mask at budget spa i,j ; set γkto its re-tention rate inside Bk
+> 6: S(Bk)←curvature saliency by Eq. (3)
+> 7: σk←λ1S(Bk) + λ2γk
+> 8: sort {Bk}by σkin descending order
+> 9: for all Bkin sorted order do
+> 10: assign the densest pattern in Pthat keeps the running den-sity within the remaining budget of Wi,j
+> 11: end for
+> 12: apply the assembled mask and reconstruct Wi,j
+> 13: end for
+
+so a layer can only move in steps of 1/M . At the 4:8 oper-ating point used throughout this paper a step is 12 .5 percent-age points: any layerwise deviation smaller than half a step is rounded away and the allocation degenerates to the uniform pattern, while a deviation large enough to survive rounding shifts the global sparsity off its target. Layerwise allocation is therefore squeezed between two failure modes as soon as the emitted mask has to be hardware-valid; Fig. 2 shows the collapse directly, with LSA and DLP reduced to one uniform curve. SGHS escapes this dilemma by moving the decision one level down: a matrix holds many sub-blocks, so heteroge-neous per-block patterns realise an effective matrix density on a far finer grid than 1/M , while every block stays hardware-valid and Eq. (1) keeps the sum on target. Both stages reuse statistics the host pruner already forms: Hessian traces admit stochastic estimation [22], and selection reuses the saliency and unstructured mask. The added cost is O(d2) per matrix plus O(n2 log n) for the sort, negligible against the O(d3) reconstruction, so SGHS inherits the one-shot cost profile of its host. 
+
+3. EXPERIMENTS 3.1. Setup 
+
+All pruning is performed one-shot, without fine-tuning or retraining, on the query, key, value and feed-forward projec-tion matrices of every Transformer block. We use the 4:8
+
+semi-structured pattern throughout so that every compared method emits hardware-executable sparsity at the same ra-tio. Calibration uses 128 randomly sampled segments of 2048 tokens from the first shard of C4; no task-specific data is seen during pruning. We report perplexity on Wiki-Text2 [23], C4 [24] and PTB [25], and compare against Magnitude [5], SparseGPT [6], Wanda [7], the layerwise allo-cators OWL [17], LSA [19] and AlphaPruning [20] (realised as budget-preserving mixed N :8, the strongest expressible form of layerwise allocation), and the block-aware mask re-builder LLM-Barber [21]. DLP [18] realises the same 4:8
+
+mask as LSA and is not tabulated separately. Baselines run with default hyper-parameters, the same calibration seed and the same 4:8 target. Unmarked perplexity entries share one evaluation code path with SGHS. Because the released N :M
+
+path of OWL does not preserve the global budget, its Wiki-Text entries average two 4:8 realisations (original evaluation and budget-preserving re-run); every other entry is a single measurement. Sub-blocks use n = 8 and the two score weights are kept equal, with no per-model tuning. 
+
+3.2. Main Results 
+
+Table 1 reports perplexity under 4:8 sparsity. The proposed method attains the best average perplexity on both LLaMA-7B and LLaMA2-7B. The comparison against the layerwise allocators is the informative one: OWL is outperformed; Al-phaPruning’s allocation survives as a genuine mixed N :8 yet only matches the uniform WikiText level (8.58 vs. 8.57); and LSA and DLP cannot be expressed at this granularity at all, collapsing to the uniform pattern they were meant to improve on. All three outcomes point the same way: allocation must descend below the matrix level. Uniform-pattern methods leave the intra-matrix variation unused, and layerwise meth-ods act on it only at a granularity that cannot separate regions of the same matrix. 
+
+3.3. Ablation 
+
+Table 2 enumerates all combinations of the three ingredients: the weight-level budget B, the mask-coverage evidence γ and the curvature saliency S. The budget alone is the strongest single ingredient ( 7.90 WikiText), since it is the only one that redistributes capacity across matrices. Either sub-block signal alone stays above 9.3: a fine ranking cannot help while every matrix is forced to the same density. The two sub-block sig-nals are complementary: added to the budget they give 8.11 
+
+and 8.01 , and together 7.85 . The PTB column separates them most sharply ( 81 .32 against 93 .55 ), with curvature saliency carrying most of the benefit on the corpus furthest from the C4 calibration data. 
+
+3.4. Calibration Robustness 
+
+Fig. 2 varies the calibration size at a fixed 50% sparsity. The proposed method improves the most, 8.87 to 7.85 , and is low-est from 16 sequences onward. The LSA curve is also DLP’s: both spans ( 0.08 ) fall below the 0.125 step of a 4:8 group, so both collapse to uniform and coincide to four decimals. At 
+
+8 sequences it sits marginally above Wanda ( 8.87 vs 8.84 ), as curvature statistics estimated from so few sequences are noisy; from 16 sequences onward the margin over the best baseline grows monotonically, reaching 0.67 at 128 .Table 1 . Perplexity under 4:8 semi-structured sparsity. Lower is better. 
+
+Model Method WikiText C4 PTB Avg. LLaMA-7B Magnitude [5] 16.83 22.85 2253.86 –SparseGPT [6] 8.60 10.78 104.79 41.39 Wanda [7] 8.57 11.23 82.92 34.24 OWL [17] 8.45 11.02 81.90 33.79 AlphaPruning [20] ‡ 8.58 11.30 120.12 46.67 LLM-Barber [21] ‡ 8.61 11.31 107.62 42.51 LSA [19] † 8.57 11.23 82.92 34.24 
+
+SGHS (ours) 7.85 10.01 81.76 33.20 
+
+LLaMA2-7B Magnitude [5] 16.32 34.08 164005.17 –SparseGPT [6] 8.47 10.78 130.00 49.75 Wanda [7] 8.07 11.05 141.61 53.58 OWL [17] 8.43 10.75 92.54 37.24 AlphaPruning [20] ‡ 8.59 11.30 83.66 34.52 LLM-Barber [21] ‡ 8.91 11.78 107.88 42.86 LSA [19] † 8.07 11.05 141.61 53.58 
+
+SGHS (ours) 7.67 9.89 93.13 36.90 
+
+> †
+
+The released LSA implementation yields per-layer ratios span-ning 0.08 on both models, narrower than the 0.125 step of a 4:8
+
+group, so every layer receives 4:8 and the realisation is the uni-form one: the row reproduces the Wanda entry by construction. DLP [18] collapses identically and is omitted as the older of the two. ‡From an earlier evaluation pipeline with a different PTB split (WikiText/C4 agree to < 0.01 /< 0.1); PTB and Avg. of these rows are comparable only among themselves. AlphaPrun-ing’s ratio span ( 0.16 ) survives the 1/M step and is realised as budget-preserving mixed N :8 at exactly 50% .
+
+Table 2 . Component ablation on LLaMA-7B. B: weight-level sparsity budgeting; γ: mask-coverage evidence; S: curvature saliency. 
+
+B γ S WikiText C4 PTB 
+
+✓ 7.90 10.15 110.79 
+
+✓ 9.54 11.88 146.00 
+
+✓ 9.34 11.49 117.32 
+
+✓ ✓ 8.11 10.12 93.55 
+
+✓ ✓ 8.01 10.06 81.32 
+
+✓ ✓ 9.29 11.46 122.30 
+
+✓ ✓ ✓ 7.85 10.04 81.06 
+
+3.5. Zero-shot Evaluation 
+
+Table 3 reports downstream accuracy on PIQA [26], Hel-laSwag [27], TruthfulQA [28] and ARC-Challenge. The proposed method is best on PIQA, HellaSwag and ARC-C for both models, with the widest margins on the two commonsense-inference tasks, which is consistent with denser patterns in high-sensitivity sub-blocks retaining the representations these tasks rely on. On TruthfulQA the spread is under two points with unstable ordering; we read that col-umn as inconclusive. 8 16 32 64 128 
+
+Calibration sequences 
+
+8910 
+
+> WikiText2 perplexity
+
+7.85 
+
+SparseGPT Wanda AlphaPruning LSA (= DLP) 
+
+SGHS (ours) 
+
+Fig. 2 . Calibration robustness on LLaMA-7B at 4:8, all meth-ods at exactly 50% sparsity. 
+
+Table 3 . Zero-shot accuracy (%) under 4:8 sparsity, 1000 samples per task, one evaluation harness. TQ: TruthfulQA (mc2). †LSA realises the uniform mask (Table 1); its row equals Wanda’s by construction. 
+
+Model Method PIQA HellaSwag TQ ARC-C LLaMA-7B Dense (reference) 79.16 76.21 34.07 44.70 SparseGPT [6] 73.93 64.56 33.73 35.92 Wanda [7] 74.48 63.97 35.55 34.98 AlphaPruning [20] 74.00 60.00 34.78 36.30 LLM-Barber [21] 75.20 59.70 35.39 33.50 LSA [19] † 74.48 63.97 35.55 34.98 
+
+SGHS (ours) 75.84 66.69 34.89 36.46 
+
+LLaMA2-7B Dense (reference) 79.10 76.01 38.97 46.24 SparseGPT [6] 74.37 65.60 35.84 37.80 Wanda [7] 74.21 64.20 35.68 38.05 AlphaPruning [20] 74.70 59.70 36.42 35.90 LLM-Barber [21] 74.50 58.90 37.05 35.40 LSA [19] † 74.21 64.20 35.68 38.05 
+
+SGHS (ours) 75.46 67.86 37.11 40.78 
+
+4. CONCLUSION 
+
+We presented a dynamic hybrid sparse pruning method that treats semi-structured pruning as a sensitivity redistribution problem under a global sparsity constraint. A weight-level sparsity budgeting mechanism converts the global target into matrix-specific budgets from curvature statistics, and a sub-block pattern selection strategy assigns heterogeneous N :M
+
+patterns inside each matrix from local saliency and mask-coverage evidence. The method preserves denser patterns where the model is most sensitive at an unchanged compres-sion target, improving over uniform-pattern and layerwise-allocation baselines on language modeling and zero-shot tasks. Budgeting is independent of the reconstruction step, so a joint sparsity–precision budget with quantization-aware objectives is a natural next step. 5. REFERENCES 
+
+[1] Hugo Touvron, Thibaut Lavril, Gautier Izacard, et al., “LLaMA: Open and efficient foundation language mod-els,” arXiv preprint arXiv:2302.13971 , 2023. [2] Connor Holmes, Minjia Zhang, Yuxiong He, et al., “NxMTransformer: Semi-structured sparsification for natural language understanding via ADMM,” Adv. Neu-ral Inf. Process. Syst. (NeurIPS) , vol. 34, pp. 1818– 1830, 2021. [3] Yann LeCun, John Denker, and Sara Solla, “Opti-mal brain damage,” Adv. Neural Inf. Process. Syst. (NeurIPS) , vol. 2, 1989. [4] Babak Hassibi and David Stork, “Second order deriva-tives for network pruning: Optimal brain surgeon,” Adv. Neural Inf. Process. Syst. (NeurIPS) , vol. 5, 1992. [5] Song Han, Jeff Pool, John Tran, et al., “Learning both weights and connections for efficient neural network,” 
+
+Adv. Neural Inf. Process. Syst. (NeurIPS) , vol. 28, 2015. [6] Elias Frantar and Dan Alistarh, “SparseGPT: Massive language models can be accurately pruned in one-shot,” in Proc. Int. Conf. Mach. Learn. (ICML) , 2023, pp. 10323–10337. [7] Mingjie Sun, Zhuang Liu, Anna Bair, et al., “A simple and effective pruning approach for large language mod-els,” in Proc. Int. Conf. Learn. Represent. (ICLR) , 2024. [8] Yingtao Zhang, Haoli Bai, Haokun Lin, et al., “Plug-and-play: An efficient post-training pruning method for large language models,” in Proc. Int. Conf. Learn. Rep-resent. (ICLR) , 2024. [9] Khang Nguyen Le, Ryo Sato, Dai Nakashima, et al., “OptiPrune: Effective pruning approach for every target sparsity,” in Proc. Int. Conf. Comput. Linguist. (COL-ING) , 2025, pp. 3600–3612. [10] Zhiren Gong, Zihao Zeng, Zijie Wang, et al., “CoCurve: Cross-module co-pruning curvature for training-free structured LLM pruning,” arXiv preprint arXiv:2607.17568 , 2026. [11] Palaash Goel, Ayan Sengupta, Akshay Nambi, et al., “Unifying depth and width pruning for LLMs via binary knapsack optimization,” arXiv preprint arXiv:2608.12953 , 2026. [12] Gongfan Fang, Hongxu Yin, Saurav Muralidharan, et al., “MaskLLM: Learnable semi-structured sparsity for large language models,” in Adv. Neural Inf. Process. Syst. (NeurIPS) , 2024. [13] Yan Sun, Qixin Zhang, Zhiyuan Yu, et al., “MaskPro: Linear-space probabilistic learning for strict (N:M)-sparsity on LLMs,” arXiv preprint arXiv:2506.12876 ,2025. [14] Ha Dinh, Xuan Duy Ta, Khoat Than, et al., “Reser-voir of importance: Learning semi-structured sparsity with differentiable subset sampling,” arXiv preprint arXiv:2608.23048 , 2026. [15] Liu Hanzuo, Chaofan Lin, Weixuan Sun, et al., “Sparse-Forge: Efficient semi-structured LLM sparsification via annealing of hessian-guided soft-mask,” arXiv preprint arXiv:2605.06402 , 2026. [16] Jaeseong Lee, Seung-won Hwang, and Samyam Rajb-handari, “SpenseGPT: Practical one-shot pruning en-abling sparse and dense GEMMs for LLM inference,” 
+
+arXiv preprint arXiv:2606.10445 , 2026. [17] Lu Yin, You Wu, Zhenyu Zhang, et al., “Outlier weighed layerwise sparsity (OWL): A missing secret sauce for pruning LLMs to high sparsity,” in Proc. Int. Conf. Mach. Learn. (ICML) , 2024. [18] Yuli Chen, Bo Cheng, Jiale Han, et al., “DLP: Dynamic layerwise pruning in large language models,” in Proc. Int. Conf. Mach. Learn. (ICML) , 2025. [19] Zhiguo Yang, Changjian Deng, Qinke Chen, et al., “LSA: Layer-wise sparsity allocation for large language model pruning based on minimal linear reconstruction error,” in Proc. Int. Conf. Learn. Represent. (ICLR) ,2026. [20] Haiquan Lu, Yefan Zhou, Shiwei Liu, et al., “Al-phaPruning: Using heavy-tailed self regularization the-ory for improved layer-wise pruning of large language models,” in Adv. Neural Inf. Process. Syst. (NeurIPS) ,2024, vol. 37. [21] Yupeng Su et al., “LLM-Barber: Block-aware rebuilder for sparsity mask in one-shot for large language mod-els,” in Proc. IEEE/ACM Int. Conf. Comput.-Aided De-sign (ICCAD) , 2025. [22] Haim Avron and Sivan Toledo, “Randomized algo-rithms for estimating the trace of an implicit symmetric positive semi-definite matrix,” Journal of the ACM , vol. 58, no. 2, pp. 1–34, 2011. [23] Stephen Merity, Caiming Xiong, James Bradbury, et al., “Pointer sentinel mixture models,” in Proc. Int. Conf. Learn. Represent. (ICLR) , 2017. [24] Colin Raffel, Noam Shazeer, Adam Roberts, et al., “Ex-ploring the limits of transfer learning with a unified text-to-text transformer,” Journal of Machine Learning Re-search , vol. 21, no. 140, pp. 1–67, 2020. [25] Mitch Marcus, Beatrice Santorini, and Mary Ann Marcinkiewicz, “Building a large annotated corpus of English: The Penn Treebank,” Computational Linguis-tics , vol. 19, no. 2, pp. 313–330, 1993. [26] Yonatan Bisk, Rowan Zellers, Ronan Le Bras, et al., “PIQA: Reasoning about physical commonsense in nat-ural language,” in Proc. AAAI , 2020. [27] Rowan Zellers, Ari Holtzman, Yonatan Bisk, et al., “HellaSwag: Can a machine really finish your sen-tence?,” in Proc. ACL , 2019. [28] Stephanie Lin, Jacob Hilton, and Owain Evans, “Truth-fulQA: Measuring how models mimic human false-hoods,” in Proc. ACL , 2022.

@@ -1,0 +1,187 @@
+Title: Geometry-Screened Refit-Aware Compression of ReLU Networks
+
+URL Source: https://arxiv.org/pdf/2612.03236v1
+
+Published Time: Thu, 03 Dec 2026 02:13:48 GMT
+
+Number of Pages: 6
+
+Markdown Content:
+# Geometry-Screened Refit-Aware Compression of ReLU Networks 
+
+Ravi Dhiman IMT School for Advanced Studies Lucca Lucca, Italy 
+
+Abstract . Width reduction of pretrained ReLU networks can remove functionally important activation boundaries, while repeated reconstruc-tion makes structure-aware compression expensive. We propose geometry-screened refit-aware merging: same-sign neurons are replaced by syn-thesized ReLU boundaries, candidates are shortlisted using activation-disagreement distortion, and merges are chosen through efficient post-refitting scores. A geometry-only variant provides faster compression. We derive exact local distortion and an overlap-dependent bound for simulta-neous merges. On 30 synthetic two-dimensional teachers at two width bud-gets, our main method GSRM attains mean RMSE 0.01603, outperforming five matched baselines including greedy feature selection (0.01757), with comparable measured compression time. 
+
+1 Introduction 
+
+Reducing network width without retraining a student model requires deciding which nonlinear features can be removed or combined without destroying the input–output map. Weight-magnitude pruning is inexpensive but ignores func-tional compensation; forward feature selection explicitly fits retained units, yet cannot create new nonlinear features. Merging offers a middle ground, but a useful method must determine both which boundaries to combine and how much error remains after reconstruction .For shallow ReLU networks, each neuron introduces an activation hyper-plane. The functional effect of combining two hyperplanes depends on their activation-disagreement region, not merely on weight-vector proximity. We ex-ploit this geometry to propose geometry-screened refit-aware merging (GSRM). The procedure constructs one replacement boundary from two same-sign neu-rons, screens candidate pairs by their exact local merging distortion, and se-lects among the shortlist by optimal empirical coefficient reconstruction. Alightweight geometry-only variant trades some accuracy for very low selection cost. Our contributions are: (i) an architecture-realizable boundary-synthesis rule with an exact characterization of local functional distortion; (ii) an overlap-dependent L2 bound for disjoint simultaneous merges, with an explicit distinc-tion between population and calibration refitting; and (iii) a fast, refit-aware selection implementation evaluated against five matched alternatives. Unlike methods that only discard teacher features, GSRM synthesizes new activation arXiv:2612.03236v1 [cs.LG] 2 Dec 2026 hyperplanes. We claim an empirical advantage in the stated shallow synthetic setting, not a guarantee of global optimality. 
+
+Related work. Compression includes pruning/quantization [6], data-free distil-lation [7], and structured channel removal [8, 9]. SparseGPT [10] and Wanda [11] focus on weight sparsity. Neuron Merging [1] compensates for removed units; LayerMerge [2] reduces depth. Model folding [3], projection-based folding [4], and inverse-activation merging [5] exploit other forms of redundancy. Unlike calibration-free folding, our approach uses calibration inputs to synthesize ReLU activation boundaries and score their post-refit error; no gradient-based training is required. 
+
+2 Architecture-realizable boundary merges 
+
+Consider a shallow ReLU network with scalar output, defined on Ω ⊂ Rd as 
+
+f (x) = a + b⊤x +
+
+> N
+
+X
+
+> i=1
+
+ciσ(ui(x)) , ui(x) = w⊤ 
+
+> i
+
+x − ti, (1) where σ(z) = max {0, z }. Our goal is to reduce the number of hidden neurons while approximately preserving the network function. To this end, we consider merging two neurons i and j whose output coefficients have the same sign, i.e., 
+
+cicj > 0. Let s = sign( ci) = sign( cj ). We replace their combined contribution with a single ReLU neuron, 
+
+ehij (x) = s σ (|ci|ui(x) + |cj |uj (x)) . (2) The replacement is directly representable within the original architecture, with coefficient ec = s(|ci| + |cj |), weight vector ew = ( |ci|wi + |cj |wj )/(|ci| + |cj |), and offset et = ( |ci|ti + |cj |tj )/(|ci| + |cj |). Thus, the merge requires no addi-tional optimization to construct and reduces the network width by one neuron, corresponding to d + 2 fewer parameters in (1). 
+
+Proposition 1 (Exact local distortion) . Put Ai(x) = |ci|ui(x) and Aj (x) = 
+
+|cj |uj (x). If hij = ciσ(ui) + cj σ(uj ), then 
+
+hij (x) − ehij (x) = s 1{AiAj <0} min {| Ai(x)|, |Aj (x)|} . (3) 
+
+In particular, the perturbation is supported on the activation-disagreement region 
+
+Dij = {x : ui(x)uj (x) < 0}.Proof. Positive homogeneity gives hij = s[σ(Ai)+ σ(Aj )] and ehij = sσ (Ai +Aj ). For like-signed arguments the difference vanishes. For Ai > 0 > A j , it equals 
+
+s[Ai − max(0 , A i + Aj )], which is s min( Ai, |Aj |); the other case is symmetric. □
+
+The identity clarifies both the benefit and the limitation of this merge: two units are combined exactly wherever their activation states agree; potentially large errors arise in disagreement regions where both conflicting preactivations have large magnitudes. For an input probability measure μ,
+
+∥hij − ehij ∥2 
+
+> L2(μ)
+
+=
+
+Z
+
+> Dij
+
+min {| ciui|, |cj uj |} 2 dμ. (4) 
+
+3 Overlap-dependent structural guarantee 
+
+Select K disjoint, same-sign neuron pairs M = {p1, . . . , p K }, with no neuron in more than one pair. Merge all pairs using (2), while retaining all other units and the original affine part. Let hM denote the resulting width-( N − K) network, and let dp = fp − efp be the signed discrepancy of pair p. Define the overlap multiplicity 
+
+κM = ess sup 
+
+> x∼μ
+
+X
+
+> p∈M
+
+1Dp (x). (5) 
+
+Proposition 2 (Geometry-dependent width-reduction bound) . For any proba-bility measure μ supported on Ω,
+
+∥f − hM∥2 
+
+> L2(μ)
+
+≤ κM
+
+X
+
+> p=( i,j )∈M
+
+Z
+
+> Dp
+
+min {| ciui|, |cj uj |} 2 dμ. (6) 
+
+If gM is the exact L2(μ) orthogonal projection of f onto the feature span of the merged network (including its affine features), then the same right-hand side also bounds ∥f − gM∥2
+
+> L2(μ)
+
+.Proof. Disjointness of the neuron pairs yields f − hM = P 
+
+> p∈M
+
+dp. Almost everywhere at most κM terms are nonzero. Pointwise Cauchy–Schwarz gives 
+
+| P 
+
+> p
+
+dp|2 ≤ κM
+
+P 
+
+> p
+
+|dp|2; integrate and use Proposition 1. The pre-refit function 
+
+hM lies in the merged feature span. Orthogonal projection minimizes squared 
+
+L2(μ) error over that span and cannot be worse than hM. □
+
+The bound is constructive: every admissible set M defines an actual smaller network. For disjoint disagreement regions κM = 1, the perturbations have disjoint supports and the pre-refit squared error equals the sum of their squared norms. In general 1 ≤ κM ≤ K for nontrivial merges, and the guarantee may be loose when many disagreement regions overlap. It is not an approximation ratio relative to an unrestricted width-( N − K) network. 
+
+Empirical versus population refitting. Let bμ denote the empirical measure on the calibration inputs. Least-squares refitting is projection in L2(bμ), not nec-essarily in L2(μ). Accordingly, Proposition 2 applies to the empirical error if its terms are evaluated under bμ. A bound measured on a separate evaluation grid only certifies the corresponding grid measure; it must not be presented as a continuous-domain certificate for an unseen distribution. This distinction is central to our experiments. 1 0 1     
+
+> x1
+> 1
+> 01
+> x2
+> ui= 0
+> uj= 0 |ci|ui+ | cj|uj= 0 Disagreement
+> Candidate pairs
+> same-sign units
+> Geometry screening
+> disagreement score
+> Refit-aware choice
+> projection score
+> Width reduction
+> 2 neurons 1
+
+Fig. 1: Geometry of a same-sign ReLU merge (left) and the proposed reduction procedure (right). Original activation lines are dashed/dotted; the black line is the synthesized boundary. Shading marks the activation-disagreement region, where the local merge error can be nonzero. 
+
+4 Geometry-screened refit-aware compression 
+
+Starting from the trained teacher, GSRM iteratively reduces the width by one. At every step it (1) enumerates same-sign pairs and computes their empirical local distortion using (4); (2) retains the q = 12 lowest-cost pairs; (3) constructs each synthesized boundary using (2) and scores its optimal coefficient recon-struction; and (4) applies and refits the lowest-error candidate. The held-out evaluation grid is never used in selection. Its geometry-only counterpart selects 
+
+N − r disjoint pairs once by the local score, synthesizes their boundaries and refits only once. Thus the variants share the construction but differ in their 
+
+selection objective and reconstruction budget. For any candidate retained/merged matrix B, the empirical refit objective is E(B) = min β ∥y − Bβ ∥22 = ∥(I − PB )y∥22, where PB = BB †. For multiple proposed replacements ϕ sharing retained features B, with v = ( I − PB )ϕ and 
+
+rB = ( I − PB )y, exact candidate scoring satisfies min  
+
+> β,γ
+
+∥y − Bβ − γϕ ∥22 = ∥rB ∥22 − ⟨rB , v ⟩2
+
+∥v∥22
+
+, (7) where the quotient vanishes for v = 0. This is a standard projection iden-tity. Our optimized implementation evaluates candidate replacements via a sin-gle shared normal-equation factorization of the current feature matrix, using the exact leave-two-out-and-in identity, with direct least-squares fallback for ill-conditioned systems. The selected candidate is subsequently refitted by stable least squares. The output width decreases by exactly one per operation. The geometry-based shortlist is heuristic and has no approximation ratio relative to all width-r students. Table 1: Mean evaluation-grid RMSE on 60 matched teacher–budget instances. All yield 4 r + 3 parameters from 123 teacher parameters. Lower is better.                 
+
+> Method Mean RMSE ↓Median RMSE ↓
+> Random subset (RS) .04390 .03536 Magnitude subset (Mag) .02205 .01971 Random matching (RM) .06519 .06394 Geometry-only (Geo) .02479 .02009 Teacher greedy (Greedy) .01757 .01637
+> GSRM (proposed) .01603 .01430
+
+5 Experiments 
+
+Controlled protocol and baselines. We evaluate width reduction of scalar-output, two-dimensional ReLU teachers ( N = 30) on [ −1, 1] 2. The three families have positive, independently signed, or approximately paired opposite-sign coeffi-cients. Teacher directions are unit-normalized, offsets are sampled in [ −0.7, 0.7], and coefficient magnitudes in [0 .25 , 1.4]. 10 seeds per family and target widths 
+
+r ∈ { 20 , 24 } give 60 matched teacher–budget settings. Each method uses the same 400 uniformly sampled calibration inputs, teacher function and indepen-dent 61 × 61 uniform evaluation grid. We report grid RMSE, not population error. The six methods are: random teacher-feature subset (RS), top-|ci| sub-set (Mag), random same-sign matching (RM), geometry-only matching (Geo), greedy forward teacher-feature selection with coefficient refitting (Greedy), and the proposed GSRM. All methods refit output and affine coefficients on identical calibration data; only GSRM and the matching methods synthesize new bound-aries. Final widths and parameter budgets are identical. Random baselines use fixed independent random seeds. 
+
+Approximation quality. GSRM yields the lowest overall mean and median grid RMSE (Table 1), improving mean RMSE over magnitude selection by 27 .3%, geometry-only merging by 35 .3%, and teacher greedy by 8 .75%. It improves on teacher greedy in 38/60 individual configurations, with lower family–width mean error in four of six groups; greedy remains better for independently signed teachers at both widths. Teacher-instance cluster bootstrap over the 30 inde-pendently generated teachers (two widths retained within each cluster) gives a percentile 95% interval of [ −.00281 , −.00026] for mean (GSRM minus Greedy) RMSE. 
+
+Computational cost and ablation. With single-threaded linear algebra, GSRM takes .03627 s versus .03634 s for greedy forward selection in the matched run: these should be regarded as comparable, not as evidence of a faster algorithm. Full least-squares candidate scoring takes .06300 s; shared-factorization scoring therefore reduces observed GSRM time by 42 .4% without changing the selected networks or RMSE. Geometry-only matching takes .00462 s, about 7 .8× faster than GSRM, at higher mean error. The simple magnitude and random-subset implementations are faster still (about .00031–.00041 s in a separate single-threaded run), illustrating the importance of presenting the accuracy–cost trade-off rather than claiming uniformly superior runtime. Timing comparisons across separate runs are descriptive and do not establish a matched-compute frontier. 
+
+What the theory certifies. Proposition 2 provides a valid bound for a fixed col-lection of disjoint same-sign merges and ideal projection in a specified L2(μ)space. The empirical GSRM algorithm instead updates coefficients and can-didate pairs sequentially. Its training objective is evaluated exactly by least-squares projection, but the batch overlap theorem is not a direct population-risk certificate for the final sequential student. 
+
+6 Discussion and conclusion 
+
+We presented GSRM, a geometry-screened refit-aware compression framework that reduces ReLU network width by synthesizing new activation boundaries rather than merely removing existing neurons. The framework offers two comple-mentary variants: geometry-only merging for computational efficiency and refit-aware merging for improved functional preservation. Across six evaluated meth-ods, GSRM achieves the lowest aggregate approximation error with competitive compression time. The theoretical analysis provides an exact characterization of local merging distortion and an overlap-dependent error bound, establishing a mathematical foundation for geometry-guided structural reduction. These re-sults demonstrate the effectiveness of combining activation-boundary geometry with reconstruction-aware selection for compressing shallow ReLU networks. 
+
+References

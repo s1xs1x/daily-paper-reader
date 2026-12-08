@@ -1,0 +1,3349 @@
+KLI-Quant: Task-Sensitive W4A4 Quantization for Diffusion Models via
+Decoupled Activation and Weight Error Control
+Mo Song1,*
+Sen Dong2,*
+Ruiliang Zhou2,*
+Zhijie Yang3
+Yan Wang4
+Yuanzhe Li5
+Qinqin Chen
+Jingyu Xin6
+Kang He2
+Chengru Song2,†
+Hayden Kwok-Hay So1
+1The University of Hong Kong
+2KlingAI Research
+3Peking University
+4Shanghai Jiao Tong University
+5Dalian University of Technology
+6University of Arizona
+*These authors contributed equally and share first authorship.
+†Corresponding author.
+BF16
+DeltaQuant
+LPIPS↓
+0.535
+SVDQ
+LPIPS↓
+0.539
+Ours
+LPIPS↓
+0.524
+Bioluminescent jellyfish floating through the ocean
+Magician pulling a rabbit from a black hat
+Figure 1. Four-step video generation on MiniMax-H3 Fast. KLI-Quant better preserves BF16 composition and details.
+Abstract
+Diffusion models have become the leading approach to high-
+fidelity image and video generation, but their large memory
+footprint and long sampling latency make deployment costly.
+Quantizing both weights and activations to 4 bits (W4A4)
+substantially reduces both, but makes generation quality
+hard to preserve. At this aggressive precision, keeping a
+small high-precision low-rank branch to absorb outliers, as
+in SVDQ, has proven effective. Such methods, however, still
+fall short for two reasons: their calibration objective, the
+layer output error, fails to reflect the error in the network
+output of the denoising step (the step output error), and
+their bypass allocation primarily targets weight reconstruc-
+tion rather than transmitted activation error. We propose
+KLI-Quant, a W4A4 post-training quantization framework
+for diffusion models that addresses both limitations. First,
+KLI-Quant weights the calibration objective by downstream
+sensitivity, estimated from a frozen full-precision model, so
+that the objective tracks the step output error rather than the
+layer output error. Second, it retains this low-rank bypass
+but regroups the deployed layer error into an activation term
+that depends on the bypass but not on residual quantization
+codes, and a weight term measured under quantized inputs.
+This grouping defines complementary targets for two-stage
+calibration, first allocating the bypass against activation
+error and then calibrating the residual weights under quan-
+tized inputs. We further provide efficient W4A4 kernels for
+the resulting two-branch layer. On MiniMax-H3, KLI-Quant
+achieves state-of-the-art video generation quality among the
+evaluated W4A4 methods, while achieving a 3.12× average
+GEMM speedup and a 1.93× end-to-end speedup over BF16.
+1. Introduction
+Diffusion models [17, 36] with transformer backbones
+(DiTs) [33] support high-quality image and video gener-
+ation [5, 9, 19, 31, 42], but repeatedly evaluating large net-
+works makes inference costly. Quantizing both weights and
+activations to 4 bits reduces storage and enables low-bit ma-
+trix multiplication. The difficulty is preserving the reference
+computation when both operands are rounded to a sparse nu-
+merical grid. Errors introduced throughout the denoiser can
+alter scene structure, fine details, and temporal consistency.
+High-precision low-rank bypasses offer a practical way
+to retain selected weight components while quantizing the
+1
+arXiv:2611.40827v1  [cs.CV]  30 Nov 2026
+
+
+remaining residual. SVDQ [22] introduces this layout for dif-
+fusion models, and DeltaQuant [24] and H-SVDQ [43] build
+on it. However, allocating the bypass primarily for weight
+reconstruction does not directly target the activation error
+transmitted through the residual. Our measurements show
+that activation error remains substantial even after resid-
+ual weight reconstruction improves (Sec. 3.3). The bypass
+receives unquantized inputs, so each weight component as-
+signed to it avoids direct exposure to activation quantization.
+Its limited capacity should therefore protect components that
+transmit consequential activation errors, rather than only
+those with large weight magnitude.
+Determining which errors are consequential requires
+more than a local reconstruction metric. Layer output errors
+of equal magnitude can produce different errors at the final
+output of a denoising step, depending on their directions and
+propagation through subsequent layers (Sec. 3.2). Reducing
+local error alone can thus spend precision on directions with
+limited downstream influence. Activation-error statistics
+identify where quantization is inaccurate, while downstream
+sensitivity identifies where that inaccuracy matters for the
+prediction. Together, they provide a criterion for allocating
+high-precision capacity according to the error it protects
+against.
+We propose KLI-Quant, a post-training quantization
+framework that assigns distinct roles to activation-error pro-
+tection and residual weight reconstruction (Fig. 3). Our error
+model separates the layer discrepancy into the activation
+error transmitted by the residual before weight quantiza-
+tion and the weight-reconstruction error evaluated under
+quantized inputs. The first contribution changes with bypass
+allocation but not with the residual codes. Once the bypass is
+fixed, the second gives a reconstruction target matched to the
+deployed residual branch. A shared downstream sensitivity
+metric connects both contributions to predicted denoising-
+step output error. This separation defines complementary
+optimization targets without requiring the two errors to be
+independent.
+KLI-Quant implements these targets in two stages. First,
+measured activation-error second moments and downstream
+sensitivity estimated from the frozen reference model guide
+a weighted low-rank allocation. After storing the bypass
+factors, we form the residual from those actual factors and
+keep the bypass fixed. Second, joint scale–code (JSC) cali-
+bration searches representable block scales and refines the
+associated 4-bit codes under the quantized-input distribution
+and the same downstream metric. Scales and codes must
+be considered together because each scale sets the grid for
+an entire block. Input correlations and downstream sensi-
+tivity also couple reconstruction decisions. JSC accounts
+for these dependencies through compensated construction,
+conditional refinement, and acceptance against the coupled
+objective. For deployment, a fused kernel accumulates the
+low-bit residual and BF16 rank-up correction in shared FP32
+registers, avoiding an intermediate output write and reload.
+Experiments compare methods adapted to the same
+NVFP4 format across image and video generators. KLI-
+Quant lowers LPIPS by 4.7–10.8% relative to the strongest
+compared baseline on HunyuanVideo and Wan2.2, and
+achieves the best PSNR and LPIPS among quantized meth-
+ods in all six Qwen-Image dataset/checkpoint settings. On
+MiniMax-H3 Fast, activation-term bypass allocation reduces
+four-step mean output MSE by 20.39% relative to weight-
+SVD allocation under the same G-weighted JSC residual
+calibration. The fused kernel achieves a 3.12-fold mean
+GEMM speedup over BF16 (Secs. 5 and F).
+Our contributions are as follows.
+• An error-control formulation that assigns high-precision
+capacity to transmitted activation error, using measured
+activation-error statistics and frozen-reference downstream
+sensitivity (Secs. 4.1 and 4.2.1).
+• JSC residual calibration that jointly selects representable
+scales and codes under deployed quantized inputs, re-
+taining input correlations and full downstream sensitivity
+(Sec. 4.2.2).
+• A fused implementation of the two-branch layer and evalu-
+ations of generation quality, reference-output fidelity, allo-
+cation efficiency, and execution latency (Secs. 4.3 and 5).
+2. Related work
+2.1. Compensation & downstream sensitivity
+Compensation preserves local outputs, while sensitivity
+weights downstream effects. GPTQ [13] compensates se-
+quential weight rounding using input-derived second-order
+information. GPTAQ [26] includes activation quantization
+and upstream drift. BRECQ [25] and PD-Quant [28] use
+diagonal Fisher-weighted block reconstruction and predic-
+tion differences, respectively. IO-SVD [1] combines input
+whitening with predictive-KL output weighting. Align, Then
+Correct [39] combines Fisher-weighted asymmetric low-rank
+alignment with remeasured natural-gradient correction of
+frozen quantized weights.
+Relative to GPTAQ, KLI-Quant allocates high-precision
+capacity to protect against activation error before residual
+compensation. Unlike IO-SVD, it targets activation error
+transmitted through a retained residual rather than dense-
+operator replacement. Unlike Align, Then Correct, it allo-
+cates the bypass before residual quantization and fixes it
+during calibration under the shared downstream metric.
+2.2. High-precision low-rank bypass
+Bypass-free
+approaches
+use
+outlier
+rescaling
+(SmoothQuant
+[47]),
+timestep-aware
+calibration
+(Q-
+Diffusion [23]), dynamic mixed-precision quantization
+(ViDiT-Q [55]), rotated auto-scaling with mixed precision
+2
+
+
+(DVD-Quant [27]), or salient data and sparse-token distilla-
+tion (S2Q-VDiT [12]). Low-rank corrections reconstruct
+weight error by truncated SVD (LoRC [50]), incorporate
+activation magnitudes (the L2QER variant of LQER [53]) or
+input autocorrelations (QERA [54]), or jointly fit quantized
+weights and the bypass (LRC [38]).
+SVDQ [22] uses weight-SVD allocation followed by
+GPTQ residual calibration. DeltaQuant [24] adds FP8 core
+tokens and 4-bit spatiotemporal differences. H-SVDQ [43]
+combines input-weighted SVD, Hessian deflation, bypass
+refitting, and diagonal grouped-range activation-noise mod-
+eling. KLI-Quant allocates the full weight using measured
+activation-error moments and downstream sensitivity, re-
+taining correlations and bias. Unlike QERA, it allocates
+before quantization; unlike LRC and H-SVDQ, it fixes the
+bypass during residual calibration. ARHQ [45] uses an
+activation-only allocation objective, with ARHQ-w further
+incorporating weight error. We derive complementary allo-
+cation and quantized-input residual calibration targets from
+the deployed W4A4 error, with measured interactions and
+residual-cost variation motivating their separation.
+2.3. Adaptive rounding and scale selection
+Rounding and scales jointly determine output reconstruc-
+tion. On a fixed grid, nearest rounding minimizes scalar
+error, not necessarily output error, because inputs combine
+individual errors. AdaRound [32] learns relaxed rounding,
+while FlexRound [20] learns division-based scaling. For
+NVFP4, Four Over Six [8] maps block maxima toward
+four or six. ScaleSearch [16] scores neighboring E4M3
+scales with nearest-rounded E2M1 codes by unweighted
+block error, H-Scale [51] adds diagonal input weighting,
+and OSFP4 [3] optimizes smoothing and scales through a
+multiplicative-dither model before discrete scale selection.
+KLI-Quant searches representable scales and conditionally
+refines codes without learned auxiliary rounding parameters.
+Full quantized-input correlations and downstream sensitiv-
+ity guide grouped proposals with exact coupled acceptance,
+beyond unweighted or diagonal scale scoring.
+3. Preliminaries and observations
+3.1. Preliminaries
+NVFP4 representation. NVFP4 stores values as 4-bit E2M1
+codes with an FP32 tensor scale T and an E4M3 scale Sb
+shared by each block of 16 consecutive elements [2]. For a
+block Vb of a tensor V with positive scale, direct rounding
+and reconstruction are
+qb = ΠE2M1
+ Vb
+TSb
+
+,
+Q(V )b = TSbqb,
+(1)
+where ΠE2M1 rounds to the nearest E2M1 value (maximum
+magnitude 6). In W4A4, weights are quantized offline and
+activations at inference.
+1×
+2×
+3×
+layer
+same dir.
+(a) Step output error per direction
+10−6
+10−4
+10−2
+Weight error term
+10−6
+10−4
+10−2
+Activation error term
+equal
+RTN
+GPTQ
+(b) Activation vs. weight error
+Figure 2. Two observations on MiniMax-H3 Fast.
+Low-rank bypass and quantized residual. SVDQ [22]
+splits a layer weight W into a high-precision rank-r bypass
+L = BA and a residual R = W −L quantized to R4. With
+N input tokens in X, the deployed layer computes
+bY = XL⊤+ X4R⊤
+4 ,
+(2)
+where X4 = Qact(X). Only the residual branch runs in
+W4A4.
+3.2. Observation 1: error direction matters
+Reconstruction-based calibration treats layer output errors
+of equal size as equally costly. On the four-step MiniMax-
+H3 Fast [31], we split the output space of a layer into 16
+orthogonal subspaces and inject a Gaussian error of the same
+energy into each in turn, then measure the step output error,
+the MSE of the step’s output relative to BF16 (18 layers, 4
+prompts, all 4 steps; Sec. A.8). In Fig. 2a, the most and least
+harmful directions of a layer differ by up to 4.4× (median
+1.75×), against at most 1.2× when one direction is repeated
+with new random values. An unweighted reconstruction loss
+cannot separate these directions, which motivates weighting
+the layer objective by the step output error (Sec. 4.1).
+3.3. Observation 2: activation error persists
+SVDQ [22] bounds the layer output error E = XW ⊤−bY
+using ∆X = X −X4 and ∆R = R −R4:
+∥E∥F = ∥X∆⊤
+R + ∆XR⊤
+4 ∥F ≤∥X∆⊤
+R∥F + ∥∆XR⊤
+4 ∥F ,
+(3)
+and allocates a weight-SVD bypass after smoothing [47]. On
+rank-64 SVDQ (24 held-out prompts; Sec. A.8), we measure
+activation-only error ∆XR⊤and weight-only error X∆⊤
+R
+by quantizing only the residual-branch input or residual,
+respectively. The errors are comparable with RTN (median
+ratio 1.0, Fig. 2b). GPTQ [13] reduces weight-only error
+by a median 4.9×, while activation-only error is unchanged
+and larger in 97% of the evaluated layers. The unquantized
+bypass can reduce this activation error, motivating activation-
+aware allocation (Sec. 4.1).
+3
+
+
+4. Method
+4.1. Downstream-weighted error decomposition
+For a layer of the form Eq. (2) with weight W ∈Ro×d,
+calibration inputs X ∈RN×d, and a bypass L = BA of
+fixed rank r (A ∈Rr×d, B ∈Ro×r), the layer output error
+is E = XW ⊤−bY ∈RN×o.
+Downstream weighting. Equal layer output errors in
+different output directions cause unequal step output errors
+(Sec. 3.2), so we weight E by its effect on the step output
+error. Let f ∈Rm be the output of the frozen reference
+model at the current denoising step and δf its change caused
+by E, so that the step output error is ∥δf∥2
+2/m. Let e⊤
+t be
+row t of E, Jt the Jacobian from the layer output of token t
+to f, and Gt = J⊤
+t Jt/m. First-order linearization, omission
+of cross-token and cross-layer interactions, and replacing
+Gt by its average ¯G over calibration inputs and tokens give
+(Sec. A.1)
+∥δf∥2
+2
+m
+≈
+X
+t
+e⊤
+t Gtet ≈
+X
+t
+e⊤
+t ¯Get,
+(4)
+with t over the tokens of the step. We estimate ¯G with Gaus-
+sian probes at the reference output: for ξ ∼N(0, Im/m),
+the vector–Jacobian product gt = J⊤
+t ξ satisfies Eξ[gtg⊤
+t ] =
+Gt, so averaging gtg⊤
+t over calibration inputs, tokens, and
+probes estimates ¯G without bias. We normalize per layer to
+G = ( ¯G/α+ρIo)/(1+ρ) with α = tr( ¯G)/o and ρ = 10−4,
+so that G ≻0. Summing Eq. (4) over the calibration inputs
+and dividing by their total token count N gives the surrogate
+J = 1
+N
+X
+t
+e⊤
+t Get = 1
+N ∥EG1/2∥2
+F .
+(5)
+Error decomposition. The bypass receives the unquan-
+tized input, so XL⊤cancels in E. Adding and subtracting
+X4R⊤splits the remainder exactly into an activation term
+and a weight term,
+E = XR⊤−X4R⊤
+4 = ∆XR⊤
+| {z }
+Eact
++ X4∆⊤
+R
+| {z }
+Ewt
+.
+(6)
+The activation term depends on the bypass through R =
+W −L and not on R4. The weight term is the residual error
+under the input X4 that the residual branch receives. In the
+grouping of Eq. (3), by contrast, the activation term ∆XR⊤
+4
+changes with R4 during residual calibration (Sec. A.2).
+Substituting Eq. (6) into Eq. (5) and expanding the square
+gives
+J = Jact(L) + Jwt(L, R4) + J×,
+Jact(L) = ∥G1/2(W −L)H1/2
+∆X∥2
+F ,
+Jwt(L, R4) = ∥G1/2(R −R4)H1/2
+X4 ∥2
+F ,
+(7)
+where, as in GPTQ [13], each term is weighted by the
+Hessian of its input, H∆X = ∆⊤
+X∆X/N and HX4 =
+X⊤
+4 X4/N. The signed cross term J× is small: on MiniMax-
+H3 Fast it is −0.78% of J and negative in 309 of the 312
+linear layers (Sec. A.3). Dropping it gives the calibration
+objective
+min
+rank(L)≤r
+R4∈QW4(L)
+Jact(L) + Jwt(L, R4),
+(8)
+where QW4(L) is the set of NVFP4 reconstructions of R =
+W −L at a fixed tensor scale.
+4.2. Two-stage optimization
+The two terms of Eq. (8) remain coupled through R = W −
+L. We separate them with the following assumption.
+Assumption 1 (Bypass-dominated activation term). Across
+bypasses L of the same rank, the attainable weight cost
+ΦW(L) = minR4∈QW4(L) Jwt(L, R4) changes much less
+than Jact(L).
+A low-rank bypass does not generally capture the element-
+wise NVFP4 rounding pattern of the residual, so it changes
+the weight term mainly through the residual energy. Across
+the rank-64 bypasses evaluated on MiniMax-H3 Fast, the
+achieved weight cost varies a median 0.05 times as much
+as the activation cost (Sec. 5.3). This observation motivates
+the two-stage optimization: Stage 1 constructs L = BA
+for Jact, and Stage 2 forms R = W −BA from the stored
+factors and calibrates R4 for Jwt (Sec. A.4).
+4.2.1. Stage 1: task-sensitive allocation
+Stage 1 solves minrank(L)≤r ∥G1/2(W −L)H1/2
+∆X∥2
+F . The
+right metric prioritizes input directions where activation
+quantization is inaccurate, and the left metric weights their
+downstream consequences. Define the linear map F(M) =
+G1/2MH1/2
+∆X, which weights a matrix by both metrics. Be-
+cause F is linear, F(W −L) = F(W) −F(L) and
+Jact(L) = ∥F(W) −F(L)∥2
+F .
+(9)
+Here F(W) is fixed, and F(L) has rank at most r because
+L does, so Jact(L) is the error of a rank-r approximation
+of F(W). Let F(W) = P
+k σkukv⊤
+k be its singular value
+decomposition with σ1 ≥σ2 ≥· · · , and Ur = [u1, . . . , ur].
+By the Eckart–Young theorem, Jact(L) ≥P
+k>r σ2
+k, with
+equality when F(L) keeps the r largest singular values of
+F(W) and their singular vectors,
+F(L) =
+Xr
+k=1 σkukv⊤
+k = UrU ⊤
+r F(W).
+(10)
+For exact leading singular vectors Ur, choose
+B = G−1/2Ur,
+A = U ⊤
+r G1/2W.
+(11)
+4
+
+
+Layer 1
+Block 1 … N
+…
+Denoiser
+Output
+G'
+𝒥!
+…
+…
+Layer ℓ
+𝒥ℓ
+Gℓ
+…
+Downstream Error Modeling: 𝓙𝓵=
+𝟏
+𝐍
+𝐄𝓵𝐆𝓵
+𝟏/𝟐
+𝐅
+𝟐
+g!,#
+g!,#g!,#
+$
+f
+X
++
+Y
+R
+A
+B
+E = XW# −(Y = XR# −X$R$
+# = ΔXR# + X$ R −R$ #
+E123
+E43
+Local Error
+Layer 1
+Layer ℓ
+2.700
+0.300
+1.803
+0.197
+0
+1
+2
+3
+0.375
+2.125
+0
+1
+2
+0.306
+1.694
+Sensitivity
+Weighted Error
+Probes ξ~
+𝒩(0, I%/m)
+Bypass Deploy
+Eℓ
+E!
+W = R + BA
+B = G!"
+#U$ A = U$%G
+"
+#W
+1
+2
+Decouple Errors
+E
+No R₄ dependence
+E&'# unchanged (L fixed)
+1
+2
+G'/9
+G'/9
+E123G
+'
+9
+E43G
+'
+9
+min
+(&)* + ,(
+G
+-
+. W −L H/0
+-
+.
+1
+.
+Task-Sensitive Allocation
+×
+×
+G"/#
+H'(
+"/#
+F
+W
+1. Weighted transform
+U
+Σ
+V%
+×
+×
+SVD
+2. Rank-r select
+U$ Σ$
+V$%
+× ×
+3. Allocation
+×
+B
+A
+σⱼ²(F)
+r
+⋯
+Retained
+Discarde
+d
+1
+R, X₄, T fixed
+Scale–code search
+Full-row acceptance
+E4M3
+E2M1
+q₀
+s₋
+s₀
+s₊
+1 × 16
+⋯
+R
+HX4
+R4
+R4
+Joint Scale-Code Calibration
+…
+…
+min
+3,4
+G
+-
+. R −R5 H0)
+-
+.
+1
+.
+2
+G"/#
+ℓ6 𝑛𝑒𝑤< ℓ6(𝑜𝑙𝑑)
+Figure 3. Overview of KLI-Quant. Left: objective modeling and error decomposition. Right: the two-stage method.
+Algorithm 1 Joint scale–code (JSC) calibration
+Require: R, G, HX4, group size ng, tolerance τ
+1: S ←absmax block scales; q ←nearest codes
+2: repeat
+▷pass k = 0, 1, . . .
+3:
+for each group I of ng rows, in sequence do
+4:
+for each row i ∈I, in parallel do
+5:
+˜Ri ←shifted target by Eq. (14)
+6:
+for each block b of row i, left to right do
+7:
+for scale s within 2 E4M3 steps of Si,b do
+8:
+round on grid s, compensated if k = 0
+9:
+refine its codes by coordinate descent
+10:
+end for
+11:
+keep the (s, qi,b) with the lowest cost
+12:
+if k = 0: correct later columns by Eq. (13)
+13:
+end for
+14:
+end for
+15:
+accept rows greedily by exact ∆Jwt < 0
+16:
+end for
+17: until relative decrease of Jwt per pass < τ
+In exact arithmetic, these factors attain the bound and give
+a global minimizer (Sec. A.5). In practice, we approximate
+Ur per layer by randomized subspace iteration with bounded
+Rayleigh–Ritz enhancement and store A, B in deployment
+precision, so the exact minimum is not guaranteed. We
+recompute R = W −BA from the stored factors. Only
+G ≻0 is inverted, so H∆X may be singular. The metrics are
+absorbed into A, B and add no inference cost.
+4.2.2. Stage 2: joint scale–code calibration
+With A, B fixed, Stage 2 quantizes R = W −BA in the
+format of Eq. (1) with T fixed. Each block scale Si,b sets the
+grid of its 16 codes qi,b, so JSC calibration optimizes both,
+min
+q,S Jwt =
+G1/2(R −R4)H1/2
+X4
+2
+F .
+(12)
+Compensated rounding.
+Because HX4 couples the
+input columns, nearest rounding does not minimize the
+weighted error of a row. Compensated rounding, introduced
+by GPTQ [13], quantizes a working row V block by block
+from left to right. Once block b is set to bR4,b, the later
+columns V>b absorb its error by least squares,
+V>b ←V>b −(Vb −bR4,b) U −1
+H,bbUH,b,>b,
+(13)
+where UH is upper triangular with U ⊤
+HUH = (HX4+λdI)−1
+and damping λd > 0.
+Row targets. G couples the rows of ∆R = R −R4.
+Fixing all rows except i and completing the square gives
+Jwt = gii∥˜Ri −R4,i∥2
+HX4 + Ci,
+˜Ri = Ri +
+1
+gii
+X
+j̸=i gij∆R,j,
+(14)
+where ∆R,j is row j of ∆R, gij are the entries of G, ∥u∥2
+H =
+uHu⊤, and Ci does not depend on R4,i (Sec. A.6). Each
+row is thus fitted to a target shifted by the current errors of
+the other rows, so that it partly offsets them.
+Search. In the first pass of Algorithm 1, every scale
+candidate is rounded by compensated rounding from V =
+˜Ri and scored under the damped HX4. Later passes score the
+same candidates by the exact change of the row cost under
+the undamped HX4. Rows of a group are searched in parallel
+without seeing each other’s new changes, so changes that
+each lower their own row cost can still raise Jwt together.
+We therefore accept them greedily by the exact change of
+Jwt, so it never increases (Secs. A.6 and A.7).
+4.3. Kernel optimization
+For efficient deployment, we implement a fused kernel for
+the two-branch layer.
+5
+
+
+Load warp
+A/B+SF K0
+A/B+SF K1
+A/B+SF K2
+BF16 R32
+tileK128, R32
+FP4 K0
+FP4 K1
+FP4 K2
+D/L1(R32)
+tileK128, R128
+R0-31
+R32-63 R64-95 96-127
+⋯
+FP32 Register Accumulator (Shared by FP4 and BF16 MMA)
+FP4 K0 FP4 K1 ⋯FP4 KN
+R0-31
+FP4 K0 FP4 K1
+FP4 KN
+Compute warp
+Rank-aware Tile Arrangement
+Shared Load/Compute Pipeline
+FP4 Stages
+Rank Stages (BF16 D/L1)
+Each BF16 rank tile fills one released A/B stage 
+stage order
+FP4 MMA A/B with Block Scales
+BF16 MMA D/L1
+Acc + Epilogue
+All Fused
+R-stages = R / (tileK / 4)
+No partial Y written/read
+Y
+Figure 4. Fused NVFP4 residual and BF16 rank-up GEMM.
+Shared FP32 accumulator. The warp-specialized ker-
+nel fuses the NVFP4 residual GEMM with the BF16 rank-
+up correction (Fig. 4). Both compute phases update one
+FP32 register accumulator, avoiding intermediate output traf-
+fic to high-bandwidth memory. With both contributions in
+common accumulator units, one FP32 scale–bias epilogue
+precedes BF16 conversion.
+Tile partitioning and layout. A dedicated data-loading
+warp streams FP4 operands and block scales through a multi-
+stage shared-memory ring. After the residual reduction loop,
+released stages hold BF16 rank-reduced activations D and
+output factor L1 (figure notation). Each BF16 tile fills one
+stage with tileK/4 rank columns, appending r/(tileK/4)
+stages for ranks divisible by tileK/4. Autotuning jointly
+selects tile shape, tileK, and operand orientation. Swaps for
+narrow output tiles apply to both compute phases, preserving
+their shared accumulation layout.
+5. Experiments
+5.1. Experimental setup
+Models and baselines.
+We evaluate the video models
+HunyuanVideo-13B, Wan2.1-14B, Wan2.2-A14B, MiniMax-
+H3 with 50 steps and MiniMax-H3 Fast with 4 steps [11, 31],
+and the image model Qwen-Image [34] with 50 steps
+or 4 steps (Qwen-Image-Lightning V2.0 adapter [10]).
+The baselines are RTN, ViDiT-Q [55], S2Q-VDiT [12],
+DeltaQuant [24], SVDQ [13, 22], H-SVDQ [43], and GP-
+TAQ [26]. SVDQ and GPTAQ allocate the bypass by weight
+SVD and then calibrate the residual with GPTQ and GP-
+TAQ, respectively. All methods use the same NVFP4 weight
+and activation format, and low-rank methods use rank-64
+bypasses. These are our adaptations to a common format,
+not the published configurations.
+Evaluation. Videos are scored with EvalCrafter and
+VBench [18, 29], and images on MJHQ, sDCI, and En-
+glish LongText-Bench [14, 21, 41]. Each quantized output
+is paired with the BF16 output from the same prompt and
+initial noise, which is the reference for PSNR, SSIM, and
+LPIPS. In the tables, S.C., A.Q., and I.Q. are the VBench
+Top
+Next Rand. Ours
+0
+0.1
+0.2
+Error term (%)
+Activation error term
+Weight error term (RTN)
+Weight error term (JSC)
+(a) Bypass error terms
+1
+2
+4
+8 16 32 64128
+Bypass rank
+0.4
+0.5
+0.6
+0.7
+Step output error
+SVD
+P2
+P4
+P8
+P16
+P24
+(b) Rank and probes
+Figure 5. Error terms, bypass rank, and probe count.
+subject consistency, aesthetic quality, and imaging quality,
+CLIP, VQA, and Flow abbreviate CLIPSIM, VQA(Avg),
+and ∆FSCore, Reward and Acc. are ImageReward and Tex-
+tAcc, and bold marks the best quantized result. Across all
+experiments, we use 25% of the data for calibration and
+the remaining 75% for evaluation. Protocols and metric
+definitions are in Secs. B and C.
+5.2. Results
+Video generation. On HunyuanVideo and Wan2.2 (Tab. 1),
+KLI-Quant is best among quantized methods in 10 of the
+12 quality and fidelity comparisons and in all six VBench
+comparisons. It lowers LPIPS by 4.7–10.8% relative to the
+strongest baseline on each model. The exceptions are PSNR
+and SSIM on Wan2.2, where S2Q-VDiT is higher. Addi-
+tional Wan2.1-14B results appear in Tab. 5. On MiniMax-H3
+(Tab. 2), KLI-Quant is best in all six metrics with 50 steps
+and in four with 4 steps. On MiniMax-H3 Fast, ViDiT-Q
+has the highest CLIPSIM and SVDQ the lowest flow-score
+deviation. Figures 1 and 6 and Sec. E show paired examples.
+Image generation.
+On Qwen-Image with 4 steps
+(Tab. 3), KLI-Quant is best in all 11 quantized comparisons.
+Its LongText-Bench TextAcc is 91.837%, 0.375 percentage
+points below BF16. With 50 steps (Tab. 10), KLI-Quant is
+best in 9 of the 11, including PSNR and LPIPS on every
+dataset, and SVDQ leads in sDCI CLIP-T and ImageReward.
+Figure 7 shows one 4-step example per dataset, and Sec. E
+gives more.
+Language models. On Qwen3-8B (Sec. D), KLI-Quant
+leads quantized methods on 8 of 9 metrics, reaching 72.53%
+MMLU-Pro accuracy (SVDQ: 64.16%; BF16: 74.94%) and
+9.732 WikiText-2 perplexity (BF16: 9.730).
+Kernel performance.
+Across 14 GEMM shapes, the
+fused kernel with the rank-64 BF16 bypass has a latency of
+1.00–1.15× that of a direct W4A4 GEMM without the by-
+pass in tuned CUTLASS (1.04–1.24× against cuBLASLt),
+and it is 3.12× faster than BF16 on average. GEMM and
+end-to-end latencies appear in Sec. F.
+5.3. Ablation studies and analysis
+Ablation. Table 4 independently removes one component
+from the full method on MiniMax-H3 Fast (rank 64; four-
+step mean step output error). Replacing JSC with GPTQ
+retains the G-weighted activation-term allocation; remov-
+6
+
+
+Table 1. Video generation results on HunyuanVideo-13B and Wan2.2-A14B.
+HunyuanVideo-13B/Wan2.2-A14B
+VBench
+Method
+CLIPSIM↑
+VQA(Avg)↑
+∆FSCore↓
+PSNR↑
+SSIM↑
+LPIPS↓
+S.C.↑
+A.Q.↑
+I.Q.↑
+BF16
+0.194 / 0.203
+81.23 / 87.39
+–
+–
+–
+–
+98.15 / 97.37
+69.01 / 68.48
+72.42 / 75.62
+ViDiT-Q
+0.157 / 0.153
+72.79 / 76.62
+1.326 / 1.486
+14.74 / 14.79
+0.467 / 0.415
+0.535 / 0.572
+93.67 / 91.57
+62.70 / 63.45
+64.15 / 68.94
+S2Q-VDiT
+0.174 / 0.165
+74.97 / 83.33
+0.795 / 0.976
+18.77 / 18.26
+0.613 / 0.552
+0.306 / 0.278
+95.80 / 94.66
+65.10 / 67.13
+67.83 / 73.81
+DeltaQuant
+0.183 / 0.179
+78.46 / 83.63
+0.656 / 0.438
+18.87 / 17.45
+0.605 / 0.482
+0.367 / 0.347
+96.06 / 96.35
+66.89 / 66.69
+69.38 / 73.52
+SVDQ
+0.163 / 0.150
+73.61 / 77.30
+1.453 / 1.317
+15.29 / 15.63
+0.496 / 0.436
+0.502 / 0.549
+91.78 / 93.28
+62.95 / 64.37
+65.67 / 70.09
+H-SVDQ
+0.181 / 0.172
+76.56 / 82.10
+0.831 / 0.762
+19.13 / 17.62
+0.643 / 0.507
+0.325 / 0.351
+95.49 / 95.21
+66.10 / 65.79
+68.36 / 72.13
+GPTAQ
+0.182 / 0.179
+78.07 / 84.84
+1.003 / 0.717
+18.75 / 17.10
+0.620 / 0.493
+0.371 / 0.416
+94.17 / 94.98
+66.66 / 66.34
+69.02 / 72.93
+Ours
+0.192 / 0.196
+79.89 / 86.79
+0.437 / 0.244
+20.88 / 18.13
+0.678 / 0.531
+0.273 / 0.265
+97.43 / 96.86
+68.35 / 67.90
+71.54 / 74.88
+Table 2. Video generation results on MiniMax-H3 and MiniMax-H3 Fast.
+MiniMax-H3 base, 50 steps
+Method
+PSNR↑
+SSIM↑
+LPIPS↓
+CLIP↑
+VQA↑
+Flow↓
+BF16
+–
+–
+–
+0.2004
+68.67
+–
+RTN
+12.36
+0.5411
+0.485
+0.2011
+61.74
+0.926
+ViDiT-Q
+12.94
+0.5522
+0.487
+0.2003
+62.52
+1.276
+S2Q-VDiT
+9.55
+0.3684
+0.692
+0.1901
+39.15
+3.364
+DeltaQuant
+14.21
+0.5759
+0.419
+0.2010
+65.77
+0.577
+SVDQ
+14.04
+0.5734
+0.418
+0.2023
+65.87
+0.629
+H-SVDQ
+14.26
+0.5865
+0.410
+0.1994
+65.26
+0.737
+GPTAQ
+14.03
+0.5799
+0.413
+0.2014
+66.87
+0.767
+Ours
+14.55
+0.5871
+0.396
+0.2029
+67.33
+0.397
+MiniMax-H3 Fast, 4 steps
+Method
+PSNR↑
+SSIM↑
+LPIPS↓
+CLIP↑
+VQA↑
+Flow↓
+BF16
+–
+–
+–
+0.1922
+64.15
+–
+RTN
+12.60
+0.4107
+0.610
+0.1923
+61.94
+0.749
+ViDiT-Q
+13.24
+0.4299
+0.591
+0.1934
+61.93
+0.661
+S2Q-VDiT
+12.60
+0.4306
+0.649
+0.1871
+48.02
+2.728
+DeltaQuant
+13.95
+0.4562
+0.535
+0.1897
+63.12
+0.456
+SVDQ
+13.87
+0.4517
+0.539
+0.1909
+63.27
+0.401
+H-SVDQ
+13.75
+0.4464
+0.546
+0.1915
+63.71
+0.546
+GPTAQ
+13.98
+0.4559
+0.546
+0.1917
+63.01
+0.474
+Ours
+14.12
+0.4640
+0.524
+0.1922
+64.50
+0.502
+Table 3. Image generation results on Qwen-Image with 4 steps.
+MJHQ
+sDCI
+LongText-Bench
+Method
+PSNR↑
+LPIPS↓
+CLIP-T↑
+Reward↑
+PSNR↑
+LPIPS↓
+CLIP-T↑
+Reward↑
+PSNR↑
+LPIPS↓
+Acc.↑
+BF16
+–
+–
+29.421
+1.360
+–
+–
+26.463
+1.292
+–
+–
+92.212
+RTN
+15.50
+0.348
+29.042
+1.284
+14.39
+0.361
+26.216
+1.261
+12.84
+0.364
+90.635
+ViDiT-Q
+15.08
+0.308
+28.627
+1.232
+14.08
+0.358
+26.136
+1.259
+10.07
+0.531
+83.812
+S2Q-VDiT
+12.29
+0.540
+28.565
+1.249
+11.95
+0.561
+25.783
+1.249
+10.49
+0.575
+84.324
+SVDQ
+15.62
+0.296
+29.346
+1.281
+14.52
+0.345
+26.296
+1.262
+12.87
+0.341
+90.599
+H-SVDQ
+15.83
+0.290
+29.266
+1.306
+14.53
+0.330
+26.451
+1.316
+12.70
+0.353
+91.373
+GPTAQ
+15.73
+0.293
+29.143
+1.259
+14.60
+0.328
+26.319
+1.299
+12.71
+0.352
+89.637
+Ours
+16.47
+0.282
+29.811
+1.341
+15.05
+0.308
+26.603
+1.339
+12.95
+0.334
+91.837
+Table 4. Independent component ablations on MiniMax-H3 Fast.
+Bypass L
+Sensitivity
+Residual
+Step Output
+Error↓
+SSIM↑
+LPIPS↓
+Act. term
+G
+JSC
+0.09736
+0.4640
+0.524
+Act. term
+G
+GPTQ
+0.1046
+0.4601
+0.522
+Act. term
+G = I
+JSC
+0.1159
+0.4583
+0.531
+Weight SVD
+G
+JSC
+0.1223
+0.4517
+0.539
+ing sensitivity sets G = I in both allocation and JSC; re-
+placing activation-term allocation with weight SVD retains
+G-weighted JSC. Relative to these variants, the full method
+lowers step output error by 6.9%, 16.0%, and 20.4%, respec-
+tively. It achieves the highest SSIM (0.4640); the GPTQ
+variant has slightly lower LPIPS (0.522 vs. 0.524). The sep-
+arate rank-128 comparison of complete methods also gives
+KLI-Quant the lowest step output error at every step (Fig. 8).
+Activation and weight error reduction. Figure 5a splits
+the layer output error into the activation term and the weight
+term of Eq. (7) on 36 layers, for four rank-64 bypasses:
+weight-SVD directions 1–64 (the SVDQ choice), 65–128,
+64 randomly selected weight-SVD directions, and the Stage 1
+bypass. Each bar is the median over layers of a G-weighted
+term divided by ∥G1/2WH1/2
+X4 ∥2
+F . With the SVDQ bypass
+and RTN residuals, the two terms are about equal (0.151%
+and 0.150%), as in Sec. 3.3. Each stage of KLI-Quant lowers
+the term it targets. Stage 1 lowers the activation term in
+all 36 layers, to 0.056%, at least 2.7× below the weight-
+SVD bypasses. JSC lowers the weight term about 7× from
+RTN, to 0.021–0.023%. Across the alternative bypasses, the
+achieved weight cost varies a median 0.05 times as much
+as the activation cost, supporting Assumption 1 for these
+candidates. JSC uses HX4 and the full downstream metric
+G.
+Bypass rank and probe count. Figure 5b varies the rank
+from 1 to 128 and the number of probes for G from 2 to
+24 (P2–P24) at step 2. Only the residual input is 4-bit, so
+the layer output error is the activation term ∆X(W −L)⊤.
+Task-sensitive allocation has a lower step output error than
+unweighted SVD in 39 of 40 matched-rank comparisons (all
+except rank 1, P8). At rank 64, every probe setting is 5.89–
+7.59% below SVD at rank 128. The probe count matters less
+than the rank: the five settings differ by 1.8% at rank 64 and
+5.2% at rank 128, with no consistent gain from more probes.
+We use rank 64 and two probes (details in Sec. B.2).
+7
+
+
+BF16
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 6. MiniMax-H3 Fast: a bear wearing a red scarf sits beside a person in a theater. Columns show frames 1, 32, 63, 93, and 124.
+BF16
+ViDiT-Q
+SVDQ
+H-SVDQ
+GPTAQ
+S2Q-VDiT
+Ours
+MJHQ-5000
+sDCI
+LongText-Bench (English)
+Figure 7. Qwen-Image with 4 steps.
+6. Conclusion
+KLI-Quant performs W4A4 post-training quantization for
+diffusion models by weighting layer output error according
+to its effect on step output error. Its decomposition separates
+activation and weight terms: bypass allocation targets acti-
+vation error, while JSC calibrates residual block scales and
+4-bit codes under quantized inputs. Against seven W4A4
+baselines in the same NVFP4 format, KLI-Quant leads most
+quality and fidelity comparisons across the evaluated models.
+Over BF16, the fused kernels give 3.12× average GEMM
+and 1.93× end-to-end speedups on MiniMax-H3.
+8
+
+
+LLM Usage Statement
+OpenAI Codex was used to assist with manuscript writing
+and editing, literature and citation checks, figure-generation
+scripts, LaTeX preparation, and the implementation and de-
+bugging of experimental code. The tool provided editable
+text and code drafts and suggestions across these activities.
+The authors made the final research decisions and take full
+responsibility for the paper’s content, methods, experimental
+results, citations, and claims.
+References
+[1] Ali Abbasi, Chayne Thrash, Haoran Qin, Hamed Pirsi-
+avash, and Soheil Kolouri. IO-SVD: Input-output whitened
+SVD for adaptive-rank LLM compression. arXiv preprint
+arXiv:2605.15626, 2026.
+[2] Eduardo Alvarez, Omri Almog, Eric Chung, Simon Layton,
+Dusan Stosic, Ronny Krashinsky, and Kyle Aubrey. Introduc-
+ing NVFP4 for efficient and accurate low-precision inference.
+NVIDIA Technical Blog, 2025.
+[3] Neriah Ben David, Ori Meir, and Or Ordentlich. OSFP4:
+Joint optimization of diagonal smoothing and block scales
+for NVFP4 quantization. arXiv preprint arXiv:2610.08231,
+2026.
+[4] Yonatan Bisk, Rowan Zellers, Ronan Le Bras, Jianfeng Gao,
+and Yejin Choi. PIQA: Reasoning about physical common-
+sense in natural language. In Proceedings of the AAAI Con-
+ference on Artificial Intelligence, pages 7432–7439, 2020.
+[5] Black Forest Labs.
+FLUX.
+https://github.com/
+black-forest-labs/flux, 2024.
+[6] Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom
+Kwiatkowski, Michael Collins, and Kristina Toutanova.
+BoolQ: Exploring the surprising difficulty of natural yes/no
+questions. In Proceedings of the 2019 Conference of the North
+American Chapter of the Association for Computational Lin-
+guistics: Human Language Technologies, pages 2924–2936,
+2019.
+[7] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish
+Sabharwal, Carissa Schoenick, and Oyvind Tafjord. Think
+you have solved question answering? Try ARC, the AI2
+reasoning challenge. arXiv preprint arXiv:1803.05457, 2018.
+[8] Jack Cook, Junxian Guo, Guangxuan Xiao, Yujun Lin, Keith
+Wyss, Mahdi Nazemi, Asit Mishra, Carlo del Mundo, Tij-
+men Blankevoort, and Song Han. Four over six: More accu-
+rate NVFP4 quantization with adaptive block scaling. arXiv
+preprint arXiv:2512.02010, 2025. Revised May 2026.
+[9] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim En-
+tezari, Jonas M¨uller, Harry Saini, Yam Levi, Dominik Lorenz,
+Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn,
+Zion English, and Robin Rombach. Scaling rectified flow
+transformers for high-resolution image synthesis. In Pro-
+ceedings of the 41st International Conference on Machine
+Learning, 2024.
+[10] Xiangyu Fan, Zesong Qiu, Fanzhou Wang, Peng Gao, and
+Lei Yang. Qwen-Image-Lightning, 2025.
+[11] FastVideo Team. 4-step preview v1 Dense/Data-Free: Model
+card. Hugging Face, 2026.
+[12] Weilun Feng, Haotong Qin, Chuanguang Yang, Xiangqi Li,
+Han Yang, Yuqi Li, Zhulin An, Libo Huang, Michele Magno,
+and Yongjun Xu. S2Q-VDiT: Accurate quantized video diffu-
+sion transformer with salient data and sparse token distillation.
+In Advances in Neural Information Processing Systems, 2025.
+[13] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Al-
+istarh. GPTQ: Accurate post-training quantization for genera-
+tive pre-trained transformers. In The Eleventh International
+Conference on Learning Representations, 2023.
+[14] Zigang Geng, Yibing Wang, Yeyao Ma, Chen Li, Yongming
+Rao, Shuyang Gu, Zhao Zhong, Qinglin Lu, Han Hu, Xi-
+aosong Zhang, Linus, Di Wang, and Jie Jiang. X-Omni: Rein-
+forcement learning makes discrete autoregressive image gen-
+erative models great again. arXiv preprint arXiv:2507.22058,
+2025.
+[15] Roger Grosse and James Martens. A Kronecker-factored
+approximate Fisher matrix for convolution layers. In Pro-
+ceedings of the 33rd International Conference on Machine
+Learning, pages 573–582. PMLR, 2016.
+[16] Tanmaey Gupta, Hayden Prairie, Xiaoxia Wu, Reyna Ab-
+hyankar, Qingyang Wu, Austin Silveria, Pragaash Ponnusamy,
+Jue Wang, Ben Athiwaratkun, Leon Song, Tri Dao, Daniel Y.
+Fu, and Chris De Sa. Search your block floating point scales!
+arXiv preprint arXiv:2605.12464, 2026.
+[17] Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffu-
+sion probabilistic models. In Advances in Neural Information
+Processing Systems, pages 6840–6851, 2020.
+[18] Ziqi Huang, Yinan He, Jiashuo Yu, Fan Zhang, Chenyang
+Si, Yuming Jiang, Yuanhan Zhang, Tianxing Wu, Qingyang
+Jin, Nattapol Chanpaisit, Yaohui Wang, Xinyuan Chen, Limin
+Wang, Dahua Lin, Yu Qiao, and Ziwei Liu. VBench: Com-
+prehensive benchmark suite for video generative models. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 21807–21818, 2024.
+[19] Weijie Kong, Qi Tian, Zijian Zhang, Rox Min, Zuozhuo Dai,
+Jin Zhou, Jiangfeng Xiong, Xin Li, Bo Wu, Jianwei Zhang,
+et al. HunyuanVideo: A systematic framework for large video
+generative models. arXiv preprint arXiv:2412.03603, 2024.
+[20] Jung Hyun Lee, Jeonghoon Kim, Se Jung Kwon, and Dong-
+soo Lee. FlexRound: Learnable rounding based on element-
+wise division for post-training quantization. In Proceedings
+of the 40th International Conference on Machine Learning,
+pages 18913–18939. PMLR, 2023.
+[21] Daiqing Li, Aleks Kamko, Ehsan Akhgari, Ali Sabet, Linmiao
+Xu, and Suhail Doshi. Playground v2.5: Three insights to-
+wards enhancing aesthetic quality in text-to-image generation.
+arXiv preprint arXiv:2402.17245, 2024.
+[22] Muyang Li, Yujun Lin, Zhekai Zhang, Tianle Cai, Xiuyu
+Li, Junxian Guo, Enze Xie, Chenlin Meng, Jun-Yan Zhu,
+and Song Han. SVDQuant: Absorbing outliers by low-rank
+components for 4-bit diffusion models. In The Thirteenth
+International Conference on Learning Representations, 2025.
+[23] Xiuyu Li, Yijiang Liu, Long Lian, Huanrui Yang, Zhen
+Dong, Daniel Kang, Shanghang Zhang, and Kurt Keutzer.
+Q-Diffusion: Quantizing diffusion models. In Proceedings of
+the IEEE/CVF International Conference on Computer Vision,
+pages 17535–17545, 2023.
+9
+
+
+[24] Xingyang Li, Samuel Tesfai, Zhekai Zhang, Haocheng Xi,
+Shuo Yang, Lvmin Zhang, Yufei Sun, Kelly Peng, Maneesh
+Agrawala, Ion Stoica, Kurt Keutzer, Jun-Yan Zhu, Song Han,
+Yujun Lin, and Muyang Li. DeltaQuant: 4-bit video diffusion
+models with spatiotemporal delta smoothing. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 43578–43588, 2026.
+[25] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu,
+Qi Zhang, Fengwei Yu, Wei Wang, and Shi Gu. BRECQ:
+Pushing the limit of post-training quantization by block re-
+construction. In International Conference on Learning Rep-
+resentations, 2021.
+[26] Yuhang Li, Ruokai Yin, Donghyun Lee, Shiting Xiao, and
+Priyadarshini Panda. GPTAQ: Efficient finetuning-free quan-
+tization for asymmetric calibration. In Proceedings of the
+42nd International Conference on Machine Learning, pages
+36690–36706. PMLR, 2025.
+[27] Zhiteng Li, Hanxuan Li, Junyi Wu, Kai Liu, Haotong Qin,
+Linghe Kong, Guihai Chen, Yulun Zhang, and Xiaokang
+Yang. DVD-Quant: Data-free video diffusion transformers
+quantization. In International Conference on Learning Rep-
+resentations, 2026.
+[28] Jiawei Liu, Lin Niu, Zhihang Yuan, Dawei Yang, Xinggang
+Wang, and Wenyu Liu. PD-Quant: Post-training quantization
+based on prediction difference metric. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 24427–24437, 2023.
+[29] Yaofang Liu, Xiaodong Cun, Xuebo Liu, Xintao Wang, Yong
+Zhang, Haoxin Chen, Yang Liu, Tieyong Zeng, Raymond
+Chan, and Ying Shan. EvalCrafter: Benchmarking and eval-
+uating large video generation models. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 22139–22149, 2024.
+[30] Stephen Merity, Caiming Xiong, James Bradbury, and
+Richard Socher. Pointer sentinel mixture models. In In-
+ternational Conference on Learning Representations, 2017.
+[31] MiniMax.
+MiniMax-H3:
+An open omni-modal video
+generation model.
+https : / / huggingface . co /
+MiniMaxAI/MiniMax-H3, 2026.
+[32] Markus Nagel, Rana Ali Amjad, Mart Van Baalen, Christos
+Louizos, and Tijmen Blankevoort. Up or down? Adaptive
+rounding for post-training quantization. In Proceedings of the
+37th International Conference on Machine Learning, pages
+7197–7206. PMLR, 2020.
+[33] William Peebles and Saining Xie. Scalable diffusion models
+with transformers. In Proceedings of the IEEE/CVF Inter-
+national Conference on Computer Vision, pages 4195–4205,
+2023.
+[34] Qwen Team. Qwen-Image: Model card. Hugging Face, 2025.
+[35] Colin Raffel, Noam Shazeer, Adam Roberts, Katherine Lee,
+Sharan Narang, Michael Matena, Yanqi Zhou, Wei Li, and
+Peter J. Liu. Exploring the limits of transfer learning with a
+unified text-to-text transformer. Journal of Machine Learning
+Research, 21(140):1–67, 2020.
+[36] Robin Rombach, Andreas Blattmann, Dominik Lorenz,
+Patrick Esser, and Bj¨orn Ommer. High-resolution image
+synthesis with latent diffusion models. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 10684–10695, 2022.
+[37] Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula,
+and Yejin Choi.
+WinoGrande: An adversarial Winograd
+schema challenge at scale. In Proceedings of the AAAI Con-
+ference on Artificial Intelligence, pages 8732–8740, 2020.
+[38] Meyer Scetbon and James Hensman. Low-rank correction for
+quantized LLMs. arXiv preprint arXiv:2412.07902, 2024.
+[39] Seobin Song, Geonho Lee, Janghwan Lee, and Jungwook
+Choi. Align, then correct: Training-free two-stage low-rank
+compensation for extremely quantized large language models.
+arXiv preprint arXiv:2610.08164, 2026.
+[40] Zachary Teed and Jia Deng. RAFT: Recurrent all-pairs field
+transforms for optical flow. In European Conference on Com-
+puter Vision, pages 402–419, 2020.
+[41] Jack Urbanek,
+Florian Bordes,
+Pietro Astolfi,
+Mary
+Williamson, Vasu Sharma, and Adriana Romero-Soriano.
+A picture is worth more than 77 text tokens: Evaluating
+CLIP-style models on dense captions. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 26700–26709, 2024.
+[42] Wan Team, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao,
+Chen-Wei Xie, et al. Wan: Open and advanced large-scale
+video generative models. arXiv preprint arXiv:2503.20314,
+2025.
+[43] Shiwen Wang, Pengxiang Zhao, and Xiaoming Yuan. Deflat-
+ing the hessian: Rank-4 W4A4 quantization for multimodal
+diffusion transformers. arXiv preprint arXiv:2610.11315,
+2026.
+[44] Yubo Wang, Xueguang Ma, Ge Zhang, Yuansheng Ni,
+Abhranil Chandra, Shiguang Guo, Weiming Ren, Aaran Arul-
+raj, Xuan He, Ziyan Jiang, et al. MMLU-Pro: A more robust
+and challenging multi-task language understanding bench-
+mark. In Advances in Neural Information Processing Systems
+Datasets and Benchmarks Track, 2024.
+[45] YiFeng Wang, Zhun Sun, Hakaze Cho, Linlin Wang, and
+Keisuke Sakaguchi. Activation residual hessian quantization
+for low-bit large language model inference. In Findings of the
+Association for Computational Linguistics: IJCNLP-AACL
+2026, pages 2613–2627. Association for Computational Lin-
+guistics, 2026.
+[46] Haoning Wu, Erli Zhang, Liang Liao, Chaofeng Chen, Jing-
+wen Hou, Annan Wang, Wenxiu Sun, Qiong Yan, and Weisi
+Lin. Exploring video quality assessment on user generated
+contents from aesthetic and technical perspectives. In Pro-
+ceedings of the IEEE/CVF International Conference on Com-
+puter Vision, pages 20144–20154, 2023.
+[47] Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien
+Demouth, and Song Han. SmoothQuant: Accurate and effi-
+cient post-training quantization for large language models. In
+Proceedings of the 40th International Conference on Machine
+Learning, pages 38087–38099. PMLR, 2023.
+[48] Jiazheng Xu, Xiao Liu, Yuchen Wu, Yuxuan Tong, Qinkai
+Li, Ming Ding, Jie Tang, and Yuxiao Dong. ImageReward:
+Learning and evaluating human preferences for text-to-image
+generation. arXiv preprint arXiv:2304.05977, 2023.
+10
+
+
+[49] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan
+Hui, et al.
+Qwen3 technical report.
+arXiv preprint
+arXiv:2505.09388, 2025.
+[50] Zhewei Yao, Xiaoxia Wu, Cheng Li, Stephen Youn, and
+Yuxiong He. Exploring post-training quantization in LLMs
+from comprehensive study to low rank compensation. In
+Proceedings of the AAAI Conference on Artificial Intelligence,
+pages 19377–19385, 2024.
+[51] Hao Yu, Zheng Li, Dayiheng Liu, and Jianwei Zhang. H-
+Scale: Hessian-guided scale refinement for NVFP4 sub-byte
+LLM inference. arXiv preprint arXiv:2608.28113, 2026.
+[52] Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and
+Yejin Choi. HellaSwag: Can a machine really finish your
+sentence? In Proceedings of the 57th Annual Meeting of the
+Association for Computational Linguistics, pages 4791–4800,
+2019.
+[53] Cheng Zhang, Jianyi Cheng, George Anthony Constantinides,
+and Yiren Zhao. LQER: Low-rank quantization error re-
+construction for LLMs. In Proceedings of the 41st Interna-
+tional Conference on Machine Learning, pages 58763–58779.
+PMLR, 2024.
+[54] Cheng Zhang, Jeffrey T. H. Wong, Can Xiao, George A. Con-
+stantinides, and Yiren Zhao. QERA: an analytical framework
+for quantization error reconstruction. In The Thirteenth Inter-
+national Conference on Learning Representations, 2025.
+[55] Tianchen Zhao, Tongcheng Fang, Haofeng Huang, Enshu
+Liu, Rui Wan, Widyadewi Soedarmadji, Shiyao Li, Zinan
+Lin, Guohao Dai, Shengen Yan, et al. ViDiT-Q: Efficient and
+accurate quantization of diffusion transformers for image and
+video generation. In The Thirteenth International Conference
+on Learning Representations, 2025.
+11
+
+
+KLI-Quant: Task-Sensitive W4A4 Quantization for Diffusion Models via
+Decoupled Activation and Weight Error Control
+Supplementary Material
+A. Appendix: derivations and implementation
+details
+This appendix gives the derivations for Sec. 4.1, the analysis
+of the two stages in Sec. 4.2, and the formulas and numerical
+details of the Stage 2 procedure (Algorithm 1) to our Kit for
+Lean Inference quantization method.
+A.1. Downstream sensitivity
+This section details the three approximations behind Eq. (4).
+We treat f as a flattened vector, write yt ∈Ro for the layer
+output of token t, and set Jt = ∂f/∂yt. We collect each
+layer’s input X from the frozen reference model, so the cali-
+bration objective omits changes to X caused by quantizing
+preceding layers.
+First-order linearization. Keeping the first-order term of
+a Taylor expansion around the reference computation gives
+δf ≈
+X
+t
+Jtet.
+(A.1)
+Cross-token and cross-layer interactions. Squaring the
+linearized response gives
+1
+m
+
+X
+t Jtet
+
+2
+2 =
+X
+t
+e⊤
+t Gtet + 1
+m
+X
+t̸=t′
+e⊤
+t J⊤
+t Jt′et′.
+(A.2)
+We keep the per-token terms and omit interactions between
+distinct tokens, and likewise between layers. Token mixing
+downstream and shared weight errors can make these inter-
+actions nonzero; omitting them makes a layer-wise channel
+metric tractable.
+Averaged sensitivity. Replacing the token-dependent Gt
+by the common metric ¯G, the second step of Eq. (4), neglects
+the statistical dependence between Gt and ete⊤
+t . This sepa-
+ration of sensitivity from error statistics follows the factored
+curvature model of convolutional K-FAC [15], where activa-
+tion and derivative statistics are factored and spatial deriva-
+tive correlations are neglected. Figure A.1 tests whether the
+resulting frozen layer metric predicts which equal-energy
+perturbations at a single token most affect the denoiser out-
+put.
+Normalization. Both stages are invariant to a positive
+rescaling of G, so the normalization by α = tr( ¯G)/o only
+sets the relative size of the regularizer ρ.
+A.2. Two exact error decompositions
+Both decompositions start from the residual-branch error
+E = XR⊤−X4R⊤
+4 . Applied to the residual R, the proof of
+Proposition 4.1 in SVDQuant [22] adds and subtracts XR⊤
+4 ,
+giving
+E = X(R −R4)⊤+ (X −X4)R⊤
+4 = X∆⊤
+R + ∆XR⊤
+4 .
+(A.3)
+Adding and subtracting X4R⊤gives our decomposition,
+E = (X −X4)R⊤+ X4(R −R4)⊤= ∆XR⊤+ X4∆⊤
+R.
+(A.4)
+Both identities are exact. They assign the mixed product
+∆X∆⊤
+R to different terms.
+With the bypass and calibration inputs fixed, updating
+R4 also changes the activation term ∆XR⊤
+4 in Eq. (A.3). In
+Eq. (A.4), Stage 1 fixes the activation term ∆XR⊤when
+it selects the bypass L and hence R = W −L. Stage 2
+can then calibrate R4 against the weight error X4∆⊤
+R on
+the quantized inputs the residual branch receives. The in-
+teraction between the two terms in the squared objective is
+examined in Sec. A.3.
+A.3. The activation–weight interaction
+Expanding the square in Eq. (5) with E = Eact + Ewt gives
+the cross term J× of Eq. (7),
+J× = 2
+N
+
+EactG1/2, EwtG1/2
+F = 2 tr
+ GRH∆XX4∆⊤
+R
+
+,
+(A.5)
+with H∆XX4 = ∆⊤
+XX4/N. The first two terms are nonneg-
+ative, and the signed J× measures how the two error sources
+reinforce or cancel. The expansion requires no independence
+or zero-mean assumption about rounding. We drop J× be-
+cause it is small in our measurements. Fitting it would also
+reward a weight error that opposes the activation error on
+the calibration inputs.
+Measured cross term. For each linear layer of MiniMax-
+H3 Fast (G64/P2), we average the signed cross term J× and
+the total objective J in Eq. (7) separately over 52 prompts
+and all four denoising steps. The ratio of these means ranges
+from −1.25% to +0.60% across the 312 layers and is nega-
+tive in 309 of them. The aggregate cross term is −0.78% of
+the total objective.
+Applying Cauchy–Schwarz to the inner product in
+Eq. (A.5) gives
+J ≤
+ p
+Jact +
+p
+Jwt
+2.
+(A.6)
+For fixed component energies, the bound is attained when
+the two G-weighted errors point in the same direction.
+12
+
+
+A.4. Separating the two stages
+Let L1 minimize Jact and let L⋆minimize Jact(L) +
+ΦW(L), the objective Eq. (8) after minimizing over R4.
+Since Jact(L1) ≤Jact(L⋆),
+Jact(L1) + ΦW(L1) ≤Jact(L⋆) + ΦW(L⋆)
++
+
+ΦW(L1) −ΦW(L⋆)
+
+.
+(A.7)
+With exact minimization in both stages, Eq. (A.7) bounds
+the objective gap by the difference in attainable weight costs
+at L1 and L⋆.
+To assess Assumption 1, we compared the Stage 1 by-
+pass with each of the three rank-64 weight-SVD bypasses
+in Fig. 5a, using the same JSC procedure for all four. In all
+36 layers, the bypass selected by Jact still had the lowest
+measured Jact + Jwt among the four candidates. The 0.05
+ratio in Sec. 5.3 is the median over layers of the weight-cost
+range divided by the activation-cost range among the three
+weight-SVD bypasses alone, whereas here we compare each
+of those bypasses directly with the Stage 1 choice. Across
+the 108 comparisons, the absolute change in achieved weight
+cost was a median of 0.63% of the activation-cost reduction,
+with a maximum of 31.3%. In a separate MiniMax-H3 Fast
+measurement (Sec. A.3), the signed activation–weight inter-
+action was −0.78% of the total weighted objective in aggre-
+gate. This does not establish that including the interaction
+would preserve the bypass ordering in each layer.
+A.5. Optimality of the allocation
+This argument assumes exact leading singular vectors and
+exact arithmetic. Symmetric positive-semidefinite square
+roots make each metric enter once after squaring: if H∆X =
+V diag(κ)V ⊤with κ ≥0, then H1/2
+∆X = V diag(√κ)V ⊤.
+Hence, with F(M) = G1/2MH1/2
+∆X, tr(GMH∆XM ⊤) =
+∥F(M)∥2
+F for any M. With M = W −L this is Jact(L),
+and linearity of F gives Eq. (9). Write Fr = UrU ⊤
+r F(W)
+for the target in Eq. (10). For any L with rank(L) ≤r,
+the matrix F(L) has rank at most r, so Jact(L) is at least
+the best rank-r approximation error ∥F(W) −Fr∥2
+F =
+P
+k>r σ2
+k (Eckart–Young). The factors in Eq. (11) give
+F(BA) = Fr and attain this bound. Because UrU ⊤
+r is an
+orthogonal projection, Fr and F(W) −Fr have zero Frobe-
+nius inner product, so the loss also equals ∥F(W)∥2
+F −
+∥U ⊤
+r F(W)∥2
+F , which needs only Ur.
+If H∆X is invertible, F is a rank-preserving bijection,
+so for σr > σr+1 the minimizer is unique and equals
+G−1/2FrH−1/2
+∆X
+= BA. If H∆X is singular, the condition
+F(L) = Fr fixes L only on the range of H∆X. The mini-
+mizer is then not unique, and BA is still one. Computing
+BA inverts only G ≻0, so a singular Hessian causes no
+obstruction. Positive rescaling of either metric leaves Ur
+and BA unchanged, so H∆X may be divided by its mean
+diagonal during the solve.
+A.6. Stage 2 procedure and row coupling
+Let ∆i = Ri −R4,i denote row i of ∆R, and set Ψ = G∆R.
+With G ≻0 and H = HX4 ⪰0, the weight cost is
+Jwt =
+X
+i,j
+gij∆iH∆⊤
+j .
+(A.8)
+Shifted target. Holding the other rows fixed, the terms
+involving row i are gii∆iH∆⊤
+i + 2∆iHc⊤
+i , where ci =
+P
+j̸=i gij∆j. Since gii > 0, completing the square gives
+gii∆iH∆⊤
+i + 2∆iHc⊤
+i = gii
+∆i + ci
+gii
+
+2
+H −ciHc⊤
+i
+gii
+,
+(A.9)
+The last term is constant in R4,i, so the shifted target in
+Eq. (14) is ˜Ri = Ri + ci/gii. Since Ψi = gii∆i + ci, we
+compute it as ˜Ri = R4,i + Ψi/gii.
+Row groups. Each pass visits the row groups in sequence.
+At the start of a group I, we form all its shifted targets from
+the current Ψ and search its rows in parallel (Sec. A.7).
+Exact group acceptance (line 15). Let δi = Rnew
+4,i −R4,i
+be the change proposed for row i relative to the start of the
+group. Applying any subset A ⊆I of these feasible updates
+replaces ∆i by ∆i −δi for i ∈A. Expanding Eq. (A.8)
+about the start of the group gives
+∆Jwt(A) =
+X
+i∈A
+ai +
+X
+i,j∈A
+i̸=j
+gij δiHδ⊤
+j ,
+ai = gii δiHδ⊤
+i −2 δiHΨ⊤
+i .
+(A.10)
+Here ai is the change in Jwt for row i alone. Starting with
+K = ∅, we consider rows in nondecreasing order of ai and
+add i to K if its marginal change is negative,
+ai + 2
+X
+j∈K
+gij δiHδ⊤
+j < 0.
+(A.11)
+Summing the accepted increments shows that a nonempty K
+strictly lowers Jwt. An empty set leaves the cost unchanged.
+The update Ψ ←Ψ −G:,KδK preserves Ψ = G∆R for the
+next group.
+Termination (line 17). Calibration stops if a pass accepts
+no row or the relative decrease in Jwt over the pass falls
+below τ.
+Cost. A pass visits ⌈o/ng⌉groups. Scoring their pro-
+posals uses the products δiH and the pairwise terms in
+Eq. (A.10). The dense updates of Ψ cost O(o2d) per pass in
+the worst case.
+A.7. Calibration details
+Initialization. To estimate H = HX4, we quantize each
+complete calibration input tensor before sampling tokens.
+We initialize the calibration proxy P to the residual R and
+obtain R4 by absmax scaling and nearest-code rounding
+(Eq. (1)). The tensor scale T stays fixed.
+13
+
+
+Block scoring (lines 8–11). Let d0 be the reconstruction
+of block b in row i on entry to the block. For a candidate
+reconstruction d with Γ = d −d0, the change in the block
+score is
+∆f = fi,b(d) −fi,b(d0) = −2⟨Γ, h0⟩+ ΓMΓ⊤, (A.12)
+where M and h0 depend on the pass. For each candidate
+scale, we score the initial reconstruction, then refine its codes
+in forward and reverse order. The sweep starts at that re-
+construction with h = h0 −ΓM. Changing reconstructed
+coordinate j by δj gives the score change and, upon accep-
+tance, the update
+∆fj = −2δjhj + δ2
+j Mjj,
+h ←h −δjMj,:.
+(A.13)
+Each coordinate takes the feasible code with the largest de-
+crease if one exists. The lowest-scoring state among the in-
+coming block and all initial and refined candidates becomes
+the tentative block reconstruction.
+Construction (k = 0). We initialize the working target
+V ←˜RI for each row group I. At block entry, the current
+target Vi,b and the layer’s damped factor UH give
+M = (U ⊤
+H,bbUH,bb)−1,
+h0 = (Vi,b −d0)M. (A.14)
+For each scale, we round Vi,b in order, compensating the
+remaining coordinates within the block. After selecting the
+block reconstruction, we propagate its error to the remaining
+columns of V using Eq. (13).
+Refinement (k ≥1). Each candidate scale requantizes the
+same incoming block proxy Pi,b. The shifted target ˜Ri is
+fixed at group entry. The tentative row bR4,i includes earlier
+block updates in input order, with d0 = bR4,i,b at entry to the
+current block. Using the undamped H, we set
+M = Hbb,
+h0 = ( ˜Ri −bR4,i)H:,b.
+(A.15)
+With the other rows fixed, changing this block changes Jwt
+by gii∆f. In both phases, the completed row proposals are
+accepted or rejected by the group rule in Sec. A.6.
+A.8. Observation details
+Observation 1. We test six linear projections in each of
+blocks 30, 35, and 40. For each layer, prompt, and step, we
+group the eigenvectors of Y ⊤Y for the BF16 layer output
+Y into 16 equal-sized sets in descending eigenvalue order.
+We map the same Gaussian coefficients into each subspace
+in turn, scaling the perturbation to match the layer’s direct
+NVFP4 rounding error energy for that prompt and step.
+For each subspace, we take the geometric mean of the
+step output MSE over four prompts and four steps. Each
+layer curve in Fig. 2a shows these 16 values relative to their
+geometric mean, with angular position indicating within-
+layer response rank. Permuting subspace labels within each
+prompt and step gives p < 0.01 in 17 of 18 layers. To assess
+repeatability, we rank the 16 eigenvalue groups by response
+in each half of a prompt split. The per-layer Spearman
+correlation between halves, averaged over two splits, has a
+median of 0.80 across layers.
+Predicting downstream impact.
+On held-out FastH3
+prompts, we compare the ranking predicted by frozen Gℓ
+with the video post-head MSE measured against the unper-
+turbed teacher at the same state. At one uniformly sampled
+token per case, we test eight left singular vectors of WH1/2
+∆X
+spaced evenly in rank across its stable spectrum. Neither
+the token nor the directions are chosen using Gℓor the mea-
+sured error. Each realized BF16 output change d matches a
+common squared norm within 0.5%. The teacher ranks by
+d⊤Gℓd/∥d∥2
+2, while local order ranks the same directions
+by singular value.
+1
+2
+3
+4
+5
+6
+7
+8
+Predicted sensitivity rank (1 = highest)
+0.9
+1.0
+1.1
+1.2
+1.3
+1.4
+Step-output MSE / case mean
+Up/gate
+Down
+Does teacher sensitivity predict error?
+Worst direction in the predicted top two
+Projection
+Teacher G
+Local order
+Uniform
+G − local [95% CI], pp
+MLP up/gate
+36.7%
+38.2%
+25.0%
+−1.5  [−4.4, +1.5]
+MLP down
+40.5%
+32.1%
+25.0%
++8.4  [+5.8, +10.9]
+Paired 95% intervals resample whole prompts.  pp = percentage points.
+Figure A.1. Step output MSE by predicted sensitivity rank.
+At each predicted rank, we divide the MSE of that direc-
+tion by the mean over all eight directions in the same case,
+then average over steps, blocks, and prompts. The top-two
+hit rate is the fraction of eligible cases in which either of the
+two highest-ranked directions yields the largest measured
+MSE. We resample whole prompts 10,000 times to obtain
+95% percentile intervals: pointwise for the curves and paired
+for differences in hit rates.
+For up/gate, the first choice of Gℓproduces 1.292× the
+case-average MSE, but its top two do not outperform local
+order. For down, the second choice causes the largest mean
+error. Even so, the top two predicted by Gℓcontain the
+worst direction in 40.5% of cases versus 32.1% for local
+order, a gain of 8.4 percentage points (paired 95% interval:
+5.8–10.9).
+Observation 2. For each of the 312 linear layers, we
+compute both coordinates in Fig. 2b by dividing the four-
+step sum of squared activation-only or weight-only errors by
+the corresponding four-step BF16 layer output energy, then
+averaging the ratios over 24 prompts. Using BF16 input X
+gives the weight-only error X∆⊤
+R, while the W4A4 weight
+term in Eq. (6) uses the quantized input and equals X4∆⊤
+R.
+14
+
+
+Table 5. Additional video generation results on Wan2.1-14B.
+VBench
+Method
+CLIPSIM↑
+VQA(Avg)↑
+∆FSCore↓
+PSNR↑
+SSIM↑
+LPIPS↓
+S.C.↑
+A.Q.↑
+I.Q.↑
+BF16
+0.192
+90.79
+–
+–
+–
+–
+97.32
+68.78
+75.47
+ViDiT-Q
+0.150
+63.11
+1.875
+15.70
+0.623
+0.310
+91.11
+57.65
+61.93
+S2Q-VDiT
+0.162
+86.31
+1.024
+17.30
+0.685
+0.258
+94.79
+66.53
+72.65
+DeltaQuant
+0.181
+81.83
+0.748
+19.43
+0.719
+0.268
+95.48
+65.50
+71.05
+SVDQ
+0.163
+70.53
+1.647
+16.27
+0.615
+0.367
+91.70
+60.64
+65.00
+H-SVDQ
+0.175
+83.17
+1.062
+19.43
+0.794
+0.254
+94.38
+65.55
+71.81
+GPTAQ
+0.179
+85.50
+0.981
+18.71
+0.721
+0.298
+94.20
+66.37
+72.52
+Ours
+0.188
+88.63
+0.528
+20.72
+0.830
+0.210
+96.55
+68.04
+74.46
+Table 6. Generation settings for video quality evaluation.
+Checkpoint
+Steps
+Resolution
+Frames
+FPS
+HunyuanVideo-13B
+50
+960 × 544
+129
+24
+Wan2.1-14B
+50
+832 × 480
+81
+16
+Wan2.2-A14B
+50
+832 × 480
+81
+16
+MiniMax-H3 Base
+50
+960 × 544
+124
+24
+MiniMax-H3 Fast
+4
+1344 × 768
+124
+24
+B. Video evaluation details
+For each video or image checkpoint, we use 25% of prompts
+for calibration and the remaining 75% for evaluation, with
+the same evaluation prompts for all methods in a compari-
+son. The quality tables report observed rankings on these
+matched panels. KLI-Quant improves fidelity across mul-
+tiple backbones and sampling schedules, but a narrow lead
+on an individual metric does not establish a statistically sig-
+nificant difference. The six quality and fidelity metrics use
+the full evaluation panel. Table 6 lists the generation set-
+tings for all five video checkpoints. Table 2 compares the
+50-step MiniMax-H3 Base with the four-step MiniMax-H3
+Fast. MiniMax-H3 Fast uses the dense-attention, data-free
+DMD2 adapter [11] without classifier-free guidance. The H3
+prompts come from EvalCrafter and VBench. On MiniMax-
+H3 Fast, video quality and step output error are evaluated
+on the same prompts: each method generates videos along
+its own trajectory, whereas step output error is measured at
+shared BF16 teacher states. To measure motion deviation
+(∆FSCore), we use RAFT-large [40] to estimate optical flow
+between consecutive frames, average its magnitude over pix-
+els and frame pairs, and report the mean absolute difference
+between the resulting scores of paired quantized and BF16
+videos. For VQA(Avg), we apply the DOVER [46] sigmoid
+mappings separately to the aesthetic and technical predic-
+tions, average the two scores on their 0–100 scale for each
+video, and then average over videos.
+B.1. Supplementary reconstruction analysis
+Metric definition and averaging. For method q, prompt
+i, and denoising step k, let xT
+i,k be the shared BF16 teacher
+state and fq, fT the quantized and reference video outputs of
+the network. With Neval evaluation prompts, the per-prompt
+error, per-step mean, and overall mean are
+e(q)
+i,k =
+∥fq(xT
+i,k) −fT (xT
+i,k)∥2
+2
+mi,k
+,
+¯e(q)
+k
+=
+1
+Neval
+Neval
+X
+i=1
+e(q)
+i,k,
+¯e(q) = 1
+4
+X
+k
+¯e(q)
+k .
+(B.1)
+Here mi,k counts video-output elements. Prompts and steps
+receive equal weight.
+Configuration and comparison scope. Figure 8(a) com-
+pares KLI-Quant with the baselines at each denoising step
+on the H3 evaluation panel. The rank-64 full-method check-
+point in Tab. 4 is an exception to the two-probe setting stated
+in Sec. 5.3: it used four output probes (G64/P4). Figure 8(a)
+instead uses rank 128 and G64/P2, so the difference in four-
+step mean error does not isolate the effect of bypass rank.
+Panel (b) holds the bypass rank at 128 and varies the number
+of output probes from one to four at each token quota (G32
+and G64). In Gn/Pp, n is the total number of sensitivity-
+token rows sampled across all parallel ranks per calibration
+prompt, denoising step, and layer or shared projection group.
+The p output probes per prompt and step estimate down-
+stream sensitivity. SVDQuant uses weight-SVD allocation
+and one-pass HX reconstruction. Our NVFP4 adaptation of
+H-SVDQ [43] initializes the bypass using input-weighted
+SVD, quantizes the residual using the deflated Hessian, and
+then refits the output factor of the bypass in closed form. We
+use these three steps in both the main-paper quality compar-
+isons and Fig. 8(a), where the legend abbreviates H-SVDQ as
+H-SVD. We adapt the official ViDiT-Q implementation [55]
+to the common NVFP4 format, retaining channel balancing
+and per-token activation scaling. S2Q denotes our adapta-
+tion of S2Q-VDiT [12], developed without publicly released
+reference code. It selects calibration examples using the
+Hessian and distills teacher outputs on attention-selected
+tokens. DQ(4,2,8) denotes DeltaQuant with a fixed 4×2×8
+spatiotemporal cube. The GPTAQ and SVDQuant baselines
+share the same fixed bypass obtained by plain weight SVD.
+For GPTAQ, we adapt the official implementation [26] to
+calibrate the remaining residual.
+15
+
+
+1
+2
+3
+4
+Denoising step
+0.02
+0.05
+0.1
+0.2
+0.3
+0.5
+Step output error
+Ours
+SVDQ
+H-SVD
+S2Q
+DQ(4,2,8)
+RTN
+ViDiT-Q
+GPTAQ
+(a) Per-step output error
+1
+2
+3
+4
+Output probes per prompt and step
+0.096
+0.098
+0.100
+Overall MSE
+0.10001283
+0.09981461
+0.09872489
+0.09816306
+0.09976525
+0.09868034
+0.09609315
+0.09574752
+G32
+G64
+(b) Overall error by probe count
+Figure 8. MiniMax-H3 Fast output MSE (lower is better). Panel (a) uses a log scale. Panel (b) shows four-step means on a linear scale.
+Table 7. G64/P2 prompt win rates (%). For each prompt, δk is the
+MSE of G64/P2 minus the baseline MSE at step k. Both columns
+use all evaluation prompts as the denominator.
+Baseline
+Win on average
+1
+4
+P4
+k=1 δk < 0
+Win at every step
+δk < 0 for all k
+DeltaQuant
+76.0
+39.0
+SVDQ
+90.0
+64.0
+RTN
+99.0
+95.5
+Step output error. G64/P2 has lower mean MSE than
+the compared baselines at each step (Fig. 8(a)). Its error
+peaks at step 2, is lowest at step 4, and averages 0.09868,
+11.08% below DeltaQuant. In panel (b), MSE falls with each
+additional probe at both quotas. From one to four probes,
+it falls by 1.85% at G32 and 4.03% at G64, with G64/P4
+lowest (0.09575). Against DeltaQuant, G64/P2 improves
+the four-step mean on 76% of prompts: it wins every step
+on 39% and ties or loses at least one step on the other 37%
+(Tab. 7). These rates describe variation across prompts, not
+calibration runs.
+B.2. Allocation-only rank and probe study
+We evaluate bypass allocation at denoising step 2 on the
+same held-out sources. At eight ranks from 1 to 128, we
+compare unweighted SVD of the weights with task-sensitive
+allocation using 2, 4, 8, 16, or 24 probes. Across the five
+probe settings, larger ranks generally yield lower mean step
+output error, but more probes at a fixed rank do not con-
+sistently reduce it (Fig. 5b). At rank 128, an additional
+control sets G = I while retaining the activation-error met-
+ric H∆X. Table 8 reports mean error, its reduction relative to
+unweighted SVD, and the percentage of sources with lower
+error than SVD. The G = I control improves on SVD, and
+including downstream sensitivity further reduces mean error
+at all five probe counts. For 24 probes versus SVD, the 95%
+Table 8. Rank-128 allocation results at step 2.
+Allocation
+Step Output Error ↓
+Reduction
+Wins (%)
+Unweighted SVD
+0.520756
+—
+—
+G = I
+0.489866
+5.93%
+73.44
+Task-sensitive P2
+0.429432
+17.54%
+90.63
+Task-sensitive P4
+0.422235
+18.92%
+92.19
+Task-sensitive P8
+0.416047
+20.11%
+95.31
+Task-sensitive P16
+0.423049
+18.76%
+93.75
+Task-sensitive P24
+0.408275
+21.60%
+98.44
+paired bootstrap interval for the mean error difference across
+sources is [−0.141342, −0.089129].
+B.3. Sensitivity in allocation and calibration
+ARHQ [45] selects a bypass to minimize the transmitted
+activation error, ∥RH1/2
+∆X∥2
+F . This criterion, used by the
+input-only control in Tab. 9, omits residual weight error.
+ARHQ-w uses that error to refine the bypass. KLI-Quant
+instead selects the bypass for activation error weighted by
+downstream sensitivity G and gives residual weight error a
+separate calibration objective.
+With the stored bypass fixed, JSC selects codes and scales
+for R = W −BA under HX4. MSE uses shared BF16
+teacher states over four steps (Eq. (B.1)). SSIM and LPIPS
+use paired BF16 videos.
+Table 9. Downstream weighting on rank-64 MiniMax-H3 Fast. All
+allocations use H∆X . The JSC column gives the output metric for
+calibration. The first and last rows are from Tab. 4.
+Bypass allocation
+JSC
+Step output
+MSE↓
+SSIM↑
+LPIPS↓
+Input-only (I)
+I
+0.1159
+0.4583
+0.531
+Task-sensitive (G)
+I
+0.09815
+0.4653
+0.537
+Input-only (I)
+G
+0.1137
+0.4629
+0.541
+Task-sensitive (G)
+G
+0.09736
+0.4640
+0.524
+Even with full-G JSC in both arms (last two rows), using
+16
+
+
+downstream sensitivity to select the bypass lowers mean
+output MSE by 14.37% and LPIPS by 3.14% relative to
+input-only allocation on this panel. The last row reproduces
+the rank-64 G64/P4 full-method result from Tab. 4. The
+second row reuses its stored bypass and changes only the
+JSC calibration metric. Using G rather than I lowers MSE
+by 0.80% and LPIPS by 2.42%, while SSIM decreases from
+0.4653 to 0.4640.
+C. Image evaluation details
+Checkpoints and pairing. The 50-step base and 4-step
+distilled Qwen-Image models (Sec. 5.1) generate 1024 ×
+1024 images with classifier-free guidance scales of 4.0 and
+1.0, respectively. Each quantized image is paired with a
+BF16 image from the same checkpoint, prompt, and initial
+noise.
+Datasets and calibration. Evaluation prompts come
+from MJHQ-5000, shortened sDCI captions, and English
+LongText-Bench. Each method generates one image per
+prompt on MJHQ and sDCI and four on LongText-Bench.
+Calibration uses equal numbers of MJHQ, sDCI, and
+LongText-Bench prompts.
+Image results. PSNR and LPIPS use the paired BF16
+image as reference. CLIP-T measures text–image alignment,
+and ImageReward [48] measures learned preference. At 50
+steps (Tab. 10), KLI-Quant leads the quantized methods in
+nine of eleven comparisons: all four MJHQ metrics, sDCI
+PSNR and LPIPS, and all three LongText-Bench metrics.
+SVDQ leads on sDCI CLIP-T and ImageReward. KLI-Quant
+has the highest English TextAcc among the quantized meth-
+ods at both step counts (Tabs. 3 and 10).
+English
+text
+recognition.
+Following
+the
+En-
+glish
+LongText-Bench
+protocol
+[14],
+we
+use
+Qwen2.5-VL-7B-Instruct
+to
+read
+the
+text
+in
+each generated image.
+TextAcc is the percentage of
+reference word occurrences recovered across all prompts
+and all four generations per prompt, counting the reference
+once per generation. Each recognized word can match one
+reference occurrence of the same word. Word order and
+extra words do not affect the score.
+D. Language-model evaluation
+Setup.
+Table 11 applies the methods to the language
+model Qwen3-8B [49].
+All methods use the NVFP4
+weight and activation format of the diffusion experiments.
+SmoothQuant [47] moves activation outliers into the weights
+before NVFP4 quantization. SVDQ uses a rank-64 weight-
+SVD bypass with GPTQ residual calibration, as in Sec. 5.1,
+and KLI-Quant also uses rank-64 bypasses.
+We report
+perplexity on WikiText-2 [30] and C4 [35], and accuracy
+on AIME 2025, MMLU-Pro [44], HellaSwag [52], ARC-
+Challenge [7], PIQA [4], WinoGrande [37], and BoolQ [6].
+Results. KLI-Quant is best among quantized methods on
+eight of the nine metrics. Its perplexity is 0.002 above BF16
+on WikiText-2 and 0.047 above on C4, compared with 0.343
+and 0.538 for RTN. MMLU-Pro separates the methods most:
+relative to BF16, RTN and SmoothQuant lose 13.75 and
+13.85 points, SVDQ loses 10.78, and KLI-Quant loses 2.41.
+On HellaSwag, ARC-Challenge, PIQA, WinoGrande, and
+BoolQ, KLI-Quant is within 0.54 points of BF16, and SVDQ
+is 0.11 points higher than KLI-Quant on WinoGrande. On
+AIME 2025, every quantized method is within 0.83 points
+of BF16, and KLI-Quant is 0.18 points below it.
+E. Additional qualitative comparisons
+Six full video comparisons and two image grids complement
+the main-text examples in Figs. 1, 6 and 7. These selected
+examples illustrate appearance and composition rather than
+statistical representativeness.
+Video comparisons. The three MiniMax-H3 base exam-
+ples use 50 requested steps and precede the three MiniMax-
+H3 Fast examples, which use four steps. Columns show
+frames 1, 32, 63, 93, and 124. Rows show BF16, RTN,
+ViDiT-Q, S2Q-VDiT, DeltaQuant (4 × 2 × 8), SVDQ, H-
+SVDQ, GPTAQ, and Ours.
+Snapshots do not establish
+continuous-motion quality, and captions describe the re-
+quested scenes rather than certify that every requested ele-
+ment is reproduced.
+Image comparisons. Figure 7 in the main text shows
+one 4-step example per dataset. The full 50-step and 4-step
+Qwen-Image grids in Figs. 15 and 16 provide three examples
+per dataset from MJHQ, sDCI, and English LongText-Bench.
+The images illustrate scene composition, object appearance,
+and text layout.
+F. Latency analysis
+F.1. GEMM and end-to-end latency
+Comparison design. To evaluate the fused two-branch back-
+end (Fig. 4), we time two successive changes to BF16 infer-
+ence: first the attention implementation, then the linear-layer
+backend. These timing runs are separate from the quality
+evaluations. All MiniMax-H3 latency measurements use an
+8-step distilled checkpoint, whereas Table 2 reports video
+quality for the 50-step base model and the 4-step distilled
+model (settings in Table 6). In the end-to-end measurements,
+group A uses dense attention, while groups B and C both
+use SageAttention2. A and B retain BF16 linear layers. C
+uses the fused NVFP4 residual and BF16 rank-up kernel
+for transformer-block linear layers. Table 12 reports median
+latency for each group and the end-to-end speedups for at-
+tention alone (A→B), the switch to the fused backend at
+fixed attention (B→C), and both changes together (A→C).
+Figure 17 plots the same latencies relative to A.
+17
+
+
+Table 10. Image generation results on Qwen-Image with 50 steps.
+MJHQ
+sDCI
+LongText-Bench
+Method
+PSNR↑
+LPIPS↓
+CLIP-T↑
+Reward↑
+PSNR↑
+LPIPS↓
+CLIP-T↑
+Reward↑
+PSNR↑
+LPIPS↓
+Acc.↑
+BF16
+–
+–
+29.483
+1.354
+–
+–
+26.676
+1.254
+–
+–
+93.508
+RTN
+18.27
+0.327
+29.039
+1.306
+17.68
+0.356
+26.605
+1.190
+14.90
+0.334
+83.027
+ViDiT-Q
+18.34
+0.327
+29.085
+1.308
+17.77
+0.318
+26.651
+1.204
+14.92
+0.335
+84.090
+S2Q-VDiT
+14.38
+0.452
+29.057
+1.338
+13.99
+0.519
+27.280
+1.230
+13.62
+0.461
+85.955
+SVDQ
+19.37
+0.241
+29.457
+1.363
+18.54
+0.279
+27.767
+1.293
+16.03
+0.242
+92.027
+H-SVDQ
+19.48
+0.243
+29.149
+1.332
+17.94
+0.271
+27.481
+1.258
+15.99
+0.286
+93.109
+GPTAQ
+19.10
+0.263
+29.067
+1.320
+18.36
+0.291
+27.108
+1.215
+15.86
+0.295
+92.937
+Ours
+20.75
+0.216
+29.663
+1.377
+18.96
+0.231
+27.198
+1.285
+16.32
+0.233
+93.491
+Table 11. Language-model results on Qwen3-8B. Accuracies are in %.
+Perplexity
+Accuracy
+Method
+WikiText-2↓
+C4↓
+AIME 2025↑
+MMLU-Pro↑
+HellaSwag↑
+ARC-C↑
+PIQA↑
+WinoGrande↑
+BoolQ↑
+BF16
+9.730
+13.103
+22.50
+74.94
+74.90
+56.31
+77.42
+67.80
+86.51
+RTN
+10.073
+13.641
+21.67
+61.19
+73.28
+53.41
+76.22
+67.25
+85.23
+SmoothQuant
+10.089
+13.652
+21.73
+61.09
+73.14
+54.36
+75.83
+67.03
+85.44
+SVDQ
+9.743
+13.256
+22.05
+64.16
+73.67
+56.01
+76.72
+67.53
+85.74
+Ours
+9.732
+13.15
+22.32
+72.53
+74.36
+56.21
+76.93
+67.42
+86.29
+End-to-end performance. Across configurations, the
+combined speedup (A→C) is 1.79–2.57×. With attention
+fixed (B→C), the reported speedup is 1.17–2.45×. For ex-
+ample, Qwen-Image latency decreases from 42.29 s in B to
+17.30 s in C. For the four-device MiniMax-H3 configuration,
+the main-paper speedup is A→C, 51.30/26.64 ≈1.93×.
+With attention fixed, B→C is 43.06/26.64 ≈1.62×. The
+CV column of Tab. 12 bounds the coefficient of variation
+across repeated runs. MiniMax-H3 and Wan2.2 addition-
+ally change from sharded parameters in A/B to a resident,
+unsharded transformer in C, so their speedups include this
+placement change († in Tabs. 12 and 14). An unfused NVFP4
+control was not timed, so these results do not isolate the ben-
+efit of fusion. Phase timings, BF16 scaling, and language-
+model timings appear in Secs. F.2 and F.3.
+GEMM performance. We also time the linear operation
+separately from attention (Tab. 13). Across 14 matrix shapes,
+the fused kernel achieves 2.20–3.84× speedup over BF16,
+with an arithmetic mean of 3.12× over per-shape speedups.
+With rank-64 BF16 correction included, its reported latency
+is 1.00–1.15× that of tuned CUTLASS and 1.04–1.24× that
+of cuBLASLt. These NVFP4 references omit the correction
+and use different kernels, so the ratios do not isolate bypass
+overhead.
+F.2. Diffusion phase timings and scaling
+The groups follow Sec. F.1. In C, only linear layers within
+diffusion-transformer blocks use the NVFP4 two-branch
+backend. Normalization, modulation, embeddings, and time,
+conditioning, patch, and final projections remain in BF16.
+MiniMax-H3 and Wan2.2 use an unsharded, resident trans-
+former in C and sharded parameters in A/B. Their timing
+differences therefore include both backend and placement
+effects.
+Table 14 separates denoising from VAE decoding. De-
+noising dominates the reported workloads, but the unchanged
+decoding component limits the end-to-end benefit. Per-step
+entries are separately aggregated step timings rather than
+total denoising time divided by an assumed step count. The
+recorded text-encoding time is approximately zero except for
+0.03 s on MiniMax-H3. Independently summarized phase
+timings need not sum exactly to the end-to-end latency, and
+the listed phases do not account for every reported overhead.
+Table 15 reports scaling of the BF16 reference A, not of
+the fused backend. Increasing the device count from four to
+eight yields 1.40–1.74× speedup, below the ideal 2×. These
+measurements do not establish the scaling efficiency of C
+or identify the relative contributions of communication and
+serial work.
+F.3. Language-model serving latency
+Table 16 gives a separate single-device Qwen3-8B timing
+study with 1,024 input tokens and 512 output tokens per re-
+quest. Group C replaces 144 transformer-block linear layers
+with the low-rank NVFP4 backend, using static activation
+scales and retaining BF16 embeddings and the output head.
+Concurrency is the number of simultaneous requests. TTFT
+denotes time to first token, and TPOT denotes time per out-
+put token.
+Output throughput increases by 1.98×, 1.95×, and
+1.65× at concurrency 1, 8, and 64, respectively. Reduced
+gains at higher concurrency are consistent with a changing
+balance between weight traffic and computation, but these
+timings alone do not establish the bottleneck. This is a
+latency-only test using random low-rank factors and direct
+quantization, not a calibrated language-quality evaluation.
+It provides no evidence of language-model accuracy, which
+is evaluated separately in Sec. D, and no plain NVFP4 arm
+was measured.
+18
+
+
+BF16
+RTN
+ViDiT-Q
+S2Q-VDiT
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 9. 50-step MiniMax-H3 base: a cyborg viewed from behind surveys a futuristic city from a skyscraper.
+19
+
+
+BF16
+RTN
+ViDiT-Q
+S2Q-VDiT
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 10. 50-step MiniMax-H3 base: a young adult with short brown hair, a forearm tattoo, and a blue hoodie checks a phone.
+20
+
+
+BF16
+RTN
+ViDiT-Q
+S2Q-VDiT
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 11. 50-step MiniMax-H3 base: one bear and two people make pizza.
+21
+
+
+BF16
+RTN
+ViDiT-Q
+S2Q-VDiT
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 12. Four-step MiniMax-H3 Fast: a farmer shears and counts a flock of twenty sheep.
+22
+
+
+BF16
+RTN
+ViDiT-Q
+S2Q-VDiT
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 13. Four-step MiniMax-H3 Fast: a person flies a kite against a blue background with a central white light.
+23
+
+
+BF16
+RTN
+ViDiT-Q
+S2Q-VDiT
+DeltaQuant
+(4×2×8)
+SVDQ
+H-SVDQ
+GPTAQ
+Ours
+Figure 14. Four-step MiniMax-H3 Fast: a man in a white shirt and black shorts hits a green tennis ball beneath a blue sky.
+24
+
+
+BF16
+ViDiT-Q
+SVDQ
+H-SVDQ
+GPTAQ
+S2Q-VDiT
+Ours
+MJHQ-5000
+sDCI
+LongText-Bench (English)
+Figure 15. Qwen-Image, 50 steps. The three groups show MJHQ, sDCI, and English LongText-Bench, with three examples per dataset.
+Each row uses a common prompt and seed.
+25
+
+
+BF16
+ViDiT-Q
+SVDQ
+H-SVDQ
+GPTAQ
+S2Q-VDiT
+Ours
+MJHQ-5000
+sDCI
+LongText-Bench (English)
+Figure 16. Qwen-Image, 4 steps. The three groups show MJHQ, sDCI, and English LongText-Bench, with three examples per dataset. Each
+row uses a common prompt and seed.
+26
+
+
+Table 12. Median end-to-end latency.
+Model
+Devices
+A (s)
+B (s)
+C (s)
+A→B
+B→C
+A→C
+CV (%)
+Wan2.1-1.3B
+1
+150.17
+108.50
+83.95
+1.38×
+1.29×
+1.79×
+≤0.22
+Qwen-Image
+1
+44.46
+42.29
+17.30
+1.05×
+2.45×
+2.57×
+≤0.44
+Wan2.1-14B
+4
+981.74
+719.94
+503.89
+1.36×
+1.43×
+1.95×
+≤0.04
+Wan2.1-14B
+8
+564.82
+408.62
+301.14
+1.38×
+1.36×
+1.88×
+≤0.01
+HunyuanVideo-13B
+4
+1013.19
+659.69
+551.12
+1.54×
+1.20×
+1.84×
+≤0.01
+HunyuanVideo-13B
+8
+721.82
+462.94
+396.88
+1.56×
+1.17×
+1.82×
+≤0.03
+Wan2.2-A14B†
+4
+798.49
+589.93
+405.26
+1.35×
+1.46×
+1.97×
+≤0.02
+Wan2.2-A14B†
+8
+480.68
+355.58
+242.52
+1.35×
+1.47×
+1.98×
+≤0.01
+MiniMax-H3†
+4
+51.30
+43.06
+26.64
+1.19×
+1.62×
+1.93×
+≤0.12
+MiniMax-H3†
+8
+31.03
+27.59
+15.92
+1.12×
+1.73×
+1.95×
+≤0.08
+Table 13. GEMM latency.
+Matrix shape
+Latency (ms)
+Latency ratio
+M
+K
+N
+BF16
+Fused (F)
+CUTLASS (CT)
+cuBLASLt (LT)
+F/CT
+F/LT
+CT/LT
+57600
+4096
+4096
+1.016
+0.402
+0.397
+0.375
+1.01
+1.07
+1.06
+57600
+4096
+11008
+2.748
+0.888
+0.872
+0.855
+1.02
+1.04
+1.02
+57600
+11008
+4096
+2.937
+0.810
+0.730
+0.693
+1.11
+1.17
+1.05
+165968
+4096
+4096
+2.991
+0.964
+0.936
+0.904
+1.03
+1.07
+1.04
+165968
+4096
+11008
+7.961
+2.421
+2.340
+2.320
+1.03
+1.04
+1.01
+165968
+11008
+4096
+8.534
+2.222
+1.958
+1.881
+1.13
+1.18
+1.04
+14400
+6144
+16384
+1.542
+0.531
+0.485
+0.460
+1.09
+1.15
+1.05
+57600
+6144
+4096
+1.550
+0.515
+0.476
+0.439
+1.08
+1.17
+1.08
+57600
+6144
+16384
+6.126
+1.893
+1.662
+1.523
+1.14
+1.24
+1.09
+14400
+16384
+6144
+1.677
+0.518
+0.465
+0.448
+1.11
+1.16
+1.04
+57600
+4096
+6144
+1.535
+0.533
+0.531
+0.506
+1.00
+1.05
+1.05
+57600
+16384
+6144
+6.298
+1.835
+1.593
+1.488
+1.15
+1.23
+1.07
+14400
+6144
+6144
+0.584
+0.265
+0.254
+0.250
+1.04
+1.06
+1.02
+57600
+6144
+6144
+2.323
+0.719
+0.664
+0.611
+1.08
+1.18
+1.09
+Wan2.1
+1.3B / 1
+Qwen
+Image / 1
+Wan2.1
+14B / 4
+Wan2.1
+14B / 8
+Hunyuan
+13B / 4
+Hunyuan
+13B / 8
+Wan2.2
+A14B / 4
+Wan2.2
+A14B / 8
+MiniMax
+H3 / 4
+MiniMax
+H3 / 8
+0
+0.25
+0.50
+0.75
+1.00
+Normalized latency
+1.79×
+2.57×
+1.95×
+1.88×
+1.84×
+1.82×
+1.97×
+1.98×
+1.93×
+1.95×
+A BF16
+B + SageAttention2
+C + fused NVFP4 (r = 64)
+Figure 17. End-to-end latency normalized to A. Bar labels show the combined A→C speedup, including attention acceleration and, for
+marked configurations in Tab. 12, placement changes.
+27
+
+
+Table 14. Median phase timings.
+Denoising (s)
+Per step (s)
+Model
+Devices
+A
+B
+C
+A
+B
+C
+VAE (s)
+Wan2.1-1.3B
+1
+147.97
+106.29
+81.75
+2.960
+2.126
+1.635
+2.20
+Qwen-Image
+1
+44.37
+42.19
+17.20
+0.888
+0.846
+0.344
+0.09
+Wan2.1-14B
+4
+978.60
+716.80
+500.76
+19.573
+14.335
+10.015
+3.13
+Wan2.1-14B
+8
+562.94
+406.74
+299.26
+11.259
+8.135
+5.985
+1.87
+HunyuanVideo-13B
+4
+1002.18
+648.67
+540.08
+20.044
+12.972
+10.801
+11.00
+HunyuanVideo-13B
+8
+714.71
+455.82
+389.79
+14.295
+9.116
+7.795
+7.09
+Wan2.2-A14B†
+4
+793.80
+585.25
+400.57
+19.845
+14.631
+10.014
+4.31
+Wan2.2-A14B†
+8
+477.64
+352.54
+239.49
+11.941
+8.813
+5.987
+2.61
+MiniMax-H3†
+4
+48.00
+39.75
+23.35
+5.992
+4.960
+2.917
+3.25
+MiniMax-H3†
+8
+29.00
+25.56
+13.91
+3.615
+3.185
+1.736
+1.98
+Table 15. End-to-end scaling of BF16 from four to eight devices.
+Model
+4 devices (s)
+8 devices (s)
+Speedup
+Wan2.1-14B
+981.74
+564.82
+1.74×
+HunyuanVideo-13B
+1013.19
+721.82
+1.40×
+Wan2.2-A14B
+798.49
+480.68
+1.66×
+MiniMax-H3
+51.30
+31.03
+1.65×
+Table 16. Median Qwen3-8B serving latency and throughput.
+Concurrency
+Group
+TTFT (ms)
+TPOT (ms)
+End-to-end (ms)
+Output tokens/s
+C/A throughput
+1
+A
+97.1
+13.68
+7086
+72.2
+–
+1
+C
+39.3
+6.94
+3584
+142.8
+1.98×
+8
+A
+667.0
+15.96
+8823
+463.5
+–
+8
+C
+243.2
+8.37
+4508
+905.8
+1.95×
+64
+A
+3219.6
+29.71
+18403
+1782.5
+–
+64
+C
+1207.2
+19.49
+11149
+2942.4
+1.65×
+28

@@ -1,0 +1,156 @@
+Title: Remove, Compensate, Fold or Factorize? Benchmarking FFN Neuron Pruning in LLMs
+
+URL Source: https://arxiv.org/pdf/2612.05711v1
+
+Published Time: Fri, 04 Dec 2026 03:17:48 GMT
+
+Number of Pages: 6
+
+Markdown Content:
+# Remove, Compensate, Fold or Factorize? Benchmarking FFN Neuron Pruning in LLMs 
+
+J. I. Mestre 1, A. Fern´ andez-Hern´ andez 1, C. P´ erez-Corral 1,V. Navarro Arroyo 1, M. F. Dolz 2, E. S. Quintana-Ort´ ı1 ∗
+
+> 1
+
+Universitat Polit` ecnica de Val` encia, Val` encia, Spain 
+
+> 2
+
+Universitat Jaume I, Castell´ o, Spain 
+
+Abstract . Pruning feed-forward neurons yields smaller dense LLMs, but published results confound methods with models, budgets, calibration and recovery. We classify methods by neuron operation and benchmark 28 with public code, plus four controls, on six models, with authors’ recipes and shared defaults. At equal feed-forward width, a least-squares refit of most selectors’ kept neurons halves their mean zero-shot spread (15.1 to 7.8) and raises magnitude selection from below random to above refitted random, which still trails the best by 2.7–8.3 points on 7–8B models. For the best methods, MMLU degrades faster than zero-shot accuracy. Width pruning reduces batch-1 decode latency only with CUDA graphs. 
+
+## 1 Introduction 
+
+The feed-forward network (FFN) contains 64 % of Llama-2-7B’s parameters [1]. Unlike unstructured masks, removing FFN neurons yields a smaller dense model. Yet published evaluations differ in models, budgets and recovery. Surveys classify what is pruned and when [2, 3]; benchmarks target knowl-edge [4] or speedup [5]. Here, all methods run from public code in one protocol. We ask which methods lead in quality, memory and latency, under each recipe and a common allocation, and what selection and compensation contribute. We contribute (i) an organization of methods by neuron operation; (ii) a benchmark of quality, memory, latency and compression cost for 28 published methods and baselines and four controls on six models from five families; (iii) a shared least-squares refit, used as a control, that separates selection from compensation; and (iv) documented integrations of every method, released at 
+
+https://github.com/jmiravet/FFN-Structural-Pruning-Benchmark .
+
+## 2 A taxonomy of structured FFN compression 
+
+Gated (GLU) FFNs (Llama, Qwen, Mistral, Gemma) compute FFN( x) =
+
+Wd(σ(Wg x) ⊙ Wux) = P 
+
+> i
+
+di σ(g⊤ 
+
+> i
+
+x)( u⊤ 
+
+> i
+
+x), so neuron i is ( gi, u i, d i). 
+
+> ∗
+
+This research was funded by projects PID2023-146569NB-C21/C22 (MICIU/AEI/ 10.13039/501100011033 and ERDF/UE). C. P´ erez-Corral was supported by grant  
+
+> CIACIF/2024/412
+
+(Generalitat Valenciana and ESF+), A. Fern´ andez-Hern´ andez by predoc-toral grant PREP2023-001826 (MICIU/AEI/10.13039/501100011033 and ESF+), and M. F. Dolz by project CNS2025-165098 (MICIU/AEI/10.13039/501100011033 ) and Plan Gen–T project  
+
+> CIESGT/2026/011
+
+(Generalitat Valenciana ). arXiv:2612.05711v1 [cs.LG] 3 Dec 2026 Removal (R). The lowest-scoring neurons are deleted and no weights are updated. Selection is magnitude-based (DepGraph [6], Mag-sp [7], MAW [8]), activation-guided (Wanda-sp [7, 9], AMP [10], CFSP [11]), gradient-based (LLM-Pruner [12], NIRVANA [13]), learned or searched (PruneNet [14], Bon-sai [15]) or ICA-based (Functional Networks [16]). 
+
+Removal with compensation (C). Kept parameters are updated on cali-bration data to offset the removal: FLAP [7] adds removed neurons’ mean output to the bias, GRASPrune [17] learns global gates and rescales kept neurons, and OSSCAR [18] and Putri [19] refit Wd by least squares, within a combinatorial search and layer by layer, respectively. The ridge least-squares (LS) refit of Wd,as in ZipLM [20], is 
+
+W ′ 
+
+> d
+
+= arg min 
+
+> W
+
+∥WdH − W H S ∥2 
+
+> F
+
++ λ∥W ∥2 
+
+> F
+
+= WdHH ⊤ 
+
+> S
+
+(HS H⊤ 
+
+> S
+
++ λI )−1, (1) with H (HS ) all (kept) neurons’ activations on calibration inputs from the al-ready pruned, refit model. LLM Surgeon [21] updates weights with Kronecker-factored curvature; its code applies the update as masks (C m). 
+
+Merging or folding (M). Similar neurons are merged; Model Folding [22] finds them by data-free k-means. MKA [23] merges layers, reducing depth. 
+
+Projection and low rank (P). Neurons are kept: SliceGPT [24] deletes hidden dimensions after a PCA rotation, and SVD-LLM [25], ASVD [26], Basis Sharing [27] and Dobi-SVD [28] factorize at low rank. 
+
+Other families. Depth pruning (D: SLEB, Shortened LLaMA, Block-Pruner [29, 30, 31]) drops blocks. Unstructured masks (U: Wanda [9], SparseGPT [32]) and C m save neither memory nor latency on dense kernels. 
+
+## 3 Benchmark protocol 
+
+Fidelity rule. We integrate 28 published methods and baselines whose official or library-integrated code prunes decoder LLMs, each with its authors’ recipe (calibration size, allocation, compensation, recovery). Patches only remove ar-chitecture hard-coding or fix bugs; deviations are given in footnotes. Where a recipe is unspecified, a shared default applies. We do not port methods beyond their code. 1 Implementation details and hyperparameters are in the repository. 
+
+Models and settings. We evaluate six BF16 models: Llama-2-7B [1], Qwen2.5-7B [33], Qwen3-8B [34] (post-trained), Mistral-7B-v0.1 [35], Gemma-2-2B [36] and Pythia-410M [37] (GELU FFN with biases). The native setting 
+
+follows each paper’s recipe, removing 20, 30, 40 or 50 % of the total parameters (counting embeddings) from the components each method prunes. The FFN-only setting fixes the allocation and removes that ratio of neurons per layer (widths multiple of 128) for 14 published methods and controls Random and Magnitude (smallest weight norm), so only selection and treatment differ. At 30 and 50 %, the +LS variant refits Wd of the kept neurons with Eq. (1), replacing                                                                                                                                                      
+
+> 1FLAP, Wanda-sp, Mag-sp, OSSCAR and AMP share one QKV head mask, undefined under grouped-query attention, so they run natively only on Llama-2-7B and Pythia-410M. Llama-2 Qwen2.5 Qwen3 Mistral Gemma-2 Pythia 7B 7B 8B 7B 2B 410M Method Op ZS +LS ZS +LS ZS +LS ZS +LS ZS +LS ZS +LS Dense 66.9 70.7 69.9 71.3 66.5 46.4 Random ◦R54.4 55.4 56.3 56.8 51.4 55.9 56.5 58.6 51.5 54.8 39.3 43.8 Magnitude ◦R44.7 59.4 48.4 59.9 41.4 58.6 47.0 60.0 34.9 55.1 35.3 44.2
+> DepGraph ◦R44.9 48.5 41.6 47.6 35.5 35.2 Mag-sp ◦R38.3 45.0 36.2 35.3 34.8 37.2 MAW ◦R55.7 59.8 57.7 59.6 54.4 57.8 60.7 61.3 54.1 56.8 37.3 43.0 Wanda-sp R61.2 61.0 62.2 61.5 60.9 62.1 61.1 61.1 55.8 56.0 36.1 43.2 AMP R59.0 58.8 57.6 57.9 56.3 56.1 55.9 56.8 55.9 55.1 39.2 36.8 CFSP R61.3 61.1 61.6 60.4 60.9 61.3 61.1 60.3 56.8 56.1 37.3 43.2 LLM-Pruner R57.9 58.7 58.4 57.6 55.4 56.1 55.4 55.9 54.2 54.5 37.7 43.4 NIRVANA R58.4 58.9 57.3 57.7 55.5 55.5 55.3 55.3 54.6 54.3 40.2 43.5 PruneNet ◦R48.7 55.6 56.6 57.4 47.8 57.2 55.8 59.1 50.5 54.2 39.6 43.5 Funct. Networks R56.8 57.8 55.5 56.1 53.4 55.5 55.3 45.5 52.8 55.2 40.6 43.5 FLAP C61.2 61.0 61.6 60.7 61.2 62.0 60.8 60.2 56.5 55.9 41.5 43.5 OSSCAR C61.7 61.7 63.0 62.8 62.8 62.9 61.0 60.9 56.6 56.3 43.7 43.9 Putri C61.5 61.0 ––61.5 61.4 ––––––Model Folding ◦M44.3 57.1 50.5 58.2 47.6 58.8 46.1 60.0 36.9 55.2 35.9 43.2
+
+Table 1: FFN-only setting, 30 % of neurons per layer: ZS (%) without and with the LS refit of Eq. (1) (+LS). Op: operation (R: removal; C: removal with compensation; M: merging); ◦: selection without calibration; blank: not refit; –: unsupported; bold: best per column. each method’s own compensation to isolate selection; on Random and Magni-tude it gives the Random + LS and Magnitude + LS controls. FLAP, CFSP and NIRVANA also use their own per-layer allocation at equal total width. The five recovery-prescribing methods share LLM-Pruner’s LoRA [38], merged be-fore evaluation. We call each (model, ratio) combination a pair: 24 per setting (six models, four ratios) and 12 for the +LS variant (30 and 50 %). 
+
+Data and metrics. All calibration data come from C4-train [39], 128 sequences of 2048 tokens unless a recipe sets others; 128 disjoint ones serve for validation. The refit uses the default set, also for calibration-free selectors, with 
+
+λ chosen per layer on validation. We report WikiText-2 and PTB perplexity (PPL) [39], seven-task zero-shot accuracy (ZS) [40] and 5-shot MMLU [41] (lm-evaluation-harness [42]), plus compression time, peak memory and prefill/decode latency, eager and with CUDA graphs. A paired bootstrap over questions of the seven-task mean, Holm-corrected per model, compares OSSCAR, FLAP, CFSP, Wanda-sp, Putri and Magnitude + LS at 30 %. Each method uses one seed (total 1733 GPU-h). 2
+
+## 4 Results 
+
+Selection versus compensation. Without refit, Mag-sp, DepGraph, Model Folding and Magnitude fall below Random in ZS in 21–24 of 24 pairs (Table 1). With the refit, Magnitude gains 6.5–24.6 points and beats Random in all pairs. It also beats Random + LS in ZS in 11 of 12 pairs, but not in MMLU. The refit 
+
+> 2
+
+Runs use H100 or H200 GPUs; memory and latency are measured on one H200 NVL. Method Op %F PPL ZS MMLU Mem Pre Dec Comp. h Dense 0.0 5.47 66.9 45.7 13.7 19.8 10.37 –DepGraph ◦ [6] R 30.8 11.6k 35.3 23.9 9.5 32.1 10.08 <.01 Mag-sp ◦ [7] R 26.5 55k 36.2 25.0 10.4 35.8 10.37 <.01 MAW ◦ [8] R 47.7 30.98 44.6 26.9 9.6 16.9 10.50 <.01 Wanda-sp [7] R 31.2 13.90 56.2 27.3 10.0 26.6 10.84 0.01 AMP [10] R+L 31.2 10.66 60.2 28.5 9.6 26.6 11.92 1.16 CFSP [11] R+L 46.6 9.25 59.3 39.1 9.7 16.7 10.65 0.87 LLM-Pruner [12] R+L 31.2 14.99 58.8 25.7 9.7 24.0 10.25 1.07 NIRVANA 3 [13] R+L 31.8 302 37.0 23.0 9.7 16.8 10.40 0.85 PruneNet ◦ [14] R 46.7 545 39.4 25.6 9.7 25.8 10.78 1.81 Bonsai [15] R 35.2 13.65 58.5 28.4 – – – 2.38 Funct. Networks [16] R 46.7 16.20 49.4 28.4 9.7 30.6 10.78 1.21 FLAP [7] C 44.4 10.81 56.1 31.8 9.7 27.8 10.67 <.01 GRASPrune [17] C 32.9 10.56 54.8 25.4 9.7 34.6 11.03 0.06 OSSCAR [18] C 31.2 13.58 59.2 31.6 9.7 45.6 10.43 0.05 Putri [19] C 35.8 66.31 43.8 25.5 9.7 25.8 10.21 0.25 LLM Surgeon [21] Cm 0.0 20.54 56.2 26.0 13.7 19.7 11.35 9.37 MKA 4 [23] M 31.2 544 50.0 41.3 9.7 13.9 7.41 0.01 SliceGPT [24] P 36.7 39.61 50.7 27.6 9.7 16.3 10.45 0.12 SVD-LLM [25] P 31.2 28.91 50.3 27.5 9.7 51.0 12.87 0.10 ASVD [26] P 19.5 705 35.5 24.1 9.7 43.2 12.59 1.02 Basis Sharing [27] P 22.7 24.35 52.4 27.2 10.0 74.4 12.98 0.32 Dobi-SVD [28] P 30.3 33.85 46.2 25.2 10.1 33.4 14.18 56.9 SLEB [29] D 31.2 13.07 50.4 25.0 9.7 13.9 7.41 0.73 Shortened LLaMA [30] D+L 31.2 10.05 54.0 26.7 9.7 13.9 7.41 0.70 BlockPruner [31] D 25.0 17.70 50.2 24.9 9.7 13.2 6.61 3.26 
+
+Table 2: Native setting, Llama-2-7B, 30 % of total parameters (25–31 % achieved). Op: as in Table 1, plus C m: masked compensation; P: projection/low rank; D: depth. %F: % of FFN removed. PPL: WikiText-2. MMLU: 5-shot (chance 25). Mem: peak GB. Pre/Dec: prefill of 512 tokens (ms) / decode (ms/token), batch 1, eager. Comp. h: GPU hours (incl. searches, LoRA). +L: with LoRA recovery; ◦: no calibration; –: not measured; bold: best structured. helps the selectors below Random most (over 10 points on average for Magnitude and Model Folding) and changes FLAP, OSSCAR and Putri by at most 0.9 points on GLU models at 30 %, like their own compensation. The best-to-worst selector gap, averaged over pairs, falls from 15.1 to 7.8 points. Selection remains relevant: on 7–8B models, Random + LS trails the best refitted selector by 2.7– 8.3 points. On Pythia-410M, Magnitude + LS is the best refitted selector. PTB PPL is not restored: Magnitude + LS is at 17.9 × dense (Llama-2-7B, 30 %). 
+
+Ranking and knowledge at equal FFN width. OSSCAR is within 1.2 ZS points of the leader in all 24 pairs but leads by more than 1 point in only 3. In paired tests (FFN-only, 30 %; Llama-2-7B, Qwen2.5-7B, Qwen3-8B), no difference below one point is significant after Holm correction. OSSCAR significantly beats the rest only on Qwen3-8B (+1 .15 to +1 .96), and every tested method beats Magnitude + LS on all three. This ranking holds across the GLU models but not on Pythia-410M, where AMP, Wanda-sp, CFSP, LLM-Pruner and MAW fall below Random at 20–30 %. Against uniform widths of equal total, FLAP’s and NIRVANA’s own allocations lower ZS in 22 of 24 pairs; CFSP’s 
+
+> 3
+
+Run with the default allocation of the released code. 
+
+> 4
+
+We apply the merge omitted in the code and calibrate on C4, not on MMLU test data. has no consistent effect. MMLU degrades faster [4]: in all GLU pairs the best method keeps less above-chance accuracy in MMLU than ZS (51.1–69.9 vs. 68.5– 83.3 % of dense at 30 %); 22 of 82 MMLU results are below 30 %. 
+
+Native setting and recovery. The best R or C method beats every M, P and D one in 20 of 24 pairs, including all on 7–8B models (by 0.7–6.8 points), but not Shortened LLaMA on Gemma-2-2B at 30–40 %. LoRA adds 0.2–16.7 ZS points. On Llama-2-7B at 30 % (Table 2), AMP leads in ZS, ahead of CFSP and OSSCAR (best without recovery); CFSP leads in 14 of 24 pairs. Wanda and SparseGPT (U) retain dense ZS without reducing memory. 
+
+Memory, latency and cost. At equal FFN width, memory and latency are measured once per shape: on the 7–8B models batch-1 eager prefill falls by 5.1–23.9 % but decode does not; with CUDA graphs, 50 % width pruning reduces decode latency by 13.0–19.5 % on GLU models and depth pruning (SLEB, 30 %) by 30.5–40.8 %. Native FLAP and OSSCAR prefill at 1.4 × and 2.3 × dense, as their widths are not multiples of 128; aligned, at 0.86 × and 0.84 ×. Batch 8 and 2048-token inputs preserve the latency ordering. On Llama-2-7B, 12 of 25 methods compress in under 20 min; LoRA adds 0.7–1.2 h. 
+
+## 5 Conclusions 
+
+Under authors’ recipes, methods that prescribe LoRA lead in ZS on 7–8B models and depth pruning decodes fastest. Without recovery, a shared LS refit, the basic reconstruction where none is specified, halves the gap between criteria at equal width. We recommend comparing criteria after a common refit and before recovery, aligning widths to 128, timing decode with CUDA graphs, and reporting MMLU and PTB. 
+
+## References                                             
+
+> [1] H. Touvron et al. ,“Llama 2: Open foundation and fine-tuned chat models,”
+> arXiv:2307.09288 , 2023. [2] X. Zhu et al. , “A survey on model compression for large language models,” TACL , 2024. [3] H. Cheng et al. , “A survey on deep neural network pruning: Taxonomy, comparison, analysis, and recommendations,” IEEE TPAMI , 2024. [4] A. Jaiswal et al. , “Compressing LLMs: The truth is rarely pure and never simple,” in
+> ICLR , 2024. [5] H. Hu et al. , “Beyond FLOPs: Benchmarking real inference acceleration of LLM pruning under a GEMM-centric taxonomy,” in EMNLP , 2026. [6] G. Fang et al. , “DepGraph: Towards any structural pruning,” in CVPR , 2023. [7] Y. An et al. , “Fluctuation-based adaptive structured pruning for large language models,” in AAAI , 2024. [8] P. Martra, “Fragile knowledge, robust instruction-following: The width pruning di-chotomy in Llama-3.2,” arXiv:2512.22671 , 2025. [9] M. Sun et al. , “A simple and effective pruning approach for large language models,” in
+> ICLR , 2024. [10] L. G. Mugnaini et al. , “Efficient LLMs with AMP: Attention heads and MLP pruning,” in IJCNN , 2025. [11] Y. Wang et al. , “CFSP: An efficient structured pruning framework for LLMs with coarse-to-fine activation information,” in COLING , 2025.
+
+[12] X. Ma et al. , “LLM-Pruner: On the structural pruning of large language models,” in 
+
+NeurIPS , 2023. [13] M. Ai et al. , “NIRVANA: Structured pruning reimagined for large language model com-pression,” in COLM , 2026. [14] A. Sengupta et al. , “You only prune once: Designing calibration-free model compression with policy learning,” in ICLR , 2025. [15] S. Kolawole et al. , “Everybody prune now: Structured pruning of LLMs with only forward passes,” arXiv:2402.05406 , 2024. [16] Y. Liu et al. , “Pruning large language models by identifying and preserving functional networks,” arXiv:2508.05239 , 2025. [17] Z. Wang et al. , “GRASPrune: Global gating for budgeted structured pruning of large language models,” in ACL , 2026. [18] X. Meng et al. , “OSSCAR: One-shot structured pruning in vision and language models with combinatorial optimization,” in ICML , 2024. [19] D. Coello de Portugal Mecke et al. , “Prune, update and trim: Robust structured pruning for large language models,” arXiv:2605.18331 , 2026. [20] E. Kurtic et al. , “ZipLM: Inference-aware structured pruning of language models,” in 
+
+NeurIPS , 2023. [21] T. F. A. van der Ouderaa et al. , “The LLM surgeon,” in ICLR , 2024. [22] D. Wang et al. , “Forget the data and fine-tuning! Just fold the network to compress,” in 
+
+ICLR , 2025. [23] D. Liu et al. , “Pruning via merging: Compressing LLMs via manifold alignment based layer merging,” in EMNLP , 2024. [24] S. Ashkboos et al. , “SliceGPT: Compress large language models by deleting rows and columns,” in ICLR , 2024. [25] X. Wang et al. , “SVD-LLM: Truncation-aware singular value decomposition for large language model compression,” in ICLR , 2025. [26] Z. Yuan et al. , “ASVD: Activation-aware singular value decomposition for compressing large language models,” arXiv:2312.05821 , 2023. [27] J. Wang et al. , “Basis sharing: Cross-layer parameter sharing for large language model compression,” in ICLR , 2025. [28] Q. Wang et al. , “Dobi-SVD: Differentiable SVD for LLM compression and some new perspectives,” in ICLR , 2025. [29] J. Song et al. , “SLEB: Streamlining LLMs through redundancy verification and elimina-tion of transformer blocks,” in ICML , 2024. [30] B.-K. Kim et al. , “Shortened LLaMA: Depth pruning for large language models with comparison of retraining methods,” arXiv:2402.02834 , 2024. [31] L. Zhong et al. , “BlockPruner: Fine-grained pruning for large language models,” in 
+
+Findings of ACL , 2025. [32] E. Frantar and D. Alistarh, “SparseGPT: Massive language models can be accurately pruned in one-shot,” in ICML , 2023. [33] A. Yang et al. , “Qwen2.5 technical report,” arXiv:2412.15115 , 2024. [34] A. Yang et al. , “Qwen3 technical report,” arXiv:2505.09388 , 2025. [35] A. Q. Jiang et al. , “Mistral 7B,” arXiv:2310.06825 , 2023. [36] Gemma Team, “Gemma 2: Improving open language models at a practical size,” 
+
+arXiv:2408.00118 , 2024. [37] S. Biderman et al. , “Pythia: A suite for analyzing large language models across training and scaling,” in ICML , 2023. [38] E. J. Hu et al. , “LoRA: Low-rank adaptation of large language models,” in ICLR , 2022. [39] S. Merity et al.; C. Raffel et al.; M. P. Marcus et al., “WikiText-2 (ICLR 2017); C4 (JMLR 2020); Penn Treebank (Comput. Linguist. 1993).” [40] C. Clark et al., “BoolQ (NAACL 2019); PIQA, Y. Bisk et al. (AAAI 2020); HellaSwag, R. Zellers et al. (ACL 2019); WinoGrande, K. Sakaguchi et al. (AAAI 2020); ARC, P. Clark et al. (arXiv 2018); OpenBookQA, T. Mihaylov et al. (EMNLP 2018).” [41] D. Hendrycks et al. , “Measuring massive multitask language understanding,” in ICLR ,2021. [42] L. Gao et al. , “A framework for few-shot language model evaluation.” v0.4.8, 2025.
