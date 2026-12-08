@@ -2324,6 +2324,70 @@ function testPaperVenueTimeBadgesInSidebar() {
   assert.deepEqual(searchArxiv.groups.flatMap((g) => g.papers.map((p) => p.title)), ['Arxiv Paper']);
 }
 
+function testMarkStatusFiltersReuseNormalSidebarViews() {
+  const sidebar = loadSidebarForTest('#/202606/24/paper-a');
+  const tools = sidebar.__test;
+  const model = tools.parseSidebar(sampleSidebar);
+  const readMap = {
+    '202606/24/paper-a': 'good',
+    '202606/24/paper-b': 'blue',
+    '202606/23/paper-d': 'orange',
+    'conference/neurips-2024/paper-c': 'bad',
+    'conference/iclr-2025/paper-e': 'read',
+  };
+  const expectations = {
+    good: { visible: 'Paper A', hidden: ['Paper B', 'Paper C', 'Paper D', 'Paper E'] },
+    blue: { visible: 'Paper B', hidden: ['Paper A', 'Paper C', 'Paper D', 'Paper E'] },
+    orange: { visible: 'Paper D', hidden: ['Paper A', 'Paper B', 'Paper C', 'Paper E'] },
+    bad: { visible: 'Paper C', hidden: ['Paper A', 'Paper B', 'Paper D', 'Paper E'] },
+  };
+
+  assert.equal(tools.normalizeSidebarFilter('good'), 'good');
+  assert.equal(tools.normalizeSidebarFilter('blue'), 'blue');
+  assert.equal(tools.normalizeSidebarFilter('orange'), 'orange');
+  assert.equal(tools.normalizeSidebarFilter('bad'), 'bad');
+  assert.equal(tools.normalizeSidebarFilter('read'), 'all');
+  assert.equal(tools.normalizeSidebarFilter('unknown'), 'all');
+
+  const buttons = tools.renderFilterButtons('orange');
+  assert.equal((buttons.match(/data-filter="/g) || []).length, 6);
+  assert.ok(buttons.includes('dpr-sidebar-filter-orange is-active'));
+  assert.ok(buttons.includes('aria-label="只看标记 3 的论文"'));
+  assert.ok(!buttons.includes('dpr-sidebar-filter-good is-active'));
+
+  Object.keys(expectations).forEach((filter) => {
+    const expectation = expectations[filter];
+    const html = tools.renderBodyHtml(model, {
+      expandedGroups: { conference: true, daily: true },
+      conferenceViewMode: 'conf',
+      dailyViewMode: 'date',
+      activeConference: 'neurips-2024',
+      activeDailyDate: '20260624',
+      filter,
+      readMap,
+    });
+    assert.ok(html.includes(expectation.visible), `${filter} should show ${expectation.visible}`);
+    expectation.hidden.forEach((title) => assert.ok(!html.includes(title), `${filter} should hide ${title}`));
+    assert.ok(!html.includes('data-axis-key="__results__"'), '标记筛选应复用普通侧栏视图');
+  });
+
+  const searchView = tools.buildDailyResultView(model, {
+    keyword: 'paper',
+    markStatus: 'blue',
+    readMap,
+  });
+  assert.deepEqual(searchView.groups.flatMap((group) => group.papers.map((paper) => paper.title)), ['Paper B']);
+  assert.equal(searchView.tabs[0].label, '标记 2 搜索');
+
+  const emptyHtml = tools.renderBodyHtml(model, {
+    expandedGroups: { conference: true, daily: true },
+    filter: 'good',
+    search: 'paper c',
+    readMap,
+  });
+  assert.ok(emptyHtml.includes('没有匹配的论文'));
+}
+
 function testFilterToggleAndExternalReadStateSync() {
   const sidebar = loadSidebarForTest('#/');
   const tools = sidebar.__test;
@@ -2377,6 +2441,17 @@ function testFilterToggleAndExternalReadStateSync() {
   );
   assert.ok(!allReadPackHtml.includes('ATSP · 365天'), '未读模式下全部已读的大礼包不应继续渲染空分组');
   assert.ok(allReadPackHtml.includes('没有匹配的论文'));
+  const markedPackHtml = tools.renderBodyHtml(
+    { daily: [], conferences: [], starterPacks: packs },
+    { filter: 'good', readMap: { [`starter-pack/${run}/papers/only`]: 'good' } },
+  );
+  assert.ok(markedPackHtml.includes('Only Paper'));
+  const otherMarkPackHtml = tools.renderBodyHtml(
+    { daily: [], conferences: [], starterPacks: packs },
+    { filter: 'blue', readMap: { [`starter-pack/${run}/papers/only`]: 'good' } },
+  );
+  assert.ok(!otherMarkPackHtml.includes('Only Paper'));
+  assert.ok(otherMarkPackHtml.includes('没有匹配的论文'));
 
   // 3. 源码契约：点击筛选按钮保持滚动、不触发 dpr-sidebar-updated，并统一同步按钮态
   const sidebarJs = fs.readFileSync(require.resolve('../app/dpr-sidebar.js'), 'utf8');
@@ -2403,6 +2478,10 @@ function testFilterToggleAndExternalReadStateSync() {
   const css = fs.readFileSync(require.resolve('../app/app.css'), 'utf8');
   assert.ok(/\.dpr-sidebar-toolbar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*22;/s.test(css));
   assert.ok(/body\.dpr-dark\s+\.dpr-sidebar-filter-btn\.is-active\s*\{[^}]*background:\s*#243552;/s.test(css));
+  assert.ok(/\.dpr-sidebar-filter\s*\{[^}]*grid-template-columns:\s*repeat\(12, minmax\(0, 1fr\)\)/s.test(css));
+  assert.ok(/\.dpr-sidebar-filter-mark\s*\{[^}]*grid-column:\s*span 3;/s.test(css));
+  assert.ok(/\.dpr-sidebar-filter-good\.is-active\s*\{[^}]*background:\s*#dcfce7;/s.test(css));
+  assert.ok(/body\.dpr-dark\s+\.dpr-sidebar-filter-bad\.is-active\s*\{[^}]*background:\s*#7f1d1d;/s.test(css));
 }
 
 testReadStatusNormalization();
@@ -2411,6 +2490,7 @@ testPanelHeaderFullRowToggleAndBottomDockedDailyContract();
 testTopicRelevanceSortOrdersConferenceBeforeNewestArxiv();
 testCaseInsensitiveTagDeduplicationInSidebar();
 testPaperVenueTimeBadgesInSidebar();
+testMarkStatusFiltersReuseNormalSidebarViews();
 testFilterToggleAndExternalReadStateSync();
 
 console.log('dpr sidebar v2 tests passed');

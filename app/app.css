@@ -8793,13 +8793,20 @@ body.dpr-sidebar-resizing {
 }
 .dpr-sidebar-filter {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   width: 100%;
   box-sizing: border-box;
   background: #f1f4f8;
   border-radius: 9px;
   padding: 3px;
-  gap: 0;
+  gap: 3px;
+}
+.dpr-sidebar-filter-all,
+.dpr-sidebar-filter-unread {
+  grid-column: span 6;
+}
+.dpr-sidebar-filter-mark {
+  grid-column: span 3;
 }
 .dpr-sidebar-filter-btn {
   border: none;
@@ -8822,6 +8829,22 @@ body.dpr-sidebar-resizing {
   font-weight: 650;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
+.dpr-sidebar-filter-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: -1px;
+}
+.dpr-sidebar-filter-mark {
+  padding-right: 0;
+  padding-left: 0;
+}
+.dpr-sidebar-filter-good:not(.is-active) { color: #166534; }
+.dpr-sidebar-filter-blue:not(.is-active) { color: #1d4ed8; }
+.dpr-sidebar-filter-orange:not(.is-active) { color: #6d28d9; }
+.dpr-sidebar-filter-bad:not(.is-active) { color: #b91c1c; }
+.dpr-sidebar-filter-good.is-active { background: #dcfce7; color: #166534; }
+.dpr-sidebar-filter-blue.is-active { background: #dbeafe; color: #1d4ed8; }
+.dpr-sidebar-filter-orange.is-active { background: #ede9fe; color: #6d28d9; }
+.dpr-sidebar-filter-bad.is-active { background: #fee2e2; color: #b91c1c; }
 .dpr-sidebar-unread-count {
   background: #e11d48;
   color: #ffffff;
@@ -9862,6 +9885,14 @@ body.dpr-dark .dpr-sidebar-filter-btn.is-active {
   color: #f8fafc;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 0 0 1px rgba(148, 163, 184, 0.24);
 }
+body.dpr-dark .dpr-sidebar-filter-good:not(.is-active) { color: #86efac; }
+body.dpr-dark .dpr-sidebar-filter-blue:not(.is-active) { color: #93c5fd; }
+body.dpr-dark .dpr-sidebar-filter-orange:not(.is-active) { color: #c4b5fd; }
+body.dpr-dark .dpr-sidebar-filter-bad:not(.is-active) { color: #fca5a5; }
+body.dpr-dark .dpr-sidebar-filter-good.is-active { background: #14532d; color: #bbf7d0; }
+body.dpr-dark .dpr-sidebar-filter-blue.is-active { background: #1e3a8a; color: #bfdbfe; }
+body.dpr-dark .dpr-sidebar-filter-orange.is-active { background: #4c1d95; color: #ddd6fe; }
+body.dpr-dark .dpr-sidebar-filter-bad.is-active { background: #7f1d1d; color: #fecaca; }
 body.dpr-dark .dpr-sidebar-panel {
   border-bottom-color: #1e293b;
 }

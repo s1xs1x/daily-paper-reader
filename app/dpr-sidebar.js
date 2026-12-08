@@ -5,7 +5,7 @@
  * 解析：直接读取条目 <a data-sidebar-item="..."> 上的 JSON payload
  *
  * UI：
- *   - 顶部工具条：[全部 / 未读] segmented control + 搜索框（debounce 200ms）
+ *   - 顶部工具条：[全部 / 未读 / 1 / 2 / 3 / 4] 筛选 + 搜索框（debounce 200ms）
  *   - 主体：会议论文 + 专题回溯 + 日报，复用同一套论文行与阅读交互
  *   - 阅读状态接入 window.DPRReadStateSync（Supabase）或 localStorage 回退
  *   - hashchange → syncActive() 高亮 + 滚动居中
@@ -585,6 +585,14 @@
     if (n === '3') return 'orange';
     if (n === '4') return 'bad';
     return '';
+  }
+  function normalizeSidebarFilter(value) {
+    if (value === 'unread') return 'unread';
+    return MARK_STATUSES.some(function (item) { return item.key === value; }) ? value : 'all';
+  }
+  function markStatusForFilter(value) {
+    var filter = normalizeSidebarFilter(value);
+    return filter === 'all' || filter === 'unread' ? '' : filter;
   }
   function shouldAutoMarkRead(status) {
     return !normalizeReadStatus(status);
@@ -1296,6 +1304,7 @@
       keyword: String(opts.keyword || '').trim().toLowerCase(),
       readMap: opts.readMap || {},
       unreadOnly: !!opts.unreadOnly,
+      markStatus: markStatusForFilter(opts.markStatus),
       currentPaperId: currentPaperId || '',
       unreadResultPaperIds: normalizePaperIdSet(opts.unreadResultPaperIds),
     };
@@ -1305,6 +1314,7 @@
     var opts = resolveResultOptions(options);
     var id = paperIdentity(paper);
     if (opts.keyword && paperSearchText(paper).indexOf(opts.keyword) === -1) return false;
+    if (opts.markStatus && paperReadStatus(paper, opts.readMap) !== opts.markStatus) return false;
     // 首次进入未读时当前页可能已经标记已读，不在快照中；仍需保留当前阅读项。
     if (opts.unreadOnly && opts.unreadResultPaperIds) return !!id && (id === opts.currentPaperId || opts.unreadResultPaperIds.has(id));
     if (opts.unreadOnly && paperReadStatus(paper, opts.readMap) && paperIdentity(paper) !== opts.currentPaperId) return false;
@@ -1313,7 +1323,7 @@
 
   function filterModelForPaperResults(model, options) {
     var opts = resolveResultOptions(options);
-    if (!opts.keyword && !opts.unreadOnly) return model || { home: null, tutorial: null, daily: [], conferences: [] };
+    if (!opts.keyword && !opts.unreadOnly && !opts.markStatus) return model || { home: null, tutorial: null, daily: [], conferences: [] };
     var source = model || {};
     var filtered = {
       home: source.home || null,
@@ -1359,15 +1369,18 @@
     return filtered;
   }
 
-  function modelForUnreadNormalFilter(model, readMap) {
+  function modelForNormalPaperFilter(model, readMap) {
     var keyword = String(state.search || '').trim();
-    if (state.filter !== 'unread' || keyword) return model;
+    var unreadOnly = state.filter === 'unread';
+    var markStatus = markStatusForFilter(state.filter);
+    if ((!unreadOnly && !markStatus) || keyword) return model;
     var currentPaperHref = resolveCurrentPaperHrefForRender(model, {
       currentPaperHref: state.pendingPaperHref || currentRouteHref(),
     });
     return filterModelForPaperResults(model, {
       readMap: readMap || {},
-      unreadOnly: true,
+      unreadOnly: unreadOnly,
+      markStatus: markStatus,
       currentPaperId: currentPaperHref ? paperIdFromHref(currentPaperHref) : '',
       unreadResultPaperIds: state.unreadResultPaperIds,
     });
@@ -1375,8 +1388,12 @@
 
   function resultTabLabel(options) {
     var opts = resolveResultOptions(options);
+    var mark = MARK_STATUSES.filter(function (item) { return item.key === opts.markStatus; })[0];
+    var markLabel = mark ? '标记 ' + mark.label : '';
+    if (opts.keyword && markLabel) return markLabel + ' 搜索';
     if (opts.keyword && opts.unreadOnly) return '未读搜索';
     if (opts.keyword) return '搜索结果';
+    if (markLabel) return markLabel;
     if (opts.unreadOnly) return '未读';
     return '全部';
   }
@@ -1967,7 +1984,7 @@
     bodyEl: null,
     searchInput: null,
     unreadCountEl: null,
-    filter: 'all', // 'all' | 'unread'
+    filter: 'all', // 'all' | 'unread' | 'good' | 'blue' | 'orange' | 'bad'
     search: '',
     taskSort: 'score',
     unreadResultPaperIds: null,
@@ -1994,7 +2011,7 @@
   function loadPersistedFilter() {
     try {
       var v = window.localStorage && window.localStorage.getItem(FILTER_KEY);
-      return v === 'unread' ? 'unread' : 'all';
+      return normalizeSidebarFilter(v);
     } catch (e) {
       return 'all';
     }
@@ -2163,13 +2180,25 @@
     return false;
   }
 
+  function renderFilterButtons(activeFilter) {
+    var filter = normalizeSidebarFilter(activeFilter);
+    var allActive = filter === 'all' ? ' is-active' : '';
+    var unreadActive = filter === 'unread' ? ' is-active' : '';
+    var html =
+      '<button type="button" class="dpr-sidebar-filter-btn dpr-sidebar-filter-all' + allActive + '" data-filter="all" role="tab" aria-selected="' + (filter === 'all' ? 'true' : 'false') + '">全部</button>' +
+      '<button type="button" class="dpr-sidebar-filter-btn dpr-sidebar-filter-unread' + unreadActive + '" data-filter="unread" role="tab" aria-selected="' + (filter === 'unread' ? 'true' : 'false') + '">未读 <span class="dpr-sidebar-unread-count" data-count="0">0</span></button>';
+    return html + MARK_STATUSES.map(function (item) {
+      var active = filter === item.key;
+      var label = '只看标记 ' + item.label + ' 的论文';
+      return '<button type="button" class="dpr-sidebar-filter-btn dpr-sidebar-filter-mark dpr-sidebar-filter-' + safeAttr(item.key) + (active ? ' is-active' : '') + '" data-filter="' + safeAttr(item.key) + '" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" aria-label="' + safeAttr(label) + '" title="' + safeAttr(label) + '">' + safeText(item.label) + '</button>';
+    }).join('');
+  }
+
   function renderShell(root) {
     var homeHref = (state.model.home && state.model.home.href) || '#/';
     var tutorialHref = (state.model.tutorial && state.model.tutorial.href) || '#/tutorial/README';
     var homeLabel = (state.model.home && state.model.home.label) || '首页';
     var tutorialLabel = (state.model.tutorial && state.model.tutorial.label) || '教程';
-    var filterAllActive = state.filter === 'all' ? 'is-active' : '';
-    var filterUnreadActive = state.filter === 'unread' ? 'is-active' : '';
     root.innerHTML =
       '<button type="button" class="dpr-sidebar-mobile-toggle" aria-label="切换侧边栏">' +
       '<span></span><span></span><span></span></button>' +
@@ -2179,9 +2208,8 @@
       '    <span class="dpr-sidebar-search-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="display:block"><circle cx="7" cy="7" r="4.8"></circle><path d="M10.8 10.8L14 14"></path></svg></span>' +
       '    <input type="search" class="dpr-sidebar-search" placeholder="搜索标题 / 摘要 / 标签" autocomplete="off" spellcheck="false" />' +
       '  </div>' +
-      '  <div class="dpr-sidebar-filter" role="tablist">' +
-      '    <button type="button" class="dpr-sidebar-filter-btn ' + filterAllActive + '" data-filter="all" role="tab" aria-selected="' + (state.filter === 'all' ? 'true' : 'false') + '">全部</button>' +
-      '    <button type="button" class="dpr-sidebar-filter-btn ' + filterUnreadActive + '" data-filter="unread" role="tab" aria-selected="' + (state.filter === 'unread' ? 'true' : 'false') + '">未读 <span class="dpr-sidebar-unread-count" data-count="0">0</span></button>' +
+      '  <div class="dpr-sidebar-filter" role="tablist" aria-label="按阅读状态筛选">' +
+      renderFilterButtons(state.filter) +
       '  </div>' +
       '</div>' +
       '<nav class="dpr-sidebar-body" aria-label="论文导航"></nav>' +
@@ -2280,7 +2308,7 @@
       activeConferenceTag: vs.activeConferenceTag || '',
       search: String(vs.search || ''),
       taskSort: vs.taskSort === 'date' ? 'date' : 'score',
-      filter: vs.filter === 'unread' ? 'unread' : 'all',
+      filter: normalizeSidebarFilter(vs.filter),
       readMap: vs.readMap || {},
       expandedAxisSections: normalizeSet(vs.expandedAxisSections),
       currentPaperHref: normalizeRouteHref(vs.currentPaperHref || ''),
@@ -2294,16 +2322,17 @@
     var axisMode = mode || '';
     var keyword = vs.search.trim();
     var resultMode = axisMode === 'results' || !!keyword;
-    var normalUnreadFilterMode = vs.filter === 'unread' && !keyword && axisMode !== 'results';
+    var normalPaperFilterMode = (vs.filter === 'unread' || !!markStatusForFilter(vs.filter)) && !keyword && axisMode !== 'results';
     var currentPaperHref = resolveCurrentPaperHrefForRender(model, vs);
     var resultOptions = {
       keyword: keyword,
       readMap: map,
       unreadOnly: vs.filter === 'unread',
+      markStatus: markStatusForFilter(vs.filter),
       currentPaperId: currentPaperHref ? paperIdFromHref(currentPaperHref) : '',
       unreadResultPaperIds: vs.unreadResultPaperIds,
     };
-    var viewModel = normalUnreadFilterMode ? filterModelForPaperResults(model, resultOptions) : model;
+    var viewModel = normalPaperFilterMode ? filterModelForPaperResults(model, resultOptions) : model;
     if (group === 'conference') {
       if (resultMode) return buildConferenceResultView(model, resultOptions);
       return axisMode === 'tag'
@@ -2318,18 +2347,20 @@
     var html = [];
     var vs = resolveViewState(viewState);
     var unreadOnly = vs.filter === 'unread';
+    var markStatus = markStatusForFilter(vs.filter);
     var keyword = vs.search.trim();
     var resultMode = !!keyword;
-    var normalUnreadFilterMode = unreadOnly && !keyword;
+    var normalPaperFilterMode = (unreadOnly || !!markStatus) && !keyword;
     var currentPaperHref = resolveCurrentPaperHrefForRender(model, vs);
     var resultOptions = {
       keyword: keyword,
       readMap: vs.readMap,
       unreadOnly: unreadOnly,
+      markStatus: markStatus,
       currentPaperId: currentPaperHref ? paperIdFromHref(currentPaperHref) : '',
       unreadResultPaperIds: vs.unreadResultPaperIds,
     };
-    var viewModel = normalUnreadFilterMode ? filterModelForPaperResults(model, resultOptions) : model;
+    var viewModel = normalPaperFilterMode ? filterModelForPaperResults(model, resultOptions) : model;
     var renderedGroups = 0;
     if (viewModel && viewModel.conferences && viewModel.conferences.length) {
       var conferenceView = resultMode
@@ -2360,7 +2391,7 @@
     ['backtrack', 'daily'].forEach(function (panel) {
       var panelModel = modelForDailyPanel(viewModel, panel);
       var guides = panel === 'backtrack' ? (model.starterPacks || []) : [];
-      if (panel === 'backtrack' && normalUnreadFilterMode && guides.length) {
+      if (panel === 'backtrack' && normalPaperFilterMode && guides.length) {
         guides = guides.filter(function (pack) {
           if (!pack.papers || !pack.papers.length) return true;
           return pack.papers.some(function (paper) {
@@ -2401,7 +2432,7 @@
         }));
       }
     });
-    if ((resultMode || normalUnreadFilterMode) && renderedGroups === 0) {
+    if ((resultMode || normalPaperFilterMode) && renderedGroups === 0) {
       html.push('<div class="dpr-sidebar-empty">没有匹配的论文</div>');
     }
     return html.join('');
@@ -2492,7 +2523,7 @@
   function updateDailyCalendarUnreadMarks(readMap) {
     if (!state.bodyEl) return;
     var map = readMap || {};
-    var calendarModel = modelForUnreadNormalFilter(state.model, map);
+    var calendarModel = modelForNormalPaperFilter(state.model, map);
     ['daily', 'backtrack'].forEach(function (panel) {
       var view = buildDailyPanelView(calendarModel, panel, state, map);
       var daysByKey = {};
@@ -2520,7 +2551,7 @@
     panel = panel || 'daily';
     var vs = resolveViewState(viewState || state);
     var map = readMap || vs.readMap || {};
-    var axisModel = modelForUnreadNormalFilter(model, map);
+    var axisModel = modelForNormalPaperFilter(model, map);
     var dailyView = buildDailyPanelView(axisModel, panel, vs, map);
     var preferredDateKey = String(vs[dailyPanelField(panel, 'Date')] || '');
     var group = null;
@@ -2545,7 +2576,7 @@
 
   function syncResolvedAxisState() {
     var readMap = ReadState.getAll();
-    var axisModel = modelForUnreadNormalFilter(state.model, readMap);
+    var axisModel = modelForNormalPaperFilter(state.model, readMap);
     ['daily', 'backtrack'].forEach(function (panel) {
       var dailyView = buildDailyPanelView(axisModel, panel, state, readMap);
       state[dailyPanelField(panel, 'Date')] = dailyView.activeDateKey || '';
@@ -3211,8 +3242,8 @@
       if (fbtn) {
         e.preventDefault();
         var f = fbtn.getAttribute('data-filter') || 'all';
-        state.filter = f === 'unread' ? 'unread' : 'all';
-        // 显式点击“全部 / 未读”时清空旧快照：切回或再次点击“未读”按最新真实未读状态重建，
+        state.filter = normalizeSidebarFilter(f);
+        // 显式切换筛选时清空旧未读快照；再次进入“未读”按最新真实未读状态重建，
         // 停留在“未读”内连续阅读、打标或切换标签/日期/会议时继续保持当前快照不消失。
         state.unreadResultPaperIds = null;
         persistFilter();
@@ -3630,6 +3661,8 @@
         renderBodyHtml: renderBodyHtml,
         normalizeReadStatus: normalizeReadStatus,
         statusForMarkIndex: statusForMarkIndex,
+        normalizeSidebarFilter: normalizeSidebarFilter,
+        markStatusForFilter: markStatusForFilter,
         shouldAutoMarkRead: shouldAutoMarkRead,
         clampSidebarWidth: clampSidebarWidth,
         loadPersistedSidebarWidth: loadPersistedSidebarWidth,
@@ -3646,6 +3679,7 @@
         resolveCurrentPaperHrefForRender: resolveCurrentPaperHrefForRender,
         updatePaperTitleOverflowMarks: updatePaperTitleOverflowMarks,
         renderQuickLink: renderQuickLink,
+        renderFilterButtons: renderFilterButtons,
         renderFeedbackQuickButton: renderFeedbackQuickButton,
         renderSidebarHeader: renderSidebarHeader,
         renderSidebarFooterControls: renderSidebarFooterControls,
