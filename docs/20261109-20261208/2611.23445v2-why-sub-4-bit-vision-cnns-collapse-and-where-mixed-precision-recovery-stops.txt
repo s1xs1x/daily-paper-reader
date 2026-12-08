@@ -1,0 +1,811 @@
+Why Sub-4-Bit Vision CNNs Collapse—and Where
+Mixed-Precision Recovery Stops
+Michael Schroeder
+GE Appliances, a Haier company
+michael.schroeder2@geappliances.com
+Abstract
+Compressing convolutional vision models from FP32 to 8-bit integers (INT8) is
+nearly lossless: on a mature EfficientNet-B0 checkpoint (72.86% ImageNet-1k top-
+1), full-integer INT8 LiteRT conversion shrinks model size by 70.7% (20.43 MB →
+6.00 MB) and lowers median CPU latency by 32.2% (9.81 ms →6.65 ms) with
+only 0.06 percentage points accuracy loss (72.81%). Pushing compression to
+uniform 4-bit (W4) or 3-bit (W3) weights, however, causes severe accuracy degra-
+dation to 23.03% (W4) and 0.30% (W3). We analyze the mechanisms of sub-4-bit
+degradation and establish the limits of mixed-precision recovery across all 50,000
+ImageNet-1k validation images. Through a 46-arm layerwise sensitivity screen, an
+82-layer dynamic-programming (DP) bit-allocation study, and a 16-arm factorial
+ablation crossing precision maps, per-channel MSE clipping, and BatchNorm (BN)
+recalibration, we trace this degradation to three factors: (1) high sensitivity in
+early 3 × 3 depthwise filters, where protecting 0.34% of weights (14 KB) at W8
+restores +42.92 points on W4 (65.95%) while FP16 adds only +0.03 points; (2)
+outlier-stretched step sizes that interact strongly with stale BN statistics (+3.94 to
++9.00 points recovery); and (3) a ∼3.9-point cumulative error floor at 3.56 mean
+bits, where DP allocation reaches 67.94% post-training and 68.98% after 1-epoch
+QAT with BN recalibration. Crucially, CPU benchmarks expose a sharp hard-
+ware reality gap: whereas INT8 accelerates all 82 layers via native 8-bit SIMD
+instructions (6.65 ms), exported 4-bit (WI4, 3.59 MB) and packed 3-bit (INT3,
+2.47 MB) models lack native sub-byte depthwise kernels on standard ARM/x86
+CPUs and run 1.48× (15.43 ms) to 21.5× (376.8 ms) slower than FP32 due to
+software bit-unpacking overhead.
+1
+Introduction: Why 3-Bit Breaks Compact Vision Models
+Quantization to 4-bit and 3-bit weights is widely used in large language models, where dense
+linear projections accumulate dot products across thousands of input channels and average out per-
+weight rounding noise [Xiao et al., 2023]. Compact computer vision backbones such as MobileNet
+and EfficientNet [Tan and Le, 2019] are structured differently. To minimize multiply-accumulate
+operations on edge devices, they factor standard convolutions into 1×1 pointwise channel projections
+and 3 × 3 or 5 × 5 depthwise spatial convolutions [Jacob et al., 2018, Nagel et al., 2019, Li et al.,
+2021].
+A 3 × 3 depthwise filter contains only 9 scalar weights per channel, with no cross-channel accumu-
+lation [Nagel et al., 2019, Wang et al., 2019, Li et al., 2021]. When those 9 floating-point weights are
+quantized to a uniform 3-bit signed integer grid ({−3, −2, −1, 0, +1, +2, +3}, 7 levels) or a 4-bit
+grid ({−7, . . . , +7}, 15 levels), three degradation mechanisms compound:
+1. Spatial Filter Degradation in Low-Channel Early Stages: In the input stem and Stages
+1–2 of EfficientNet-B0, the network has only 16 to 32 channels to extract spatial edges,
+Preprint.
+arXiv:2611.23445v2  [cs.AI]  19 Nov 2026
+
+
+corners, and color gradients from the 224 × 224 input image. As demonstrated in mixed-
+precision architecture search [Wang et al., 2019, Shen et al., 2021] and block-reconstruction
+post-training quantization (BRECQ) [Li et al., 2021], early depthwise separable blocks
+exhibit much stronger second-order output sensitivity and lower structural redundancy than
+late pointwise projections: rounding a 9-weight edge detector to 7 discrete levels alters its
+spatial orientation before deeper layers process the feature map.
+2. Outlier-Stretched Step Sizes: Standard symmetric min-max quantization sets each chan-
+nel’s step size from its single largest magnitude weight: ∆= maxi |wi|/Qmax. As analyzed
+in minimum mean-squared error (OMSE) quantization [Choukroun et al., 2019], analytical
+4-bit clipping [Banner et al., 2019], and outlier-aware quantization [Xiao et al., 2023], bell-
+shaped weight and activation distributions face a sharp trade-off between outlier clipping
+distortion and inner-bin rounding resolution. For 3-bit quantization (Qmax = 3), a single
+outlier weight 3× larger than the channel’s standard deviation stretches ∆wide enough that
+every weight with |wi| < 0.5 ∆rounds to the zero bin (qi = 0).
+3. Downstream BatchNorm Moment Drift: Coarse weight rounding systematically shifts
+the mean and variance of each convolution’s output activations [Nagel et al., 2019, Banner
+et al., 2019, Li et al., 2021]. When a quantized filter feeds a BatchNorm layer [Jacob et al.,
+2018] whose running moments were frozen during FP32 training, the shifted activations are
+mis-centered and either saturate the ReLU6 upper bound or collapse to zero.
+In this study, we quantify each stage of this failure cascade on ImageNet-1k [Deng et al., 2009] and
+evaluate a four-stage recovery pipeline: (i) early-layer W8 protection, (ii) per-channel MSE outlier
+clipping [Choukroun et al., 2019, Banner et al., 2019], (iii) 1,000-image BatchNorm recalibra-
+tion [Nagel et al., 2019], and (iv) 82-layer dynamic-programming (DP) bit allocation [Wang et al.,
+2019] followed by quantization-aware training (QAT) [Zhuang et al., 2018, Esser et al., 2020,
+Lee et al., 2025]. Alongside our accuracy analysis, we benchmark exported FlatBuffer and packed-
+bitstream artifacts on CPU to evaluate the systems-level deployment trade-off between sub-byte
+storage savings and runtime unpacking latency.
+2
+Experimental Foundation: Baseline Checkpoints and Maturity Effects
+To ensure reproducible, leakage-free comparisons, all evaluations in this paper use the complete
+50,000-image ImageNet-1k validation set under verified deterministic preprocessing. Our refer-
+ence backbones are scratch-trained ReLU6/SGD EfficientNet-B0, B1, and B2 models [Tan and Le,
+2019] trained for 88 epochs. Specifically, EfficientNet-B0 (5.32M parameters, 224 × 224) reaches
+72.864% top-1 (91.106% top-5) at its selected epoch-86 checkpoint (72.840% at terminal epoch 88);
+EfficientNet-B1 (7.85M parameters, 240 × 240) reaches 74.908% top-1 (92.192% top-5) at epoch
+87 (74.826% at epoch 88); and EfficientNet-B2 (9.17M parameters, 260 × 260) reaches 75.952%
+top-1 (92.752% top-5) at epoch 88.
+2.1
+Why Early-Epoch Pilots Underestimate Quantization Fragility
+A common pitfall in rapid quantization screening is evaluating low-bit schemes on lightly trained
+checkpoints. In our initial epoch-1 pilots (5.88%–18.88% FP32 top-1), uniform INT4 and lin-
+ear INT3 quantization appeared nearly lossless, losing less than 1.6 percentage points. Once
+checkpoints converged above 70% top-1, however, uniform post-training quantization degraded
+substantially (Figure 2): under uniform W4 weight fake quantization, mature B0 lost 49.82 points
+(72.86% →23.03%), mature B1 lost 24.39 points (74.92% →50.53%), and a mature hybrid-
+BiFPN B0 checkpoint lost 51.15 points (69.99% →18.84%). Early checkpoints rely on coarse,
+low-frequency representations that tolerate heavy rounding, whereas converged networks encode
+fine-grained decision boundaries across coupled depthwise and pointwise filters that break under
+uniform low-bit discretization [Nagel et al., 2019, Li et al., 2021, Shen et al., 2021].
+2.2
+Instability of Uniform 3-Bit QAT and Logarithmic Grids
+Before introducing mixed precision, we tested whether quantization-aware training (QAT) [Jacob
+et al., 2018, Zhuang et al., 2018, 2022, Esser et al., 2020] could recover accuracy in a uniform 3-bit
+model. As analyzed by Lee et al. [2025], latent weight updates in QAT only modify the discrete
+2
+
+
+A. Why Uniform 3-Bit Quantization Fails on Compact CNNs (72.86% →0.30%)
+1. 3 × 3 Depthwise
+Filters
+Only 9 weights/channel
+with no cross-channel
+averaging; 7 levels
+({−3.. + 3}) erase edge
+orientation.
+2. Outlier Step Sizes
+One outlier stretches
+max-abs step
+∆= max |w|/3, collapsing
+inner weights into the zero
+bin (q = 0).
+3. BatchNorm Drift
+Weight rounding shifts
+channel means and
+variances, causing frozen
+FP32 BatchNorm moments
+to misfire.
+B. Five-Step Mixed-Precision Recovery Waterfall on EfficientNet-B0 (50k Validation)
+0%
+20%
+40%
+60%
+75%
+FP32: 72.86% (INT8: 72.81%)
+0. Uniform W3 (3.00b)
+0.30% (random chance)
+1. + Early W8 (0.34%)
+6.78% (65.95% if rest W4)
+2. + Tiered & MSE Clip
+60.15%
+3.55b (+9.00 pp clip)
+3. + 1K BN Recal
+64.09%
+3.55b (+3.94 pp BN)
+4. + 82-Layer DP
+67.94%
+3.56b (+3.85 pp DP)
+5. + 1-Ep QAT + BN
+68.98%
+3.56b (−3.88 pp gap)
+Figure 1: Mechanisms of sub-4-bit quantization failure and the 5-step mixed-precision recovery
+waterfall on EfficientNet-B0. (A) Uniform 3-bit quantization fails due to three compounding effects:
+(1) each 3×3 depthwise spatial filter has only 9 weights per channel (unlike dense layers that average
+hundreds of inputs), so 7 signed levels ({−3..+3}) erase edge orientation in low-channel early stages;
+(2) a single outlier weight stretches the symmetric max-abs step size ∆= max |w|/3, collapsing
+the inner 95% of weights into the zero bin (q = 0); and (3) coarse weight rounding shifts output
+channel means and variances, causing frozen FP32 BatchNorm statistics to mis-center activations
+and saturate ReLU6. (B) Protecting 0.34% of early weights (14 KB) at W8 rescues +42.92 pp when
+the rest of the model is W4 (65.95%). For a 3.55–3.56-bit mixed W8/W4/W3 model, combining
+per-channel MSE clipping (+9.00 pp), 1,000-image BatchNorm recalibration (+3.94 pp), 82-layer
+dynamic-programming bit allocation (+3.85 pp to 67.94% PTQ), and 1 epoch of QAT with post-QAT
+BN recalibration recovers top-1 accuracy from 0.30% to 68.98% across all 50,000 validation images.
+10
+20
+30
+40
+50
+60
+70
+80
+Full 50,000-Image ImageNet-1k Validation Top-1 Accuracy (%)
+EfficientNet-B0
+(Baseline e86)
+EfficientNet-B1
+(Baseline e87)
+B0 Hybrid-BiFPN
+(Conv-Neck e90)
+B0 BiFPN-Attention
+(Hybrid e86)
+72.87%
+23.05%
+-49.82 pp
+74.92%
+50.53%
+-24.39 pp
+69.99%
+18.84%
+-51.15 pp
+73.15%
+51.14%
+-22.02 pp
+Mature Checkpoint Sensitivity to Uniform 4-Bit (INT4) Weight Fake Quantization
+FP32 Baseline
+Uniform INT4 Weight Fake-Quant
+Figure 2: Uniform 4-bit (INT4) weight quantization on mature B0 and B1 checkpoints. Con-
+verged checkpoints suffer severe post-training accuracy drops (−49.82 pp on B0 and −24.39 pp on
+B1) across all 50,000 validation images, contrasting sharply with early-epoch pilots.
+3
+
+
+quantized model when crossing quantizer transition thresholds, making discrete weight transition
+rates sensitive to when fake quantization is enabled relative to the learning rate schedule. Comparing
+immediate linear-INT3 QAT against delayed linear-INT3 QAT (activating fake quantization halfway
+through an 80,072-step continuation from the mature B0 checkpoint across two random seeds) re-
+vealed pronounced seed-dependent variance. On Seed 20261012, the FP32 control scored 71.486%,
+immediate INT3 QAT reached 64.060%, and delayed INT3 QAT reached 64.424% (+0.364 percent-
+age points in favor of delay). On Seed 20261013, the FP32 control scored 71.444%, immediate INT3
+QAT reached 65.242%, and delayed INT3 QAT fell to 54.612% (−10.630 points penalty for delay).
+We also evaluated multiplicative logarithmic quantization [Lee et al., 2017, Oh et al., 2021]. While
+base-2 logarithmic representations enable shift-add arithmetic in custom accelerators [Lee et al., 2017],
+Oh et al. [2021] showed that single-word 3-bit logarithmic grids leave wide quantization gaps at the
+outer tail of the weight distribution unless paired with two-word sparse-tailed encoding (STLQ). Con-
+sistent with their analysis, our single-word factor-four logarithmic INT3 grid underperformed uniform
+linear INT3 by 2.92 to 3.72 points in controlled 5-arm pilots (8.44%/7.23% vs. 11.37%/10.95%).
+Together, these results indicate that uniform 3-bit quantization leaves EfficientNet-B0 6.2 to 16.8
+points below FP32 even after a full epoch of QAT.
+82-Layer Mixed-Precision Blueprint on EfficientNet-B0 (3.56 Mean Bits, 2.35 MB)
+Tier 0: Early Anchor
+Precision: W8 (0.34%, 14
+KB)
+• Stem & Stage 1–2
+MBConv
+• Stage 1 W3 drop:
+−47.62 pp
+• Restores +42.92 pp on
+W4
+• W8 →FP16: +0.03 pp
+Tier 1: Spatial & Head
+Precision: W4 (∼55.8%
+wts)
+• Mid/deep 3 × 3 & 5 × 5
+DW
+• Squeeze-and-Excitation
+(SE)
+• Classifier (1280 × 1000)
+• Sensitive 1 × 1
+projections
+Tier 2: High-Fan-In
+Bulk
+Precision: W3 (∼43.9%
+wts)
+• Wide 1 × 1 pointwise
+convs
+• Stages 5–7
+expansion/proj
+• High channel fan-in
+• Assigned by 82-layer DP
+Step A: MSE Clipping
+Grid search
+α ∈[0.50, 1.00] per
+channel to minimize L2
+rounding error (+9.00 pp).
+Step B: 1K BN Recal
+Updates BatchNorm
+moments on 1,000 training
+images to correct drift
+(64.09% tiered).
+Step C: DP + 1-Ep QAT
+Knapsack DP (DP0.5)
+reaches 67.94% PTQ; 1-ep
+QAT + BN reaches
+68.98%.
+Figure 3: The 82-layer mixed-precision allocation blueprint for EfficientNet-B0 (DP0.5, 3.56
+mean bits, 2.35 MB). Top row: Architectural precision tiers showing Tier 0 (0.34% of weights,
+13, 952 parameters in the stem and Stage 1–2 depthwise/pointwise layers protected at W8, which alone
+restores +42.92 pp on W4 while FP16 adds only +0.03 pp), Tier 1 (∼55.8% of weights in mid/deep
+3 × 3 and 5 × 5 depthwise filters, Squeeze-and-Excitation bottlenecks, and the 1280 × 1000 classifier
+head assigned to W4), and Tier 2 (∼43.9% of weights in wide Stage 5–7 1 × 1 pointwise projections
+where high channel fan-in tolerates W3). Bottom row: The three post-selection calibration stages:
+per-output-channel MSE clipping (α∗= arg minα∈[0.5,1.0] ∥w−Qα(w)∥2
+2), 1,000-image BatchNorm
+moment recalibration, and 82-layer dynamic-programming allocation followed by 1 epoch of QAT
+and post-QAT BN recalibration (68.98% top-1).
+3
+Anatomy of Degradation: 82-Layer Sensitivity and Early-W8 Protection
+To identify which layers drive uniform W4 and W3 degradation, we conducted a 46-arm localized
+perturbation screen on a class-balanced 2,000-image validation subset (quantizing single stages or
+4
+
+
+operator families while keeping the rest of EfficientNet-B0 in FP32) and verified the six most sensitive
+masks on the disjoint 48,000-image complement and the full 50,000-image validation set (Table 1).
+Table 1: Localized vs. whole-model quantization sensitivity on mature EfficientNet-B0 (50,000-
+image validation). Protecting 0.34% of weights (13, 952 parameters in early stem and Stage 1–2
+depthwise/pointwise layers) at W8 restores +42.92 percentage points when the remaining 99.66% of
+weights are quantized to W4.
+Experiment Group
+Quantized Scope / Precision Profile
+Mean Bits
+Top-1 (%)
+∆vs. FP32 (pp)
+Reference
+Unquantized FP32 Baseline (B0 e86)
+32.00
+72.87
+0.00
+Single-Mask
+Stage 1 Only at W3 (rest FP32)
+31.99
+25.25
+−47.62
+Perturbations
+Early Depthwise Only (Stem + Stages 1–2) at W3
+31.97
+31.20
+−41.67
+(50k Verified)
+Early Depthwise Only (Stem + Stages 1–2) at W4
+31.97
+40.66
+−32.21
+Stage 1 Only at W4 (rest FP32)
+31.99
+42.96
+−29.91
+Stage 2 Only at W3 (rest FP32)
+31.90
+48.88
+−23.99
+Stage 2 Only at W4 (rest FP32)
+31.91
+66.81
+−6.06
+Whole-Model
+Uniform W4 (All 82 layers at 4-bit)
+4.00
+23.03
+−49.83
+Profiles
+Uniform W3 (All 82 layers at 3-bit)
+3.00
+0.30
+−72.56
+(Max-Abs PTQ)
+Early W8 (0.34% weights) + Rest W4 (99.66%)
+4.01
+65.95
+−6.91 (+42.92 vs. W4)
+Early W8 (0.34% weights) + Rest W3 (99.66%)
+3.02
+6.78
+−66.09
+Broad Heuristic W8/W4/W3 (Stages 4,7,Head at W3)
+3.51
+51.92
+−20.94
+Narrow Heuristic W8/W4/W3 (Head + Classifier at W3)
+3.69
+64.36
+−8.51
+As shown in Table 1 and Figure 3, the primary bottleneck in uniform low-bit quantization lies
+in the earliest spatial layers. Quantizing only Stage 1 (0.03% of weights) to W3 while keeping
+99.97% of the model in FP32 reduces top-1 accuracy by 47.62 percentage points, and quantizing
+only the early depthwise filters (Stem and Stages 1–2) to W3 reduces accuracy by 41.67 points.
+Conversely, protecting the stem and Stage 1–2 depthwise and pointwise layers at W8—just 13, 952
+weights (0.34% of the model, or 14 KB)—lifts whole-model W4 accuracy from 23.03% to 65.95%
+(+42.92 points). To test whether these early layers require floating-point precision beyond 8 bits,
+we promoted Tier 0 from W8 to 16-bit floating point (FP16) across all 50,000 validation images;
+top-1 accuracy changed by only +0.026 percentage points (64.118% vs. 64.092%, paired 95% CI
+[−0.037, +0.089]) while adding 58.7 KB, confirming that 8-bit integer precision is sufficient for
+early spatial filtering.
+At the same time, Table 1 shows why early-layer protection alone does not resolve 3-bit degradation
+across the rest of the network. When the remaining 99.66% of weights are quantized to W3
+under standard max-abs scaling, Early W8 protection raises accuracy only from 0.30% to 6.78%.
+Recovering 3-bit capacity across middle and late inverted-residual blocks requires addressing inter-
+layer block sensitivity [Li et al., 2021], outlier-stretched quantization scales [Choukroun et al.,
+2019, Banner et al., 2019, Xiao et al., 2023], BatchNorm moment drift [Nagel et al., 2019], and
+layer-specific bit allocation [Wang et al., 2019].
+4
+Rescuing Sub-4-Bit Models: Clipping, BatchNorm, DP Allocation, and
+QAT
+To separate the effects of minimum-MSE weight clipping [Choukroun et al., 2019, Banner et al.,
+2019], BatchNorm statistics [Nagel et al., 2019], and per-layer bit-width assignment [Wang et al.,
+2019, Li et al., 2021], we first measured quantization sensitivity across all 82 weighted layers at
+{W3, W4, W8, FP16} (82 × 4 = 328 evaluations) under per-output-channel MSE grid clipping
+(α∗= arg minα∈[0.5,1.0] ∥w −Qα(w)∥2
+2). Using an additive surrogate model of layerwise accuracy
+drops, we solved a dynamic program (DP) to find optimal 82-layer W8/W4/W3 assignments under
+three compression budgets (DP0.5 at 3.56 mean bits, DP1.0 at 3.49 bits, and DP2.0 at 3.40 bits).
+We then executed a 16-arm full-validation factorial study crossing four precision profiles (Heuristic
+Tiered Map, DP0.5, DP1.0, DP2.0) × two scaling rules (Max-Abs vs. Per-Channel MSE Clipping)
+× two BatchNorm regimes (Stored FP32 Source BN vs. Recalibrated BN on a class-balanced
+1,000-image training subset), followed by a 1-epoch QAT continuation on the DP0.5 profile (Table 2).
+The factorial results in Table 2 demonstrate how outlier clipping, BatchNorm recalibration, and
+layerwise bit allocation interact during recovery. On the heuristic tiered map, per-channel MSE
+5
+
+
+Table 2: Full 50,000-image ImageNet-1k results for the 16-arm Precision × Clipping × Batch-
+Norm factorial study and 1-epoch DP QAT continuation. MSE clipping and 1,000-image BN
+recalibration exhibit a strong −5.07 pp interaction that lifts the 3.55-bit tiered map by +12.94 pp
+overall (51.15% →64.09%). Dynamic programming (DP0.5, 3.56 bits) adds +3.85 pp in PTQ
+(67.94%) and reaches 68.98% after 1-epoch QAT + BN recalibration.
+Precision Profile
+Bits
+Size
+MaxAbs+Src
+MSE+Src
+MaxAbs+BN
+MSE+BN
++1Ep QAT+BN
+FP32 Reference (B0 e86)
+32.00
+20.43 MB
+72.86%
+—
+70.52%
+—
+71.53% (ctrl)
+Uniform W8 Reference
+8.00
+5.29 MB
+72.81%
+—
+70.50%
+—
+—
+Heuristic Tiered W8/W4/W3
+3.55
+2.35 MB
+51.15%
+60.15%
+60.15%
+64.09% (+12.9)
+—
+DP0.5 Adaptive W8/W4/W3
+3.56
+2.35 MB
+64.61%
+66.22%
+66.40%
+67.94% (+3.3)
+68.98% (+4.4)
+DP1.0 Adaptive W8/W4/W3
+3.49
+2.30 MB
+63.30%
+64.86%
+65.81%
+67.34% (+4.0)
+—
+DP2.0 Adaptive W8/W4/W3
+3.40
+2.24 MB
+61.51%
+63.37%
+64.57%
+66.35% (+4.8)
+—
+clipping alone [Choukroun et al., 2019, Banner et al., 2019] improves accuracy by +9.004 points
+(51.150% →60.154%) and 1,000-image BN recalibration alone [Nagel et al., 2019] improves
+accuracy by +9.004 points (51.150% →60.154%), whereas combining both reaches 64.092%
+(+12.942 points total; paired interaction −5.066 points, 95% CI [−5.531, −4.601]). This sub-
+additive interaction occurs because clipping extreme weights reduces the largest activation variance
+shifts that otherwise cause frozen BN moments to mis-scale features, while BN recalibration corrects
+the remaining mean and variance drift.
+Comparing bit-allocation strategies at matched model size (3.56 vs. 3.55 bits, both 2.35 MB), 82-layer
+dynamic programming (DP0.5) outperforms the stage-level heuristic map by +3.848 percentage
+points under MSE clipping and recalibrated BN (67.940% vs. 64.092%). Consistent with block-
+sensitive mixed-precision analyses [Wang et al., 2019, Li et al., 2021], DP retains sensitive mid-
+network depthwise filters at W8 or W4 while assigning wide late 1×1 projections to W3. Finally, fine-
+tuning DP0.5 with one epoch of QAT (80,072 gradient updates) yields 66.072% when evaluated with
+training-time EMA BatchNorm statistics because discrete quantizer step crossings [Lee et al., 2025]
+introduce batch-to-batch moment noise; applying a 1,000-image post-QAT BN recalibration pass lifts
+accuracy by +2.912 points (95% CI [+2.606, +3.218]) to 68.984%, outperforming same-profile
+PTQ (67.940%) by +1.044 points (95% CI [+0.796, +1.292]). Even after all four interventions,
+however, a 3.88-point accuracy gap remains relative to the 72.864% FP32 baseline (2.54 points
+relative to the 71.528% 1-epoch FP32 QAT control).
+5
+The Deployment Reality Gap: Storage vs. CPU Latency
+Simulated fake quantization measures representational quality inside an FP32 compute graph, but
+practical edge deployment depends on whether the target runtime provides native low-bit arithmetic
+kernels [Jacob et al., 2018, Wang et al., 2019, NVIDIA, 2026]. To evaluate this systems boundary
+directly, we benchmarked exported FlatBuffer and packed-weight artifacts on CPU across all 50,000
+validation images (Table 3 and Figure 5).
+Table 3: Real-world CPU artifact size, accuracy, and invocation latency on mature EfficientNet-
+B0 (50,000-image validation). Full-integer INT8 defines the practical hardware Pareto frontier
+(−70.7% size, −32.2% latency, −0.06 pp accuracy). Sub-4-bit formats reduce disk and RAM
+footprint further but execute slower on CPU due to bit-unpacking overhead. Note that the Packed
+Linear INT3 row benchmarks a uniform 3-bit bitstream (0.30% top-1, 2.47 MB) to isolate raw 3-bit
+CPU unpacking latency (376.8 ms), whereas the 3.56-bit DP0.5 + QAT recovery model reaches
+68.98% top-1 (2.35 MB, Table 2 and Figure 4) under simulated quantization.
+Runtime Path
+Precision Format
+Size
+Size ∆
+Top-1
+CPU p50 / p95 (ms)
+Execution Mechanism
+LiteRT (TFLite)
+Float32 Baseline
+20.43 MB
+0.0%
+72.86%
+9.81 / 10.98
+Native FP32 SIMD kernels
+LiteRT (TFLite)
+Full-Integer INT8
+6.00 MB
+−70.7%
+72.81%
+6.65 / 7.22 (−32.2%)
+Native INT8 SIMD (82 ops)
+LiteRT (TFLite)
+Mixed 4-Bit (WI4)
+3.59 MB
+−82.4%
+63.27%
+15.43 / 16.43 (+47.9%)
+66 INT4 + 16 FP32 DW; unpack
+Custom C++/TF
+Packed Linear INT3 (Unif.)
+2.47 MB
+−88.4%
+0.30%
+376.8 / 386.6 (21.5×)
+Bitstream unpack to FP32
+As shown in Figures 4 and 5, full-integer INT8 LiteRT [Jacob et al., 2018] maps all 82 weighted
+layers—both 1 × 1 pointwise projections and 3 × 3/5 × 5 depthwise convolutions—directly onto
+6
+
+
+The Sub-4-Bit Hardware Reality Gap: Storage Savings vs. CPU Unpacking Overhead
+1. FP32 Ref
+LiteRT CPU
+• 20.43 MB (1.0×)
+• 72.86% Top-1
+• 9.81 ms p50
+Native FP32 SIMD
+kernels.
+2. INT8 ⋆
+Sweet Spot
+• 6.00 MB (−71%)
+• 72.81% (−0.06)
+• 6.65 ms (−32%)
+Native INT8 SIMD
+(82 ops).
+3. Mixed WI4
+66 INT4 + 16 FP32
+• 3.59 MB (−82%)
+• 63.27% (−9.60)
+• 15.43 ms (+48%)
+No INT4 DW;
+unpack cost.
+4. Packed INT3
+3-Bit Bitstream
+• 2.47 MB (−88%)
+• 0.30% (68.98%*)
+• 376.8 ms (21.5×)
+Sub-byte unpack to
+FP32.
+Figure 4: The deployment gap between storage compression and execution speed on EfficientNet-
+B0. Converting from 32-bit floats (20.43 MB, 9.81 ms) to full-integer INT8 (6.00 MB, 6.65 ms)
+simultaneously reduces file size by 70.7% and median CPU latency by 32.2% with negligible accuracy
+loss (−0.06 pp) because all 82 convolutional and dense layers execute on native 8-bit integer SIMD
+instructions. Below 8 bits, standard CPU runtimes lack native sub-byte depthwise kernels: LiteRT’s
+mixed 4-bit path (WI4, 66 INT4 + 16 FP32 depthwise operators) and custom packed 3-bit (INT3)
+bitstreams reduce storage to 3.59 MB (−82.4%) and 2.47 MB (−88.4%), but runtime bit-unpacking
+into floating-point buffers slows inference to 15.43 ms (+47.9%) and 376.8 ms (21.5× slower than
+FP32; 0.30% uniform INT3 accuracy in the packed CPU benchmark vs. *68.98% for the 3.56-bit
+DP0.5 + QAT recovery model).
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+17.5
+20.0
+22.5
+LiteRT FlatBuffer Size (MiB)
+62
+64
+66
+68
+70
+72
+74
+Full-Validation Top-1 Accuracy (%)
+FP32 Baseline
+72.87% | 20.15 MiB
+(20.43 MB)
+Full-Integer INT8 (Sweet Spot)
+72.81% (-0.06 pp) | 5.90 MiB (-70.7%)
+Mixed 4-Bit (WI4)
+63.27% (-9.60 pp) | 3.54 MiB (-82.4%)
+A. Accuracy vs. LiteRT Artifact Size
+0.6
+0.8
+1.0
+1.2
+1.4
+1.6
+Median CPU Invocation Latency Relative to FP32
+Full-Integer INT8
+72.81% | 6.65 ms
+(0.68x FP32, -32.2% latency)
+FP32 Baseline
+72.87% | 9.81 ms (1.00x)
+Mixed 4-Bit (WI4)
+63.27% | 15.43 ms
+(1.48x FP32, +47.9% slower)
+B. Accuracy vs. Same-Host CPU Latency
+Figure 5: Measured LiteRT artifact size, full-validation accuracy, and CPU latency on mature
+EfficientNet-B0. Full-integer INT8 dominates FP32 on both size and speed with negligible accuracy
+loss (−0.058 pp). Mixed 4-bit (WI4) reduces storage further (−82.4%) but loses 9.60 points and
+increases median latency by 47.9% due to missing native sub-byte depthwise kernels.
+7
+
+
+hardware-accelerated 8-bit integer vector instructions (such as SDOT/UDOT in ARMv8-A NEON and
+VPDPBUSD in x86 AVX2/AVX-512 VNNI, which execute four 8-bit multiply-accumulates per lane per
+cycle). Consequently, INT8 simultaneously shrinks the FlatBuffer artifact by 70.7% (20.43 MB →
+6.00 MB) and lowers median CPU latency by 32.2% on B0 (9.81 ms →6.65 ms) and by 13.5% on
+Hybrid-BiFPN B0 (11.88 ms →10.28 ms) with minimal accuracy loss (−0.058 pp and −0.568 pp).
+Below 8 bits, however, theoretical bit-width savings diverge sharply from execution speed due to
+microarchitectural constraints on standard ARM and x86 CPUs. Commodity CPU vector ISAs
+expose byte-aligned register files and 8-bit dot-product datapaths, but lack native sub-byte (4-bit
+or 3-bit) vector multiply-accumulate instructions (e.g., there is no 4-bit equivalent of SDOT in
+ARMv8-A or x86 VNNI) and provide no hardware support for non-byte-aligned 3-bit addressing.
+Furthermore, mainstream inference runtimes restrict optimized INT4 weight-only kernels to high-
+arithmetic-intensity dense GEMM/matmul layers rather than low-reuse 3 × 3/5 × 5 depthwise
+convolutions [Wang et al., 2019, NVIDIA, 2026]. Executing sub-byte convolutions on general-
+purpose CPUs therefore requires software bit-manipulation—bitwise shifts, nibble masking, sign-
+extension, and buffer repacking—to expand packed 4-bit or 3-bit weights into 8-bit or 32-bit registers
+prior to arithmetic execution. In LiteRT’s mixed 4-bit weight path (WI4, which quantizes 66
+pointwise/dense layers to INT4 while leaving 16 depthwise layers in FP32), file size drops to
+3.59 MB (−82.4%), but on-the-fly software unpacking increases median CPU latency to 15.43 ms
+(+47.9% slower than FP32 and 2.32× slower than INT8). In our custom packed-INT3 bitstream
+benchmark (2.47 MB, −88.4% weight storage), unpacking non-byte-aligned 3-bit signed integers
+back into floating-point buffers requires 376.8 ms per image (21.5× slower than FP32). Translating
+the 3.56-bit storage footprint of our 68.98% mixed-precision model into wall-clock speedup therefore
+requires pairing mixed-precision bit allocation with dedicated sub-byte lookup-table (LUT) SIMD
+kernels or specialized low-bit NPU hardware.
+6
+Scope, Limitations, and Conclusion
+Methodological Scope.
+All accuracy comparisons in Sections 3 and 4 use deterministic 50,000-
+image ImageNet-1k evaluation with fake-quantized weights in TensorFlow FP32 operators, isolating
+representational quantization error from hardware kernel implementation. Real packed storage and
+CPU latency are measured separately in Section 5. Our B0/B1/B2 reference checkpoints follow an
+88-epoch ReLU6/SGD baseline protocol (3.4–3.9 points below the 350–400-epoch Swish/RMSProp
+baselines of Tan and Le [2019]); cross-scale comparisons are descriptive because batch sizes differed
+across recovery runs, and the DP0.5 QAT continuation represents a single-seed, single-epoch budget.
+Conclusion.
+Sub-4-bit quantization in compact vision backbones is constrained by both representa-
+tional sensitivity and systems-level execution support. On the representational side, uniform 3-bit and
+4-bit quantization suffer severe degradation because 9-weight depthwise spatial stencils in early layers
+lack cross-channel redundancy against coarse rounding and outlier-stretched step sizes [Li et al.,
+2021, Choukroun et al., 2019, Banner et al., 2019]. By protecting 0.34% of early weights (14 KB)
+at 8-bit, combining per-channel MSE clipping with 1,000-image BatchNorm recalibration [Nagel
+et al., 2019], allocating layerwise bit-widths via dynamic programming (3.56 mean bits) [Wang et al.,
+2019], and running post-QAT BN recalibration, we recover top-1 accuracy on EfficientNet-B0 from
+0.30% to 68.98%. On the systems side, our CPU benchmarks highlight a critical hardware reality
+gap (Figures 4 and 5): without native sub-byte convolutional kernels, sub-4-bit WI4 and packed
+INT3 models incur a 1.48× to 21.5× runtime unpacking penalty relative to FP32. For production
+deployment on standard CPUs, full-integer INT8 (72.81% top-1, −70.7% size, −32.2% latency)
+remains the Pareto-dominant configuration until sub-byte LUT or NPU kernels are paired with
+mixed-precision W8/W4/W3 allocation.
+Code
+and
+Weights
+Availability.
+Trained
+checkpoints,
+82-layer
+dynamic-programming
+bit-allocation
+profiles,
+exported
+LiteRT
+FlatBuffers,
+and
+SHA-256
+verification
+mani-
+fests for this study (arXiv:2611.23445) are publicly available at https://huggingface.
+co/meatloafer/efficientnet-b0-sub4bit-mixed-precision (companion sparse-attention
+and
+weight-sharing
+study:
+arXiv:2611.23446,
+https://huggingface.co/meatloafer/
+efficientnet-b0-stage-attention).
+8
+
+
+References
+Banner, Ron, Nahshan, Yury, and Soudry, Daniel. Post training 4-bit quantization of convolutional
+networks for rapid-deployment. In Advances in Neural Information Processing Systems, vol-
+ume 32, pages 7950–7958, 2019. URL https://proceedings.neurips.cc/paper/2019/
+hash/c0a62e133894cdce435bcb4a5df1db2d-Abstract.html.
+Choukroun, Yoni, Kravchik, Eli, Yang, Fan, and Kisilev, Pavel. Low-bit quantization of neural
+networks for efficient inference. In 2019 IEEE/CVF International Conference on Computer
+Vision Workshop (ICCVW), pages 3009–3018, 2019. doi: 10.1109/ICCVW.2019.00363. URL
+https://arxiv.org/abs/1902.06822.
+Deng, Jia, Dong, Wei, Socher, Richard, Li, Li-Jia, Li, Kai, and Fei-Fei, Li. ImageNet: A large-scale
+hierarchical image database. In Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition, pages 248–255, 2009. doi: 10.1109/CVPR.2009.5206848. URL https:
+//doi.org/10.1109/CVPR.2009.5206848.
+Esser, Steven K., McKinstry, Jeffrey L., Bablani, Deepika, Appuswamy, Rathinakumar, and Modha,
+Dharmendra S. Learned step size quantization. In International Conference on Learning Represen-
+tations, 2020. URL https://arxiv.org/abs/1902.08153.
+Jacob, Benoit, Kligys, Skirmantas, Chen, Bo, Zhu, Menglong, Tang, Matthew, Howard,
+Andrew,
+Adam,
+Hartwig,
+and
+Kalenichenko,
+Dmitry.
+Quantization
+and
+training
+of neural networks for efficient integer-arithmetic-only inference.
+In Proceedings
+of the IEEE Conference on Computer Vision and Pattern Recognition,
+pages 2704–
+2713, 2018. URL https://openaccess.thecvf.com/content_cvpr_2018/html/Jacob_
+Quantization_and_Training_CVPR_2018_paper.html.
+Lee, Edward H., Miyashita, Daisuke, Chai, Elaina, Murmann, Boris, and Wong, S. Simon. LogNet:
+Energy-efficient neural networks using logarithmic computation. In 2017 IEEE International
+Conference on Acoustics, Speech and Signal Processing, pages 5900–5904, 2017. doi: 10.1109/
+ICASSP.2017.7953288.
+Lee, Junghyup, Jeon, Jeimin, Kim, Dohyung, and Ham, Bumsub. Scheduling weight transitions
+for quantization-aware training. In Proceedings of the IEEE/CVF International Conference
+on Computer Vision, pages 23466–23475, 2025.
+doi:
+10.1109/ICCV51701.2025.02178.
+URL
+https://openaccess.thecvf.com/content/ICCV2025/html/Lee_Scheduling_
+Weight_Transitions_for_Quantization-Aware_Training_ICCV_2025_paper.html.
+Li, Yuhang, Gong, Ruihao, Tan, Xu, Yang, Yang, Hu, Peng, Zhang, Qi, Yu, Fengwei, Wang, Wei,
+and Gu, Shi. BRECQ: Pushing the limit of post-training quantization by block reconstruction. In
+International Conference on Learning Representations, 2021. URL https://openreview.net/
+forum?id=POWv6hDd9XH.
+Nagel, Markus, van Baalen, Mart, Blankevoort, Tijmen, and Welling, Max. Data-free quantization
+through weight equalization and bias correction. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, pages 1325–1334, 2019. URL https://openaccess.thecvf.
+com/content_ICCV_2019/html/Nagel_Data-Free_Quantization_Through_Weight_
+Equalization_and_Bias_Correction_ICCV_2019_paper.html.
+NVIDIA.
+NVIDIA TensorRT Developer Guide,
+Version 11.4,
+2026.
+URL https:
+//docs.nvidia.com/deeplearning/tensorrt/11.4.0/inference-library/
+quantized-types-explicit-quantization.html.
+INT4
+weight-only
+quantization
+and execution details.
+Oh, Sangyun, Sim, Hyeonuk, Lee, Sugil, and Lee, Jongeun.
+Automated log-scale quan-
+tization for low-cost deep neural networks.
+In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, pages 742–751, 2021.
+URL https:
+//openaccess.thecvf.com/content/CVPR2021/html/Oh_Automated_Log-Scale_
+Quantization_for_Low-Cost_Deep_Neural_Networks_CVPR_2021_paper.html.
+9
+
+
+Shen, Mingzhu, Liang, Feng, Gong, Ruihao, Li, Yuhang, Li, Chuming, Lin, Chen, Yu, Fengwei, Yan,
+Junjie, and Ouyang, Wanli. Once quantization-aware training: High performance extremely low-bit
+architecture search. In Proceedings of the IEEE/CVF International Conference on Computer Vision,
+pages 5340–5349, 2021.
+URL https://openaccess.thecvf.com/content/ICCV2021/
+html/Shen_Once_Quantization-Aware_Training_High_Performance_Extremely_
+Low-Bit_Architecture_Search_ICCV_2021_paper.html.
+Tan, Mingxing and Le, Quoc V. EfficientNet: Rethinking model scaling for convolutional neu-
+ral networks.
+In Proceedings of the 36th International Conference on Machine Learning,
+volume 97 of Proceedings of Machine Learning Research, pages 6105–6114, 2019.
+URL
+https://proceedings.mlr.press/v97/tan19a.html.
+Wang, Kuan, Liu, Zhijian, Lin, Yujun, Lin, Ji, and Han, Song.
+HAQ: Hardware-aware
+automated quantization with mixed precision.
+In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, pages 8612–8620, 2019.
+URL https:
+//openaccess.thecvf.com/content_CVPR_2019/html/Wang_HAQ_Hardware-Aware_
+Automated_Quantization_With_Mixed_Precision_CVPR_2019_paper.html.
+Xiao, Guangxuan, Lin, Ji, Seznec, Mickael, Wu, Hao, Demouth, Julien, and Han, Song. SmoothQuant:
+Accurate and efficient post-training quantization for large language models. In Proceedings of
+the 40th International Conference on Machine Learning, volume 202 of Proceedings of Machine
+Learning Research, pages 38087–38099, 2023.
+URL https://proceedings.mlr.press/
+v202/xiao23c.html.
+Zhuang, Bohan, Shen, Chunhua, Tan, Mingkui, Liu, Lingqiao, and Reid, Ian.
+To-
+wards effective low-bitwidth convolutional neural networks.
+In Proceedings of the
+IEEE
+Conference
+on
+Computer
+Vision
+and
+Pattern
+Recognition,
+pages
+7920–7928,
+2018.
+URL
+https://openaccess.thecvf.com/content_cvpr_2018/html/Zhuang_
+Towards_Effective_Low-Bitwidth_CVPR_2018_paper.html.
+Zhuang, Bohan, Tan, Mingkui, Liu, Jing, Liu, Lingqiao, Reid, Ian, and Shen, Chunhua. Effective
+training of convolutional neural networks with low-bitwidth weights and activations.
+IEEE
+Transactions on Pattern Analysis and Machine Intelligence, 44(10):6140–6152, 2022. doi: 10.
+1109/TPAMI.2021.3088904. URL https://arxiv.org/abs/1908.04680.
+10

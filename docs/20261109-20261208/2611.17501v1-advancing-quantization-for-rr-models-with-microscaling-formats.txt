@@ -1,0 +1,2188 @@
+ADVANCING QUANTIZATION FOR R&R MODELS WITH MICROSCALING
+FORMATS
+Yavuz Yetim 1 Bor-Yiing Su 1 Zhe Wang 2 Arthur Liu 2 Pranav Sharma 1 Ying Wang 1 Randy Shuai 1
+Luke Pfister 1 Ruichao Xiao 1 Bill Zhao 1 Zihao Liu 1 Liyuan Li 1 Jiangyuan Li 1 Gaoxiang Liu 1
+Nathan Yan 1 Geonhwa Jeong 1 Jatin Chhugani 1 Elias Ellison 1 Uladzimir Pashkevich 1
+ABSTRACT
+Recommendation and Ranking (R&R) models, particularly in digital advertising, require massive inference
+throughput but exhibit extreme sensitivity to precision loss. Unlike Large Language Models (LLMs) that
+frequently tolerate quantization-induced accuracy drops of 1% or more, production-grade R&R models enforce a
+stringent launch bar: model quality must remain within a 0.01% Normalized Entropy (NE) margin relative to
+the baseline, which commonly uses FP16 or FP32. This tight constraint has historically hindered the adoption of
+aggressive quantization in this domain. In this paper, we present an empirical evaluation of both MXFP8 and the
+6-bit MXFP6 format for industrial-scale R&R inference on the AMD MI350X architecture.
+To the best of our knowledge, this is the first paper, across R&R and LLM domains, that reports significant
+speedups from native MXFP6 GEMMs, which quantize both weights and activations and compute directly
+on 6-bit elements, without sacrificing model quality. We demonstrate that we can selectively apply this 6-bit
+format to maximize overall QPS gain without breaching the strict NE parity threshold. We further show that
+MXFP8 is a viable alternative to row-wise FP8: the two formats have nearly the same accuracy on our models, so
+the faster kernel can be chosen for each GEMM shape. On two production ads ranking models, our implementation
+shows measured GEMM kernel speedups over FP16 of 1.33–1.55× for MXFP8 and 1.73–1.99× for MXFP6
+across all supported linear layers, and up to 2.90× for MXFP6 on individual layers, alongside end-to-end (E2E)
+inference throughput gains from selective MXFP6 of 1.5–5.3% for Model A and 7.6–14.3% for Model B over
+their FP8 configurations.
+1
+INTRODUCTION
+The rapid evolution of artificial intelligence has been heav-
+ily driven by the scaling of model sizes and compute re-
+quirements. While Large Language Models (LLMs) have
+dominated the discourse on compute scaling, Recommenda-
+tion and Ranking (R&R) models are scaling at a pace that
+was unthinkable only a few years ago (Luo et al., 2026).
+In Meta’s ads ranking stack, for instance, the inference
+work per example of the most complex launched late-stage
+ranking model reached approximately 22.2× its first-half
+2024 level in the first half of 2026, with an estimated tar-
+get of 33.3× that same starting point in the second half
+(Figure 1) (Meta, 2026a).
+Unlike LLM serving, however, ads ranking must return re-
+sults within a strict sub-second latency budget and with a
+computational cost that the model quality gains can justify.
+1Meta Platforms, Inc., Menlo Park, USA 2Advanced Micro
+Devices, Inc., Santa Clara, USA. Correspondence to: Yavuz Yetim
+<yyetim@meta.com>, Bor-Yiing Su <boryiingsu@meta.com>.
+Preprint. November 16, 2026.
+Therefore, every increase in model complexity has to be
+paid for with higher hardware efficiency. However, scaling
+hardware efficiency is increasingly bottlenecked by power
+consumption limits. To deliver higher throughput with con-
+tained power consumption, modern GPU architectures offer
+throughput gains primarily through lower-precision formats.
+For example, accelerators such as NVIDIA’s Blackwell
+(GB300) (NVIDIA, 2024) and AMD’s MI350X (Advanced
+Micro Devices, Inc., 2026b) introduce native support for
+sub-8-bit computing. By supporting the Open Compute
+Project (OCP) Microscaling Formats (MX) (Open Compute
+Project, 2023), the AMD MI350X architecture offers a the-
+oretical peak compute scaling ratio of 1:2:4 as precision
+scales down from FP16 to MXFP8 and MXFP6 (Table 1).
+To sustain the compute scaling of R&R models without vio-
+lating strict latency and computational cost budgets, we aim
+to take advantage of this efficiency gain opportunity and
+adopt these lower-precision formats.
+Despite these theoretical hardware benefits and the
+widespread
+success
+of
+low-precision
+inference
+in
+LLMs—where quantization studies routinely describe
+arXiv:2611.17501v1  [cs.AI]  12 Nov 2026
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 1. Dense peak tensor throughput of each precision, relative
+to FP16 (NVIDIA, 2024; Advanced Micro Devices, Inc., 2026b).
+MI350X has twice the MXFP8 peak throughput for MXFP6.
+Precision
+NVIDIA GB300
+AMD MI350X
+FP16
+1×
+1×
+FP8 / MXFP8
+2×
+2×
+MXFP6
+2×
+4×
+MXFP4
+6×
+4×
+NVFP4
+6×
+–
+accuracy drops of 1–3% as modest (Kurtic et al., 2025)
+and industry benchmarks accept results within 99% of
+the FP16 reference (MLCommons, 2026)—R&R models
+have been notoriously resistant to aggressive quantization.
+In the highly competitive domain of digital advertising,
+R&R models are extremely sensitive to any degradation
+in prediction quality.
+The established launch criterion
+for these models is exceptionally stringent: any proposed
+optimization must maintain a Normalized Entropy (NE)
+difference of no more than 0.01% compared to the
+production baseline. This near-zero tolerance for quality
+loss has historically limited sub-16-bit quantization in
+production R&R systems to a few selected layers, leaving a
+massive gap between theoretical hardware capabilities and
+actual deployed efficiency (Luo et al., 2026).
+In this paper, we bridge this gap by demonstrating that
+microscaling formats can unlock high-throughput inference
+for R&R models: selective MXFP6 stays within the strict
+0.01% NE launch bar, and MXFP8 has nearly the same
+accuracy as row-wise FP8. To the best of our knowledge,
+this is the first work to deploy MXFP6 in production-grade
+recommendation models within this launch bar. Our key
+contributions are summarized as follows:
+1. Tensor-Level Quantization Analysis: We measure
+the quantization signal-to-noise ratio (QSNR) of every
+supported linear layer of two production models, using
+real production inputs and the actual low-precision
+kernels. MXFP8 has nearly the same QSNR as row-
+wise FP8, and the median per-call-site gap between
+MXFP6 and MXFP8 is only about 1 dB.
+2. Kernel and End-to-End Optimizations: We de-
+velop MXFP8 and MXFP6 GEMM kernels for the
+AMD MI350X and fuse activation quantization into
+the producer kernels.
+To the best of our knowl-
+edge, this is the first work to report native MXFP6
+GEMM speedups: 2.21–2.31× over FP16 on the 20
+most compute-intensive linear layers of each model
+and up to 2.90× on individual layers (1.67–1.72×
+for MXFP8). In full-model benchmarks at batches
+1024 and 2048, selective MXFP6 improves end-to-end
+throughput over the FP8 configurations by 5.3% and
+1.5% for Model A and 14.3% and 7.6% for Model B,
+respectively.
+3. A New Quantization Paradigm for R&R Models:
+To the best of our knowledge, this is the first work to
+push R&R quantization below 8 bits within the strict
+0.01% NE launch bar. MXFP6 has the lowest aggre-
+gate GEMM time, and MXFP8 is a viable alternative
+to row-wise FP8, chosen per GEMM shape by kernel
+speed.
+2
+BACKGROUND
+2.1
+R&R Model Architecture
+Industrial R&R models follow the general structure of
+DLRM (Naumov et al., 2019). Categorical (sparse) fea-
+tures, such as user and ad identifiers, are mapped to dense
+vectors through lookups into large embedding tables, while
+continuous (dense) features are projected into the same em-
+bedding space by an MLP. An interaction architecture then
+models the relationships among these embeddings, and an
+MLP produces the final predictions, often for many tasks at
+once. Embedding tables hold the vast majority of the param-
+eters (Meta, 2026b), but embedding lookups are memory-
+bandwidth bound and contribute few FLOPs, so the dense
+compute is concentrated in the interaction and MLP layers
+and is dominated by GEMMs. These GEMMs are the target
+of the quantization techniques we study in this paper.
+Meta has published a line of increasingly deep interaction
+architectures for ads ranking. DHEN (Zhang et al., 2022)
+stacks layers that each ensemble heterogeneous interaction
+modules, such as the Deep & Cross Network (DCN) (Wang
+et al., 2021), and Wukong (Zhang et al., 2024) streamlines
+this design into a stack of identical layers that exhibits a
+scaling law across two orders of magnitude of model com-
+plexity. R&R models also consume sequences of past user
+interactions; InterFormer (Zeng et al., 2024) interleaves
+transformer-style sequence learning with the interaction
+of the non-sequence features. The ads foundation model
+GEM (Meta, 2025), trained at LLM scale (Meta, 2026b),
+transfers its learnings to the models that serve ads, which
+run under inference latency and capacity budgets.
+2.2
+Scaling R&R Inference
+We report inference complexity as work per example (one
+user–ad pair), normalized to the first half of 2024 (Figure 1).
+Before adaptive ranking, every model had to serve all traffic
+within the same latency and capacity budget, so a larger
+model raised the computational cost of every request, and
+this work grew to only approximately 3.3× the starting
+level by the first half of 2025. The Meta Adaptive Rank-
+ing Model (Meta, 2026a) changed this trajectory. It routes
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+H1
+2024
+H2
+2024
+H1
+2025
+H2
+2025
+H1
+2026
+H2
+2026
+1×
+2×
+5×
+10×
+20×
+40×
+1.0×
+2.7×
+3.3×
+21.2×
+22.2×
+33.3× (estimated)
+Normalized inference work
+Figure 1. Inference work per example of the most complex
+launched late-stage ads ranking model at Meta, normalized to
+H1’24 (1×), on a logarithmic scale.
+The sharp increase in
+H2’25 coincides with the first launch of the Adaptive Ranking
+Model (Meta, 2026a); H2’26 is an estimated target.
+requests to models of different complexity based on the per-
+son’s context and intent, so that the most complex models
+are spent on the requests where they deliver the most value,
+and it co-designs these models with the serving system to
+keep their computational cost sub-linear in complexity, for
+example by computing user-side signals once per request
+instead of once per user–ad pair. Its first iterations launched
+in the second half of 2025 and brought the frontier to ap-
+proximately 21.2× the starting level; complexity reached
+22.2× in the first half of 2026, with an estimated target of
+33.3× in the second half. Because the added compute is
+concentrated in the dense interaction and MLP layers, an
+increasing share of inference time goes to GEMMs, which
+makes them the natural target for quantization.
+2.3
+Common Quantization Formats
+Floating-point (FP) numbers are composed of one sign bit,
+E bits for exponents, and M bits for mantissas. The defini-
+tions of the common low-precision types we consider are
+summarized in Table 2. As all common numerical types
+have a sign bit, it is typically omitted when referencing low-
+precision types. For example, the FP16 format is E5M10,
+with 5 bits of exponent and 10 bits of mantissa, and the
+MXFP6 format is E2M3, with 2 bits of exponent and 3 bits
+of mantissa. The exponent bits set the dynamic range of
+an element, while the mantissa bits determine its precision
+(the number of bins that differentiate values between two
+consecutive exponent boundaries).
+To preserve more information, these formats pair elements
+with metadata, most commonly a scaling factor, that maps
+groups of values into the representable range. The dynamic
+range of a format is defined as Fmax/Fmin, where Fmax is
+the absolute maximum representable value and Fmin is the
+absolute minimum positive subnormal value. Values beyond
+these bounds must be saturated to Fmax or rounded to 0,
+and the scaling factor reduces such overflow and underflow
+by fitting most values into the dynamic range. Formats
+differ mainly in the size of the group sharing this scale.
+FP8 (Micikevicius et al., 2022) with tensor-wise scaling
+uses one FP32 scale per tensor, meaning a single outlier
+reduces the effective precision of every other value in the
+tensor. Row-wise scaling (Su et al., 2025) keeps one scale
+per row of the activation matrix and one per output channel
+of the weight matrix, confining the effect of an outlier to its
+row or channel.
+The OCP (Open Compute Project, 2023; Rouhani et al.,
+2023b) microscaling (MX) formats go further and share
+one scaling factor across each block of 32 consecutive el-
+ements along the reduction dimension of the GEMM, for
+8-bit (MXFP8), 6-bit (MXFP6), and 4-bit (MXFP4) ele-
+ments. The MX scale uses an 8-bit power-of-two (E8M0)
+format with no sign bit, so applying it simply shifts expo-
+nents. The E8M0 scale has sufficient dynamic range for any
+practical outliers, but it lacks the precision to preserve the
+per-block absolute maximum αmax, which introduces more
+quantization error for 4-bit elements. NVIDIA’s NVFP4
+format (NVIDIA, 2025) therefore reduces the block size to
+16 elements and stores its scales in E4M3, with an additional
+per-tensor FP32 scale to compensate for the narrower range
+of E4M3 (NVIDIA et al., 2025).
+2.4
+Quantization in Production R&R Models
+Before this work, low-precision inference in Meta’s ads
+ranking models was limited to FP8 on a few selected linear
+layers. Using LoKA (Luo et al., 2026), which benchmarks
+low-precision GEMM kernels on the shapes and input dis-
+tributions of production ads models, engineers identified the
+linear layers that tolerate FP8 and switched only those to
+FP8 GEMMs with tensor-wise or row-wise scaling; all other
+layers stayed in FP16, the baseline format for R&R infer-
+ence. The Adaptive Ranking Model uses the same selective
+approach, deploying FP8 post-training quantization only in
+layers with high tolerance to precision loss (Meta, 2026a).
+Because only some linears are quantized, a large share of
+GEMM compute still runs in FP16, which leaves much of
+the low-precision throughput of current GPUs unused.
+3
+MXFP8 AS AN ALTERNATIVE 8-BIT
+FORMAT
+3.1
+MXFP8 Representation Fidelity
+The OCP MXFP8 specification (Open Compute Project,
+2023) defines two distinct 8-bit floating-point formats:
+E5M2 (5 exponent bits, 2 mantissa bits) and E4M3 (4 expo-
+nent bits, 3 mantissa bits). The E5M2 format offers a wide
+dynamic range, with Fmax = 57, 344 and Fmin = 2−16,
+yielding a dynamic range of approximately 3.76 × 109. In
+contrast, E4M3 trades exponent range for mantissa preci-
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 2. Low-precision formats discussed in this paper. All formats have one sign bit. Bits per element include the amortized storage of
+the scales; FP16 is the baseline. MXFP8 and MXFP6 are listed with their high-mantissa variants (E4M3 and E2M3, respectively).
+Format
+Exp. Man.
+Fmax
+Fmin
+Dyn. Range
+Scale
+Granularity
+Bits
+FP16
+5
+10
+65,504 2−24 ≈1.10 × 1012
+–
+–
+16
+FP8 (tensor)
+4
+3
+448
+2−9
+229,376
+FP32
+Whole tensor
+8
+FP8 (row)
+4
+3
+448
+2−9
+229,376
+FP32
+Row (act.), channel (wt.) ≈8
+MXFP8
+4
+3
+448
+2−9
+229,376
+E8M0
+Block of 32
+8.25
+MXFP6
+2
+3
+7.5
+2−3
+60
+E8M0
+Block of 32
+6.25
+NVFP4
+2
+1
+6
+2−1
+12
+E4M3 + FP32 Block of 16 + tensor
+4.5
+MXFP4
+2
+1
+6
+2−1
+12
+E8M0
+Block of 32
+4.25
+sion, providing Fmax = 448 and Fmin = 2−9, which results
+in a dynamic range of 229,376.
+Under the microscaling (MX) paradigm, every block of
+32 consecutive elements shares an 8-bit E8M0 scale factor.
+Because this local scale dynamically aligns the exponent
+range to the peak magnitude within each 32-element vector,
+the intra-block dynamic range rarely exceeds the capacity
+of 229,376. Consequently, the extended exponent range
+of E5M2 becomes redundant at a block size of 32, mak-
+ing mantissa precision the dominant factor in minimizing
+quantization error.
+We measure quantization error with the quantization signal-
+to-noise ratio (QSNR) (Rouhani et al., 2023a; Chhugani
+et al., 2026). For a reference tensor yref and its low-precision
+counterpart y,
+QSNR = 10 log10
+∥yref∥2
+∥y −yref∥2 ,
+(1)
+where the norms are taken over all elements, so QSNR is the
+ratio of signal power to quantization noise power in decibels.
+The single additional mantissa bit in E4M3 (M = 3) over
+E5M2 (M = 2) yields a significant theoretical improvement
+in QSNR. Under standard quantization noise theory (Op-
+penheim & Schafer, 2009; Gray & Neuhoff, 1998), each
+additional mantissa bit halves the width of the quantization
+bins and increases QSNR by approximately 6.02 dB (Ap-
+pendix A.1). Because recommendation models are highly
+sensitive to small perturbations, this ≈6 dB QSNR gain
+renders E4M3 substantially superior to E5M2 for preserving
+model quality in MXFP8 execution. This is why we only
+consider E4M3 format in our studies.
+We reduce MXFP8 quantization error with the Overflow-
+Aware Scaling (OAS) algorithm of Chhugani et al. (2026),
+adapted for E4M3. OAS chooses the E8M0 scale to accept
+a small saturation of the block maximum in exchange for
+doubling the representable dynamic range for the lower-
+magnitude elements of the affected blocks. Because E4M3
+reserves the all-ones encoding, which would otherwise be
+its largest value (480), for NaN, we use Overflow-Aware
+Scaling Skip (OAS-S), which skips this encoding during
+scale rounding and bounds the relative error from saturating
+the block maximum to 3.4%. Appendix A.2 describes OAS-
+S in detail.
+3.2
+MXFP8 Kernel Performance
+GEMM kernels.
+We designed and implemented our
+MXFP8 and MXFP6 GEMM kernels for MI350X in Fly-
+DSL (Advanced Micro Devices, Inc., 2026a). Each ker-
+nel offers several configurations, each a tiling and pipeline
+design that we implemented, and during development the
+AI agent AlphaKernel (Liao et al., 2026) tuned the pa-
+rameters of these configurations for the GEMM shapes
+of our production models.
+Our kernels reach and ex-
+ceed the performance of vendor kernels on our produc-
+tion shapes. The row-wise FP8 baseline in our measure-
+ments calls torch. scaled mm, which runs AMD’s hip-
+BLASLt FP8 GEMM. Summed over the 20 most compute-
+intensive layers, our MXFP8 kernel is faster than FP8 at
+batch 1024 and slower at batch 2048. Our MXFP6 kernel,
+described in Section 4.2, is fastest on every shape in that sub-
+set at both batch sizes and has the lowest summed GEMM
+time across all supported linear layers (Section 5.2). For the
+large shapes that dominate the GEMM time, the speedups
+thus order as FP16 < FP8 ≈MXFP8 < MXFP6, as the
+peak throughputs of the formats predict.
+Activation preparation. A faster GEMM only speeds up
+inference if its inputs can be prepared efficiently. Before
+each MX GEMM, the activation must be quantized: for each
+block of 32 elements, we compute the maximum absolute
+value, derive the E8M0 scale, scale and clamp the elements,
+convert them to the element format, pack them into bytes,
+and write the block scales in the layout the kernel expects.
+Run as separate kernels, these steps read and write the ac-
+tivation several times and outweigh the GEMM gains. In
+an earlier sweep with standalone quantization and untuned
+MXFP6 GEMMs, the summed time of the measured lin-
+ears at batch 1024 is 1.7× (MXFP6) and 4.6× (MXFP8)
+the FP16 time for Model A, and 1.6× (MXFP6) and 5.2×
+(MXFP8) for Model B. These measurements include activa-
+tion preparation, unlike the tuned GEMM-only speedups in
+Table 3.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Our production inference stack generates the fused kernels
+around linear layers with PyTorch Inductor, but Inductor did
+not support storing block scales and sub-byte element types
+efficiently. We extended Inductor so that the quantization
+operations, including abs, min, max, mul, clamp, and byte
+packing, are appended to the chain of producer operations of
+each activation and fused with them. The activation is thus
+quantized while it is produced and written to memory only
+once, already packed and with its block scales. We tested
+the generated kernels against our own hand-tuned activation
+fusions to identify and remove performance bottlenecks. As
+a result, the activation preparation for MXFP8 and MXFP6
+is at least as efficient as the row-wise FP8 preparation used
+in production today.
+4
+MXFP6 AS THE NEW AGGRESSIVE
+CANDIDATE
+4.1
+MXFP6 Representation Fidelity
+Similar to the MXFP8 format discussed in Section 3.1, the
+OCP MXFP6 specification defines two distinct 6-bit config-
+urations: E3M2 (3 exponent bits, 2 mantissa bits) and E2M3
+(2 exponent bits, 3 mantissa bits). The E3M2 format offers
+a wide dynamic range of 448 (Fmax = 28, Fmin = 2−4),
+whereas the E2M3 format provides a dynamic range of 60
+(Fmax = 7.5, Fmin = 2−3). Although E2M3 has a nar-
+rower dynamic range than E3M2, it has the same three
+mantissa bits as E4M3. Because the E8M0 scale is a power
+of two, scaling only shifts exponents and does not change
+how the mantissa of an element is rounded. Every element
+in the normal range of E2M3 is therefore quantized to the
+same value as in MXFP8 (E4M3). Only elements in the
+subnormal range of E2M3, more than about 4–8× smaller
+than the block maximum, lose precision relative to MXFP8.
+This makes E2M3 the superior choice for model quality.
+There is no NaN encoding in the E2M3 format, so we apply
+the regular OAS algorithm (Chhugani et al., 2026) to the
+MXFP6 scaling factors; Appendix A.2 gives the details.
+4.2
+MXFP6 Kernel Performance
+We target a heterogeneous set of production linears, illus-
+trated by the shapes in Table 4. They include MLPs with
+wide inputs, projections with wide outputs, and low-rank
+down- and up-projections with strongly different aspect ra-
+tios. The row dimension also varies with batch size and
+whether a layer runs per request or per candidate ad. These
+differences affect parallelism, operand reuse, and memory
+access, motivating shape-specific tiling, pipeline configura-
+tions, and split-K work distribution.
+The main challenge of an efficient MXFP6 GEMM is its
+element size. An MXFP6 element effectively occupies 0.75
+bytes: four elements share three bytes, and a block of 32
+elements occupies 24 bytes, which is not a power of two.
+GEMM kernels are normally built around power-of-two data
+sizes, and MXFP6 breaks this assumption. The byte address
+of an element no longer follows from a shift of its index, a
+16-byte vector load holds a fractional number of elements,
+and tile dimensions that are powers of two in elements are
+multiples of three in bytes.
+Most of our effort therefore went into fitting multiple-of-
+three data sizes into each level of the storage hierarchy while
+keeping the matrix cores busy. We designed how tiles are
+read from global memory into the local data share (LDS),
+how the LDS prefetch buffers are laid out and sized, how the
+packed operand fragments are assembled in vector general-
+purpose registers (VGPRs) for the matrix instructions, and
+how the software pipeline overlaps the global loads, the
+LDS reads, and the matrix instructions. The rest of this
+section describes the resulting kernel.
+Matrix instruction and tiling. The kernel is built around
+the scaled matrix instruction of MI350X, which computes
+a 32 × 32 output tile over 64 values of K for one 64-lane
+wave, with both operands in E2M3. Each lane supplies a 24-
+byte fragment of each operand containing one 32-element
+MX quantization block, together with its E8M0 scale byte.
+We process K in K-tiles of 192 elements, which are 144
+bytes per row, and split each K-tile into three sub-tiles of 64
+elements, each requiring one matrix instruction per output
+tile. A workgroup of 256 threads, four waves with one per
+SIMD, computes an output region of 128 or 256 rows by 64
+to 512 columns. The waves form a 2 × 2 or 1 × 4 grid, and
+each wave computes up to 4 × 4 output tiles. Each output
+tile requires 16 FP32 accumulators per lane; at the largest
+wave tile, these occupy all 256 accumulation registers per
+lane. The large accumulator tiles leave room for few waves
+per SIMD, so the kernel hides memory latency by software
+pipelining rather than by occupancy. Within a K sub-tile,
+a wave reads each A fragment once and reuses it across its
+output-tile columns, and reuses each B fragment across its
+output-tile rows.
+Operand staging. The two operands take different paths
+through the storage hierarchy.
+The activations (A) go
+through LDS: every row of a workgroup tile is needed by
+all waves in a wave row, and a fragment needs 24 bytes
+from each of 32 rows, which would be an uncoalesced ac-
+cess pattern in global memory. Each thread moves 16-byte
+chunks with direct-to-LDS loads that bypass the registers.
+A 144-byte tile row thus takes nine chunks, and the tile is
+stored in LDS with a 144-byte row pitch, from which a lane
+assembles its 24-byte fragment with one 16-byte and one 8-
+byte LDS read. The weights (B) bypass LDS. We preshuffle
+them offline so that each pair of a 32-column segment and
+a 64-element K sub-tile forms one contiguous 1,536-byte
+record in the lane order of the matrix instruction. A B frag-
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Algorithm 1 Main loop of the deep-pipelined MXFP6
+GEMM for one workgroup. K-tile t uses LDS slot t mod 3.
+1: zero the accumulators; prefetch the initial B ring and
+the scales of tile 0
+2: DMA the A tiles 0 and 1 into LDS slots 0 and 1; wait;
+read the A fragments of sub-tile 0 of tile 0
+3: for t = 0, . . . , T −2 do
+4:
+for each sub-tile s = 0, 1, 2 of tile t do
+5:
+if s = 0 then
+6:
+load the scales of tile t+1
+7:
+end if
+8:
+if s = 2 then
+9:
+wait until at most Nwait loads are outstanding
+and all LDS reads are done; barrier
+10:
+end if
+11:
+read the A fragments of the next sub-tile from LDS
+(sub-tile s+1 of tile t, or sub-tile 0 of tile t+1 from
+slot (t+1) mod 3 if s = 2)
+12:
+for each N block of the wave do
+13:
+issue the matrix instructions for all output-tile
+rows with the next B fragment of the ring
+14:
+refill that ring entry with the B fragment d posi-
+tions ahead, in tile t or t+1
+15:
+issue this position’s share of the DMA of A tile
+t+2 into slot (t+2) mod 3
+16:
+end for
+17:
+end for
+18: end for
+19: compute the last K-tile (peeled out of the loop); fence
+the accumulators; store the output tile
+ment is then one fully coalesced 16-byte and 8-byte load per
+lane, already in operand layout, and the kernel keeps B in a
+ring of prefetched fragments in registers, which saves LDS
+capacity, barriers, and an LDS round trip per fragment. The
+scales also go directly to registers. They are grouped by a
+wave’s output-tile rows and columns, offline for the weights
+and by the activation preparation for the activations, so that
+each lane loads its scales for a K-tile with one 12-byte load
+per operand, one byte per K sub-tile and output-tile row or
+column; this grouping limits a wave to four output tiles per
+dimension.
+Deep pipelining. Our first MXFP6 kernel used two acti-
+vation buffers in LDS and waited for all outstanding loads
+at every K-tile boundary. It then issued new loads before
+resuming matrix instructions, leaving the matrix cores idle
+and making it slower than vendor FP8 GEMM on large-K
+shapes. The deep-pipelined kernel (Algorithm 1) overlaps
+these loads with computation. It uses three LDS buffers for
+the current, next, and following activation tiles. While com-
+puting tile t, it distributes loads for tile t+2 throughout the
+matrix instructions. Weight fragments are prefetched into
+a register ring, keeping 6–12 fragments ahead even across
+K-tile boundaries.
+Each K-tile has one workgroup barrier, just before its final
+sub-tile. A counted wait ensures that the next activation tile
+is ready without waiting for all newer loads to finish. The
+kernel also waits for outstanding LDS reads and synchro-
+nizes the waves before reusing a buffer. It then reads the
+next tile’s first activation fragments while computing the
+current tile’s final sub-tile. Additional instruction waits pro-
+tect the inline-assembly operands, and a final accumulator
+fence ensures that the output sums are ready before storing
+them.
+The main loop avoids branches to keep accumulators in
+their dedicated registers. Surplus and tail loads use valid
+addresses and reserved LDS padding instead of conditional
+skips. We handle the final K-tile separately; otherwise, the
+compiler copies accumulators between register types on ev-
+ery iteration, increasing GEMM time by about 25%. Finally,
+the 144-byte row segment of a K-tile straddles 128-byte
+cache lines in a row-major activation matrix. Storing the ac-
+tivations K-tile-major makes each activation tile contiguous
+in memory and improves the deep-pipelined kernel by about
+6–8%; the activation preparation has to produce this layout.
+Work distribution. MI350X assigns consecutive work-
+groups to its eight XCDs in a round-robin order, and each
+XCD has a private L2 cache. With the default order, neigh-
+boring tiles that share a column panel of B would stream it
+through all eight L2 caches. Some configurations therefore
+remap the workgroup indices so that each XCD processes a
+contiguous run of tiles in column-major order, which share
+their B panels in its L2 cache. When the output grid is too
+small to fill the 256 compute units, for example for a small
+N with a large K, we split K: the K-tiles are divided into
+segments, each segment writes an FP32 partial result, and a
+separate kernel sums the partials, adds the bias, and converts
+the result to the output type. M is a runtime argument, so
+each kernel is compiled once per K, N, and configuration
+and reused for any batch size. The hardware drops stores
+beyond the bounds of the output buffer, so the epilogue
+needs no per-element guards, and rows beyond M in the
+last tile simply re-read the last valid row. For K ≤576,
+a single-wave kernel without LDS loads both operands di-
+rectly into registers. K is zero-padded to a multiple of the
+192-element K-tile, and the weights are zero-padded so that
+N is a multiple of the output tile, with the output sliced back
+to N; the kernel therefore supports any GEMM shape.
+Configurations. Each combination of tile shape, pipeline,
+prefetch distance, workgroup order, and schedule options
+is one configuration of the kernel. As for MXFP8 (Sec-
+tion 3.2), AlphaKernel tuned the parameters of these config-
+urations, and for each production shape we use the fastest
+configuration together with a split-K factor (Section 5.1).
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+With these kernels, MXFP6 has the lowest aggregate
+GEMM time of the three formats (Section 5.2). The ac-
+tivation preparation of Section 3.2 applies to MXFP6 as
+well, with byte packing that stores every four elements in
+three bytes.
+5
+EVALUATION
+5.1
+Experimental Methodology
+Model and data. All experiments use two real production
+ads ranking models, which we call Model A and Model
+B. The per-linear studies use real production data, not syn-
+thetic inputs or randomly initialized weights; the end-to-end
+benchmark inputs are described in Appendix A.5. For each
+model, we captured the inputs of its dense network from
+production inference traffic. For Model A, we captured 53
+batches with 69 to 638 candidate ads each, for a total of
+about 17.9k user–ad examples; its dense network contains
+313 linear-layer call sites with 47 unique GEMM shapes.
+For Model B, we captured 63 batches with 39 to 877 can-
+didate ads each (about 19.9k examples); its dense network
+contains 202 linear-layer call sites with 46 unique GEMM
+shapes. We describe a GEMM by its reduction dimension
+K, its output dimension N, and its number of rows M (the
+batch size, or the number of requests for request-level layers,
+times the rows per example). We replay the captured inputs
+through every linear layer and compare its output in each
+format. Two layers of Model B have a reduction dimension
+K that is not a multiple of 32. We zero-pad their K to the
+next multiple of 32, and we time all layers with the padded
+K in every format, including FP16.
+Formats. We compare four formats (Table 2): FP16, the
+production baseline; row-wise FP8 (E4M3), the scheme
+used for selected layers in production today (Section 2.4);
+MXFP8 with E4M3 elements; and MXFP6 with E2M3
+elements. Activations are quantized dynamically for every
+call. The FP8 kernel requires K and N to be multiples of
+16, and the MXFP8 kernel requires K to be a multiple of 32
+and N a multiple of 8. This excludes 20 call sites of Model
+A (single-output task heads and one task-head layer with
+K ≈3.3 × 102) and 3 single-output task heads of Model B.
+Unless noted otherwise, we compare all formats on the call
+sites that every format supports; MXFP6 supports all call
+sites.
+Accuracy metric. For each linear call site, we measure
+the QSNR of Section 3.1 with the open-source QuantSuite
+framework (Meta, 2026c), where y is the output of the layer
+in the evaluated format, yref is the FP16 output for the
+same input, and the norms run over all captured batches.
+We compute y with the actual low-precision GEMM ker-
+nels rather than with simulated quantization. Simulated
+(fake-quantized) MXFP8 and MXFP6 references agree with
+the kernels to within 0.15 dB at the median. As a refer-
+ence point, we also report the QSNR of FP16 against an
+FP32 computation, which measures the rounding noise of
+the FP16 baseline itself. MXFP6 QSNR is from our pro-
+duction MXFP6 kernel; the deep-pipelined kernel whose
+performance we report (Section 4.2) is 0.04–0.43 dB more
+accurate on the largest shapes, so the reported QSNR is
+slightly conservative.
+Performance metric. We measure the GEMM kernel time
+per call on an AMD MI350X GPU, for batch sizes of 1024
+and 2048. We measured all formats on the same day with
+the same software build, each at the real M of every layer.
+The FP16 baseline uses PyTorch’s F.linear. The FP8,
+MXFP8, and MXFP6 measurements time the low-precision
+GEMM kernel on pre-quantized activations, so they exclude
+the computational cost of quantizing activations, which we
+discuss in Sections 3.2 and 4.2. We flush the L2 cache
+before each timed call and report the median of 50 calls. For
+each shape, we use the fastest configuration of the MXFP8
+kernel. For MXFP6, we report our deep-pipelined kernel
+(Section 4.2) with activations stored K-tile-major; for each
+shape, we search all of its configurations combined with
+split-K factors from 1 to 16, keeping only combinations
+whose output matches an FP32 reference. The GEMM time
+of the whole dense network is the sum of the per-call times
+over all call sites.
+5.2
+Accuracy and Performance Across All Linear
+Layers
+Table 3 summarizes the accuracy and performance of each
+format across all linear layers and across the 20 most
+compute-intensive layers (Section 5.3). FP16 itself is 72 dB
+(Model A) to 74 dB (Model B) away from an FP32 com-
+putation at the median, so the noise that the low-precision
+formats add dominates the noise of the baseline by more
+than 35 dB.
+The accuracy results are consistent across the two models.
+Row-wise FP8 and MXFP8 have nearly the same accuracy:
+their median QSNRs are 35.6 dB and 35.4 dB for Model
+A and 36.6 dB and 36.4 dB for Model B, and the median
+per-call-site gap between them is only 0.1 dB. MXFP6 has
+lower median QSNRs of 34.0 dB and 35.0 dB. The median
+per-call-site gap between MXFP6 and MXFP8 is 1.0 dB
+(Model A) and 0.9 dB (Model B); for Model A, it is between
+0.2 dB and 3.1 dB below MXFP8 at every call site, and for
+Model B, it ranges from 3.9 dB below to 1.6 dB above
+MXFP8. This gap is far smaller than the 6 dB per mantissa
+bit of Section 3.1, which is consistent with E2M3 keeping
+all three mantissa bits of E4M3: MXFP6 gives up exponent
+range, not precision. The lowest QSNRs appear in small
+layers of the user-sequence modules (22.3–23.6 dB in Model
+A, 28.0–28.5 dB in Model B), except for MXFP6 in Model
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 3. QSNR distribution and GEMM speedup over FP16 for the 20 most compute-intensive linear layers and for all linear layers of the
+two production models. For accuracy only, the FP16 row reports QSNR against FP32; the low-precision rows report QSNR against FP16.
+All speedups use FP16 execution time as the baseline, so FP16 is 1.00× by definition. MXFP6 speedups are those of the deep-pipelined
+kernel. Total speedup is the ratio of the summed GEMM time; per-shape speedup is the geometric mean over unique shapes. The all-layer
+blocks cover the call sites that every format supports.
+QSNR (dB)
+Speedup over FP16
+Speedup over FP16
+Batch 1024
+Batch 2048
+Format
+Min
+P10
+Median
+Mean
+Total
+Per-shape
+Shapes < 1×
+Total
+Per-shape
+Shapes < 1×
+Model A, 20 most compute-intensive linear layers (6 shapes)
+FP16
+70.9
+71.1
+71.7
+71.8
+1.00×
+1.00×
+–
+1.00×
+1.00×
+–
+FP8 (row)
+32.5
+33.1
+34.6
+35.5
+1.64×
+1.68×
+0
+1.82×
+1.73×
+0
+MXFP8
+32.3
+32.8
+34.6
+35.4
+1.67×
+1.71×
+0
+1.70×
+1.68×
+0
+MXFP6
+30.1
+30.9
+32.9
+33.7
+2.27×
+2.19×
+0
+2.29×
+2.17×
+0
+Model A, all linear layers (293 call sites, 45 shapes)
+FP16
+64.5
+70.5
+71.9
+71.8
+1.00×
+1.00×
+–
+1.00×
+1.00×
+–
+FP8 (row)
+23.2
+32.0
+35.6
+36.1
+1.49×
+1.29×
+3
+1.63×
+1.34×
+0
+MXFP8
+23.6
+31.9
+35.4
+35.9
+1.43×
+1.23×
+3
+1.55×
+1.31×
+2
+MXFP6
+22.3
+30.1
+34.0
+34.8
+1.83×
+1.38×
+1
+1.98×
+1.46×
+0
+Model B, 20 most compute-intensive linear layers (9 shapes)
+FP16
+73.6
+73.7
+73.7
+73.7
+1.00×
+1.00×
+–
+1.00×
+1.00×
+–
+FP8 (row)
+28.6
+31.8
+38.5
+38.8
+1.58×
+1.57×
+0
+1.72×
+1.59×
+0
+MXFP8
+28.2
+31.7
+38.3
+38.8
+1.72×
+1.61×
+0
+1.69×
+1.61×
+0
+MXFP6
+26.7
+30.5
+36.8
+37.7
+2.21×
+2.00×
+0
+2.31×
+2.13×
+0
+Model B, all linear layers (199 call sites, 45 shapes)
+FP16
+72.6
+73.6
+73.7
+73.7
+1.00×
+1.00×
+–
+1.00×
+1.00×
+–
+FP8 (row)
+28.5
+29.0
+36.6
+36.4
+1.49×
+1.30×
+8
+1.63×
+1.35×
+4
+MXFP8
+28.0
+28.7
+36.4
+36.3
+1.33×
+1.04×
+18
+1.49×
+1.12×
+15
+MXFP6
+26.7
+28.1
+35.0
+35.3
+1.73×
+1.35×
+4
+1.99×
+1.46×
+2
+B, whose minimum (26.7 dB) is in the bottom MLP.
+All three low-precision formats reduce the total GEMM time
+of both dense networks, and MXFP6 reduces it the most. For
+Model A, FP8, MXFP8, and MXFP6 are 1.49×, 1.43×, and
+1.83× faster than FP16 at batch 1024, and 1.63×, 1.55×,
+and 1.98× faster at batch 2048. For Model B, they are
+1.49×, 1.33×, and 1.73× faster at batch 1024, and 1.63×,
+1.49×, and 1.99× faster at batch 2048. MXFP6 is thus 1.22–
+1.23× faster than the production FP8 scheme for Model A
+and 1.17–1.22× faster for Model B. The per-shape speedups
+are much lower than the totals: many small shapes gain little
+from low precision, while the large shapes that dominate
+the GEMM time gain the most. For Model B, MXFP8 is
+even slower than FP16 on 18 of the 45 shapes at batch 1024,
+while MXFP6 is slower on only 4.
+Appendix A.3 provides the speedup breakdown by relative
+GEMM size and discusses the performance of request-level
+layers.
+5.3
+Detailed Results for the Largest Linear Layers
+We call the 20 linear layers with the most GEMM FLOPs
+per inference the 20 most compute-intensive layers of a
+model. They account for 67% (Model A) and 76% (Model
+B) of the GEMM FLOPs and for 49–54% (Model A) and
+55–59% (Model B) of the FP16 GEMM time, so most of
+the overall GEMM speedup comes from them. For Model
+A, they are also the 20 largest linear layers by parameter
+count and hold 68% of the parameters of all linear layers;
+for Model B, they hold 49% of the parameters. Except for
+two layers of Model B’s bottom MLP, all of them belong
+to the feature-interaction backbone (Section 2.1). Table 4
+groups them by component: the first linear of the MLP in
+each interaction layer (MLP; in Model A, the much wider
+MLP of the first layer, which reads the full concatenated
+input, is MLP-W), the projection of each interaction layer’s
+output back to embeddings (Proj.), the low-rank down- and
+up-projections of the DCN in Model A (DCN-D and DCN-
+U) and inside the interaction layers of Model B (LR-D and
+LR-U), the output layer of Model A’s DCPP weight network
+(DCPP), and the first two layers of Model B’s bottom MLP,
+which processes the dense features (Bot.).
+Compared to all layers, the most compute-intensive layers
+of Model A have a narrower and lower QSNR distribution
+(Table 3): the small, sensitive layers that set the minimum
+of the whole model are absent, but the median QSNR is
+lower for every format (34.6 dB for FP8 and MXFP8, and
+32.9 dB for MXFP6). For Model B, the median QSNR of
+the most compute-intensive layers is higher than that of all
+layers (38.5 dB for FP8 and 36.8 dB for MXFP6). The
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 4. Linear shapes of the 20 most compute-intensive layers of
+each model, grouped by component. K is the input dimension
+and N the output dimension; ranges indicate multiple shapes.
+Dimensions are rounded to two significant digits; aeb denotes
+a × 10b.
+Component
+Label
+Layers
+K
+N
+Model A
+MLP, wide input MLP-W
+1
+1.6e5
+6.1e3
+MLP
+MLP
+7
+2.3e4
+6.1e3
+Projection
+Proj.
+9
+6.1e3
+3.3e4
+DCN down-proj. DCN-D
+1
+1.6e5
+1.0e3
+DCN up-proj.
+DCN-U
+1
+1.0e3
+1.6e5
+DCPP
+DCPP
+1
+1.0e3
+1.5e5
+Model B
+MLP
+MLP
+6 1.5e4–6.8e4 3.1e3–6.1e3
+Projection
+Proj.
+5
+6.1e3
+2.5e4
+Low-rank down
+LR-D
+2
+2.5e4
+1.0e3
+Low-rank up
+LR-U
+5
+1.0e3
+3.7e4–6.5e4
+Bottom MLP
+Bot.
+2 3.1e3–1.2e4 3.1e3–8.2e3
+QSNR loss of MXFP6 is also somewhat larger on these
+layers: its median per-call-site gap to MXFP8 is 1.8 dB for
+Model A and 1.2 dB for Model B, compared to 1.0 dB and
+0.9 dB across all layers. In exchange, these layers gain much
+more from low precision. No format is slower than FP16
+on any of their shapes, and MXFP6 is the fastest format
+for every one of them in both models and at both batch
+sizes. MXFP6 reduces their total GEMM time by 2.27×
+and 2.29× for Model A and by 2.21× and 2.31× for Model
+B at batch 1024 and 2048, compared to 1.58–1.82× for FP8
+and 1.67–1.72× for MXFP8.
+The accuracy ordering of the whole model holds for each of
+these layers (Appendix A.4 plots the QSNR of every layer):
+FP8 and MXFP8 are within 0.5 dB (Model A) and 0.9 dB
+(Model B) of each other, and MXFP6 is 1.0 dB to 2.4 dB
+(Model A) and 0.6 dB to 1.8 dB (Model B) below MXFP8.
+The most sensitive components differ between the models:
+the MLP and projection layers in Model A (MXFP6 QSNRs
+of 30.1 dB to 35.0 dB), and the low-rank up-projections and
+the bottom MLP in Model B (26.7 dB to 36.8 dB). Across
+components, MXFP6 gains the most on layers with wide
+inputs, reaching 2.85× at batch 1024 and 2.90× at batch
+2048 for DCN-D in Model A. It gains the least on the layers
+with K ≈1.0 × 103 and very wide outputs (DCN-U, DCPP,
+and LR-U, 1.59–1.74× across the two batch sizes). Table 7
+and Figure 2 in Appendix A.4 give the speedups of every
+component. For the most compute-intensive layers, MXFP6
+therefore trades a median of 1.2–1.8 dB of QSNR per call
+site relative to FP8 and MXFP8 for 26–40% more GEMM
+throughput than FP8.
+5.4
+End-to-End Performance
+Model quality and replacement coverage. Our accuracy
+experiments validate MXFP6 replacement rules covering
+80.8% of Model A’s and 72.9% of Model B’s linear-layer
+weights (Table 5), which are also the selections used for
+end-to-end performance. The observed relative NE increase
+remains within the tight 0.01% tolerance for every evaluated
+prediction task: six in Model A and three in Model B. We
+calculate these percentages directly from the linear inven-
+tories and replacement rules, counting each unique weight
+matrix once.
+End-to-end throughput. Table 5 reports throughput from
+E2E GPU model performance measurements on MI350X
+with AOTInductor. For each model, we compare its produc-
+tion FP8 configuration with a selective configuration that
+executes 27 (Model A) or 49 (Model B) GEMMs per for-
+ward in MXFP6, with activation preparation fused into the
+producers by Inductor and FlyDSL MXFP6 GEMMs with
+batch-specific configurations. Both configurations of a com-
+parison run on identical request-batched inputs with 1024 or
+2048 ads. Each timing covers the full model, including ac-
+tivation preparation, GEMMs, reductions, and host/launch
+overhead, and the reported QPS gain is the geometric mean
+of seven paired FP8/MXFP6 latency ratios minus one. Both
+variants pass the standard benchmark numerical accuracy
+check at relative tolerance 0.01 against the unchanged orig-
+inal model (FP32 for Model A, FP16 for Model B); this
+output-agreement check is separate from an NE evaluation.
+Appendix A.5 gives the full benchmark configuration.
+MXFP6 improves full-model throughput at both batch sizes,
+and every timing pair favors it. The gains decrease with
+batch size: 5.3% to 1.5% for Model A and 14.3% to 7.6%
+for Model B.
+Closing the kernel-to-model performance gap. The end-
+to-end experiments use row-major packed activations, while
+our improved MXFP6 GEMM achieves its largest gains
+with K-tile-major activations. Producer and quantization fu-
+sions must generate this layout directly to realize those gains
+without a separate layout conversion. Until these fusions
+are integrated into the production workflow, the per-linear
+kernel speedups do not translate fully into model through-
+put. The reported QPS improvements therefore demonstrate
+gains achievable with the current integration. The activation
+preparation work described in Appendix A.6 is expected
+to improve end-to-end throughput, especially at batch size
+2048. Deploying these K-tile-major producers and prepara-
+tion fusions across many models requires PyTorch Inductor
+support, which we are actively adding.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 5. Summary of MXFP6 accuracy and end-to-end performance. Percentages use all unique linear-layer weights as the denominator,
+excluding biases and embeddings. QPS improvements are over the production FP8 configurations at batches 1024 / 2048, respectively.
+Model
+Parameters quantized to MXFP6
+E2E QPS improvement
+Tasks within 0.01% NE tolerance
+Model A 80.8%
++5.3% / +1.5%
+6 / 6
+Model B 72.9%
++14.3% / +7.6%
+3 / 3
+6
+RELATED WORK
+Microscaling formats. The OCP MX specification (Open
+Compute Project, 2023; Rouhani et al., 2023b), which grew
+out of the shared-microexponent formats of BDR (Rouhani
+et al., 2023a), attaches one E8M0 scale to every 32 consec-
+utive elements of MXFP8, MXFP6, and MXFP4 tensors.
+NVIDIA’s NVFP4 (NVIDIA, 2025) halves the block to 16
+elements and stores its block scales in E4M3, with a sec-
+ond, per-tensor scale in FP32. For 4-bit LLM inference in
+these formats, MR-GPTQ (Egiazarian et al., 2026) applies
+Hadamard rotations within each block before GPTQ-style
+rounding and reports W4A4 speedups on NVIDIA Black-
+well GPUs. None of these works measures native MXFP6
+GEMMs. On Blackwell, MXFP6 has the same peak through-
+put as FP8 (Table 1); AMD MI350X is, to the best of our
+knowledge, the first GPU on which MXFP6 has twice the
+peak throughput of FP8.
+Quantization of LLMs. Weight-only LLM quantization
+methods reduce the memory traffic of reading weights
+during token generation.
+GPTQ (Frantar et al., 2023),
+AWQ (Lin et al., 2024), and SignRound (Cheng et al., 2024)
+differ in how they choose the low-bit weights, and FP6-
+LLM (Xia et al., 2024) carries the approach over to 6-bit
+floating-point weights. FP6-LLM converts its 6-bit weights
+to FP16 before matrix multiplication, so its advantage di-
+minishes as GEMMs become compute bound, as the large
+GEMMs of R&R inference are. Lowering the precision of
+the activations as well requires dealing with outlier chan-
+nels: LLM.int8() (Dettmers et al., 2022) computes them in
+16 bits, SmoothQuant (Xiao et al., 2023) rescales channels
+so that the weights absorb them, and QuaRot (Ashkboos
+et al., 2024) rotates them away to reach 4 bits. These meth-
+ods are judged against LLM accuracy tolerances, such as
+retaining 99% of the zero-shot accuracy (Ashkboos et al.,
+2024), which are far looser than the 0.01% NE bar of R&R
+models.
+Quantization for R&R models. Quantization of DLRM-
+style models (Naumov et al., 2019) has mostly targeted the
+memory-bound embedding tables, through INT8 and INT4
+embedding quantization (Park et al., 2018), tensor-train de-
+composition (Yin et al., 2021), and adaptive embedding
+dimensions (Zhao et al., 2021); these techniques reduce
+the memory footprint but not the compute of the dense lay-
+ers. Early INT8 quantization of MLPs (Deng et al., 2021)
+often led to unacceptable click-through-rate (CTR) degra-
+dation under the strict 0.01% NE launch bar of ads models.
+More recently, TokenMixer-Large (Jiang et al., 2026) and
+OneRec-V2 (Su et al., 2026) applied FP8 (Micikevicius
+et al., 2022) selectively, to Mixture-of-Experts feed-forward
+layers and generative recommendation models, respectively.
+LoKA (Luo et al., 2026) showed that synthetic benchmarks
+underestimate the quantization error of production models
+and systematized selective FP8 with distribution-aware pro-
+filing, architectural adaptations, and per-operator fallback
+to FP16. All of these works use per-tensor or per-row scal-
+ing and stay at 8 bits or above. Block-wise MX scaling
+helps most when the values within a row span a wide dy-
+namic range; on our production models, row-wise FP8 and
+MXFP8 have nearly the same accuracy (Section 5.2), so
+MXFP8 is a viable alternative to row-wise FP8, chosen by
+kernel performance.
+7
+CONCLUSION
+In this paper, we addressed the challenge of scaling in-
+ference throughput for accuracy-sensitive Recommenda-
+tion and Ranking (R&R) models while strictly maintaining
+model quality within a 0.01% Normalized Entropy (NE)
+margin relative to the production baselines. We showed that
+MXFP8 is a viable alternative to row-wise FP8 for industrial
+R&R models, with nearly the same accuracy, and pushed
+sub-8-bit quantization further through selective MXFP6
+deployment on the AMD MI350X architecture. From an ef-
+ficiency perspective, our implementation achieves measured
+GEMM speedups over FP16 of 1.33–1.55× for MXFP8
+and 1.73–1.99× for MXFP6 across all supported linear
+layers, and up to 2.90× for MXFP6 on individual layers.
+Full-model benchmarks at batches 1024 and 2048 show
+end-to-end throughput gains over the FP8 configurations
+of 5.3% and 1.5% for Model A and 14.3% and 7.6% for
+Model B, respectively. To the best of our knowledge, this
+is the first work to deploy native MXFP6 GEMMs on R&R
+models, delivering significant speedups within the 0.01%
+NE launch bar.
+REFERENCES
+Advanced Micro Devices, Inc.
+FlyDSL: Flexible Lay-
+out Python DSL and MLIR Compiler Stack for AMD
+GPUs.
+https://github.com/ROCm/FlyDSL,
+2026a. AMD ROCm Documentation: https://rocm.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+docs.amd.com/projects/FlyDSL.
+Advanced Micro Devices, Inc. AMD Instinct MI350X GPU
+Brochure.
+https://www.amd.com/content/
+dam/amd/en/documents/instinct-tech-
+docs/product-briefs/amd-instinct-
+mi350x-gpu-brochure.pdf, 2026b.
+Product
+Brief.
+Ashkboos, S., Mohtashami, A., Croci, M. L., Li, B.,
+Cameron, P., Jaggi, M., Alistarh, D., Hoefler, T., and
+Hensman, J. QuaRot: Outlier-free 4-bit inference in
+rotated LLMs. In Advances in Neural Information Pro-
+cessing Systems (NeurIPS), 2024. arXiv:2404.00456.
+Cheng, W., Zhang, W., Shen, H., Cai, Y., He, X., Lv, K., and
+Liu, Y. Optimize weight rounding via signed gradient
+descent for the quantization of LLMs. In Findings of
+the Association for Computational Linguistics: EMNLP
+2024, 2024. arXiv:2309.05516.
+Chhugani, J., Jeong, G., Su, B.-Y., Pan, Y., Yang, H., Ankit,
+A., Yu, J., Deng, S., Chen, Y., Satish, N., and Kim, C. Un-
+veiling the potential of quantization with MXFP4: Strate-
+gies for quantization error reduction. In Zhang, T., Dudik,
+M., Jaggi, M., Agarwal, A., Li, S., Schuurmans, D., Zhu,
+J., Berkenkamp, F., Dong, H., and Bietti, A. (eds.), Pro-
+ceedings of the 43rd International Conference on Ma-
+chine Learning, volume 306 of Proceedings of Machine
+Learning Research, pp. 19376–19394. PMLR, 06–11 Jul
+2026. URL https://proceedings.mlr.press/
+v306/chhugani26a.html.
+Deng, Z., Park, J., Tang, P. T. P., Liu, H., Yang, J., Yuen,
+H., Huang, J., Khudia, D., Wei, X., Wen, E., Choudhary,
+D., Krishnamoorthi, R., Wu, C.-J., Nadathur, S., Kim, C.,
+Naumov, M., Naghshineh, S., and Smelyanskiy, M. Low-
+precision hardware architectures meet recommendation
+model inference at scale, 2021.
+Dettmers, T., Lewis, M., Belkada, Y., and Zettlemoyer, L.
+LLM.int8(): 8-bit matrix multiplication for transformers
+at scale. In Advances in Neural Information Processing
+Systems (NeurIPS), 2022. arXiv:2208.07339.
+Egiazarian, V., Castro, R. L., Kuznedelev, D., Panferov, A.,
+Kurtic, E., Pandit, S., Marques, A., Kurtz, M., Ashk-
+boos, S., Hoefler, T., and Alistarh, D.
+Bridging the
+gap between promise and performance for microscaling
+FP4 quantization. In Proceedings of the International
+Conference on Learning Representations (ICLR), 2026.
+arXiv:2509.23202.
+Frantar, E., Ashkboos, S., Hoefler, T., and Alistarh, D.
+GPTQ: Accurate post-training quantization for generative
+pre-trained transformers. In Proceedings of the Interna-
+tional Conference on Learning Representations (ICLR),
+2023. arXiv:2210.17323.
+Gray, R. M. and Neuhoff, D. L. Quantization. IEEE Trans-
+actions on Information Theory, 44(6):2325–2383, 1998.
+doi: 10.1109/18.720541.
+Jiang, Y., Zhu, J., Han, X., Lu, H., Bai, K., Yang, M., Wu,
+S., Zhang, R., Zhao, W., Bai, S., Zhou, S., Yang, H., Liu,
+T., Liu, W., Gong, Z., Ding, H., Chai, Z., Xie, D., Chen,
+Z., Zheng, Y., and Xu, P. Tokenmixer-large: Scaling up
+large ranking models in industrial recommenders, 2026.
+URL https://arxiv.org/abs/2602.06563.
+Kurtic, E., Marques, A., Pandit, S., Kurtz, M., and
+Alistarh, D.
+“give me BF16 or give me death”?
+accuracy-performance trade-offs in LLM quantization.
+In Proceedings of the 63rd Annual Meeting of the As-
+sociation for Computational Linguistics (ACL), 2025.
+arXiv:2411.02355.
+Liao, G., Yetim, Y., Xiao, R., Jiang, Z., Boinepalli,
+R.,
+and
+Sheela.
+KernelEvolve:
+How
+Meta’s
+Ranking
+Engineer
+Agent
+Optimizes
+AI
+Infras-
+tructure.
+Engineering at Meta Blog, April 2026.
+URL
+https://engineering.fb.com/2026/
+04/02/developer-tools/kernelevolve-
+how-metas-ranking-engineer-agent-
+optimizes-ai-infrastructure/.
+Lin, J., Tang, J., Tang, H., Yang, S., Chen, W.-M., Wang,
+W.-C., Xiao, G., Dang, X., Gan, C., and Han, S. AWQ:
+Activation-aware weight quantization for on-device LLM
+compression and acceleration. In Proceedings of Machine
+Learning and Systems (MLSys), 2024. arXiv:2306.00978.
+Luo, L., Ma, Y., Zhu, Q., Kuznetsov, V., Chen, Y., Jiao, J.,
+Yu, J., Zhang, B., Tang, T., Wei, X., Zhao, Y., Chen, Z.,
+Hao, Y., Ranganathan, V., Parab, S., Yao, Y., Naumov, M.,
+Yang, C., Li, S., Wen, E., Chen, W., and Tang, C. LoKA:
+Low-precision kernel applications for recommendation
+models at scale. In Proceedings of the 53rd Annual Inter-
+national Symposium on Computer Architecture (ISCA),
+2026. arXiv:2605.10886.
+Meta. Meta’s generative ads model (GEM): The central
+brain accelerating ads recommendation AI innovation.
+Engineering at Meta blog, November 2025.
+URL
+https://engineering.fb.com/2025/11/
+10/ml-applications/metas-generative-
+ads-model-gem-the-central-brain-
+accelerating-ads-recommendation-ai-
+innovation/.
+Meta.
+Meta adaptive ranking model:
+Bending the
+inference scaling curve to serve LLM-scale models
+for ads.
+Engineering at Meta blog, March 2026a.
+URL
+https://engineering.fb.com/2026/
+03/31/ml-applications/meta-adaptive-
+ranking-model-bending-the-inference-
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+scaling-curve-to-serve-llm-scale-
+models-for-ads/.
+Meta.
+GEM training:
+How Meta doubled the ef-
+ficiency of its LLM-scale ads foundation model.
+Engineering at Meta blog, August 2026b.
+URL
+https://engineering.fb.com/2026/08/
+03/ml-applications/training-gem-at-
+llm-scale-meta-ads-recommendation-
+foundation-model/.
+Meta.
+QuantSuite.
+https://github.com/meta-
+pytorch/quant-suite, 2026c. Accessed Novem-
+ber 2026.
+Micikevicius, P., Stosic, D., Burgess, N., Cornea, M., Dubey,
+P., Grisenthwaite, R., Ha, S., Heinecke, A., Judd, P.,
+Kamalu, J., Mellempudi, N., Oberman, S., Shoeybi, M.,
+Siu, M., and Wu, H. FP8 formats for deep learning.
+arXiv:2209.05433, 2022.
+MLCommons.
+MLPerf inference rules.
+https:
+//github.com/mlcommons/inference_
+policies/blob/master/inference_rules.
+adoc, 2026. Accessed October 2026.
+Naumov, M., Mudigere, D., Shi, H.-J. M., Huang, J., Sun-
+daraman, N., Park, J., Wang, X., Gupta, U., Wu, C.-J.,
+Azzolini, A. G., Dzhulgakov, D., Mallevich, A., Cher-
+niavskii, I., Lu, Y., Krishnamoorthi, R., Yu, A., Kon-
+dratenko, V., Pereira, S., Chen, X., Chen, W., Rao, V.,
+Jia, B., Xiong, L., and Smelyanskiy, M. Deep learning
+recommendation model for personalization and recom-
+mendation systems. arXiv preprint arXiv:1906.00091,
+2019.
+NVIDIA.
+NVIDIA blackwell architecture whitepaper,
+2024. URL https://resources.nvidia.com/
+en-us-blackwell-architecture.
+Accessed:
+2025-12-07.
+NVIDIA. Introducing NVFP4 for efficient and accurate low-
+precision inference. NVIDIA Technical Blog, June 2025.
+URL https://developer.nvidia.com/blog/
+introducing-nvfp4-for-efficient-and-
+accurate-low-precision-inference/.
+NVIDIA, Abecassis, F., Agrusa, A., Ahn, D., Alben, J.,
+Alborghetti, S., Andersch, M., Arayandi, S., Bjorlin, A.,
+Blakeman, A., Briones, E., Buck, I., Catanzaro, B., Choi,
+J., Chrzanowski, M., Chung, E., Cui, V., Dai, S., Rouhani,
+B. D., del Mundo, C., Donia, D., Eryilmaz, B., Estela,
+H., Goel, A., Goncharov, O., Guvvala, Y., Hesse, R.,
+Hewett, R., Hum, H., Kapasi, U., Khailany, B., Khona,
+M., Knight, N., Kondratenko, A., Krashinsky, R., Lanir,
+B., Layton, S., Lightstone, M., Lo, D., Micikevicius, P.,
+Mishra, A., Moon, T., Narayanan, D., Ni, C., Paithankar,
+A., Pasumarthi, S., Patel, A., Patwary, M., Poojary, A.,
+Prasad, G., Priyadarshi, S., Qin, Y., Ren, X., Rybakov, O.,
+Sakr, C., Satheesh, S., Sergienko, S., Shamis, P., Shankar,
+K., Sharma, N., Shoeybi, M., Siu, M., Smelyanskiy, M.,
+Stosic, D., Stosic, D., Su, B.-Y., Sun, F., Tajbakhsh, N.,
+Thomas, S., Tredak, P., Tsykunov, E., Vaithilingam, G.,
+Vavre, A., Venkatesan, R., Waleffe, R., Wan, Q., Wang,
+H., Wang, M., Wei, L., Wu, H., Wu, E., Wyss, K., Xu, N.,
+Xue, J., Yang, C., Zhai, Y., Zhang, R., Zhu, J., and Zhu,
+Z. Pretraining large language models with nvfp4, 2025.
+URL https://arxiv.org/abs/2509.25149.
+Open Compute Project.
+OCP microscaling formats
+(MX) specification, version 1.0, 2023. URL https:
+//www.opencompute.org/documents/ocp-
+microscaling-formats-mx-v1-0-spec-
+final-pdf.
+Oppenheim, A. V. and Schafer, R. W. Discrete-Time Signal
+Processing. Pearson, 3rd edition, 2009.
+Park, J., Naumov, M., Basu, P., Deng, S., Kalaiah, A., Khu-
+dia, D., Law, J., Malani, P., Malevich, A., Nadathur, S.,
+Pino, J., Schatz, M., Sidorov, A., Sivakumar, V., Tulloch,
+A., Wang, X., Wu, Y., Yuen, H., Diril, U., Dzhulgakov,
+D., Hazelwood, K., Jia, B., Jia, Y., Qiao, L., Rao, V.,
+Rotem, N., Yoo, S., and Smelyanskiy, M. Deep learning
+inference in facebook data centers: Characterization, per-
+formance optimizations and hardware implications, 2018.
+URL https://arxiv.org/abs/1811.09886.
+Rouhani, B., Zhao, R., Elango, V., Shafipour, R., Hall, M.,
+Mesmakhosroshahi, M., More, A., Melnick, L., Golub,
+M., Varatkar, G., Shao, L., Kolhe, G., Melts, D., Klar, J.,
+L’Heureux, R., Perry, M., Burger, D., Chung, E., Deng, Z.,
+Naghshineh, S., Park, J., and Naumov, M. With shared
+microexponents, a little shifting goes a long way. In
+Proceedings of the 50th Annual International Symposium
+on Computer Architecture (ISCA), pp. 1–13, 2023a. doi:
+10.1145/3579371.3589351. arXiv:2302.08007.
+Rouhani, B. D., Zhao, R., More, A., Hall, M., Khodamoradi,
+A., Deng, S., Choudhary, D., Cornea, M., Dellinger,
+E., Denolf, K., Dusan, S., Elango, V., Golub, M., Hei-
+necke, A., James-Roxby, P., Jani, D., Kolhe, G., Lang-
+hammer, M., Li, A., Melnick, L., Mesmakhosroshahi,
+M., Rodriguez, A., Schulte, M., Shafipour, R., Shao,
+L., Siu, M., Dubey, P., Micikevicius, P., Naumov, M.,
+Verrilli, C., Wittig, R., Burger, D., and Chung, E. Mi-
+croscaling data formats for deep learning, 2023b. URL
+https://arxiv.org/abs/2310.10537.
+Su, B.-Y., Dykas, P., Chrzanowski, M., and Chhugani, J.
+Mor: Mixture of representations for mixed-precision
+training, 2025.
+URL https://arxiv.org/abs/
+2512.22804.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Su, Y., Luo, X., Cheng, H., Shu, Z., Zhao, Y., Zhang, F., Liu,
+J., Liang, X., Liu, Y., and Tang, R. Quantized inference
+for onerec-v2, 2026. URL https://arxiv.org/
+abs/2603.11486.
+Wang, R., Shivanna, R., Cheng, D., Jain, S., Lin, D., Hong,
+L., and Chi, E. DCN V2: Improved deep & cross net-
+work and practical lessons for web-scale learning to rank
+systems. In Proceedings of the Web Conference (WWW),
+pp. 1785–1797, 2021.
+Xia, H., Zheng, Z., Wu, X., Chen, S., Yao, Z., Youn,
+S., Bakhtiari, A., Wyatt, M., Zhuang, D., Zhou, Z.,
+Ruwase, O., He, Y., and Song, S. L.
+FP6-LLM: Ef-
+ficiently serving large language models through FP6-
+centric algorithm-system co-design. In Proceedings of the
+2024 USENIX Annual Technical Conference (USENIX
+ATC), 2024. arXiv:2401.14112.
+Xiao, G., Lin, J., Seznec, M., Wu, H., Demouth, J., and Han,
+S. SmoothQuant: Accurate and efficient post-training
+quantization for large language models. In Proceedings of
+the 40th International Conference on Machine Learning
+(ICML), 2023. arXiv:2211.10438.
+Yin, C., Acun, B., Liu, X., and Wu, C.-J. Tt-rec: Tensor train
+compression for deep learning recommendation mod-
+els, 2021. URL https://arxiv.org/abs/2101.
+11714.
+Zeng, Z., Liu, X., Hang, M., Liu, X., Zhou, Q., Yang, C.,
+Liu, Y., Ruan, Y., Chen, L., Chen, Y., Hao, Y., Xu, J., Nie,
+J., Liu, X., Zhang, B., Wen, W., Yuan, S., Yin, H., Zhang,
+X., Wang, K., Chen, W.-Y., Han, Y., Li, H., Yang, C.,
+Long, B., Yu, P. S., Tong, H., and Yang, J. InterFormer:
+Effective heterogeneous interaction learning for click-
+through rate prediction. arXiv preprint arXiv:2411.09852,
+2024.
+Zhang, B., Luo, L., Liu, X., Li, J., Chen, Z., Zhang, W.,
+Wei, X., Hao, Y., Tsang, M., Wang, W., Liu, Y., Li, H.,
+Badr, Y., Park, J., Yang, J., Mudigere, D., and Wen, E.
+DHEN: A deep and hierarchical ensemble network for
+large-scale click-through rate prediction. arXiv preprint
+arXiv:2203.11014, 2022.
+Zhang, B., Luo, L., Chen, Y., Nie, J., Liu, X., Guo, D.,
+Zhao, Y., Li, S., Hao, Y., Yao, Y., Lakshminarayanan, G.,
+Wen, E. D., Park, J., Naumov, M., and Chen, W. Wukong:
+Towards a scaling law for large-scale recommendation.
+In Proceedings of the 41st International Conference on
+Machine Learning (ICML), 2024.
+Zhao, X., Liu, H., Liu, H., Tang, J., Guo, W., Shi, J.,
+Wang, S., Gao, H., and Long, B.
+AutoDim: Field-
+Aware Embedding Dimension Search in Recommender
+Systems. In Proceedings of the Web Conference 2021,
+pp. 3015–3022, Ljubljana, Slovenia, 2021. Associa-
+tion for Computing Machinery. ISBN 9781450383127.
+doi: 10.1145/3442381.3450124. URL https://doi.
+org/10.1145/3442381.3450124.
+AI USAGE DISCLOSURE
+AI tools contributed to this work in two ways. First, as
+part of the kernel development described in Sections 3.2
+and 4.2, the AI agent AlphaKernel (Liao et al., 2026) tuned
+the parameters of the GEMM kernel configurations that the
+authors designed and implemented. Second, the authors
+used AI assistants (Muse Code, OpenAI Codex, Claude
+Code, and Google Gemini) to draft, edit, and condense the
+manuscript, survey and verify related work, cross-check
+the numbers reported in the text against the measured data,
+write the scripts that process benchmark results and gen-
+erate tables and figures, and launch and track benchmark
+runs. The authors designed the kernels and the experiments,
+reviewed every AI-assisted change to the text and code, and
+take full responsibility for the content and results of this
+paper.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+A
+APPENDIX
+A.1
+QSNR Gain per Mantissa Bit
+Section 3.1 states that each additional mantissa bit increases
+QSNR by about 6 dB. Under standard quantization noise the-
+ory (Oppenheim & Schafer, 2009; Gray & Neuhoff, 1998),
+assuming a uniform distribution of values within a quantiza-
+tion bin of width ∆, the quantization noise variance is given
+by:
+σ2
+e = ∆2
+12
+(2)
+For a floating-point interval [2E, 2E+1), adding 1 bit of
+mantissa reduces the bin width from ∆= 2E−M to ∆′ =
+2E−(M+1) = ∆
+2 . The resulting noise variance becomes:
+σ2
+e′ = (∆/2)2
+12
+= 1
+4σ2
+e
+(3)
+Expressing this error reduction in decibels (dB) demon-
+strates that each additional mantissa bit increases QSNR by
+approximately 6.02 dB:
+∆QSNR = 10 log10
+ σ2
+e
+σ2
+e′
+
+= 10 log10(4) ≈6.02 dB
+(4)
+A.2
+Overflow-Aware Scaling
+This section details the Overflow-Aware Scaling (OAS)
+algorithm of Chhugani et al. (2026) and its adaptations
+to MXFP8 (Section 3.1) and MXFP6 (Section 4.1). For
+MXFP8, the standard scale computation maps the per-
+block absolute maximum αmax to the representable range
+(224, 448], which prevents saturation (clamping) error.
+OCP microscaling (MXFP8-OCP) instead maps αmax to
+(256, 512], which allows some overflow above Fmax = 448.
+OAS maps αmax to a range whose upper bound is the mid-
+point between Fmax and the next value of the element grid.
+Compared with the standard computation, OAS accepts a
+small saturation of the block maximum in exchange for
+doubling the representable dynamic range for the lower-
+magnitude elements of the affected blocks. Compared with
+MXFP8-OCP, it avoids severe clamping error at the top of
+the range (Chhugani et al., 2026).
+Applied naively to E4M3, OAS ignores the NaN encoding:
+it treats 480 as the largest value and 512 as the next grid
+value, and maps αmax to (248, 496]. However, the all-ones
+pattern (E = 1111, M = 111), which would encode 480, is
+reserved for NaN in E4M3. As a result, values in (464, 496]
+that would round to 480 must instead be clamped to Fmax =
+448, incurring significant clamping error. We therefore use
+Overflow-Aware Scaling Skip (OAS-S), an adaptation of
+OAS (Chhugani et al., 2026) to E4M3 that skips the all-ones
+pattern during scale rounding: it applies OAS with the true
+Fmax = 448 and uses 464, the midpoint between 448 and
+480, as the upper bound. OAS-S maps αmax to (232, 464],
+so mapped values never round to the NaN encoding, and the
+relative error from saturating the block maximum is at most
+(464 −448)/464 = 3.4%.
+For example, if αmax maps to 472 under MXFP8-OCP, both
+MXFP8-OCP and naive OAS keep the E8M0 scale exponent
+at 0 (a scale of 1). At the quantization step, this value is
+clamped to 448, yielding a relative quantization error of
+ 472−448
+472
+ = 5.08%. Under OAS-S, scaling 472 down by
+a factor of 2 maps it to 236, which rounds to the nearest
+representable E4M3 value of 240 with a relative error of
+only
+ 236−240
+236
+ = 1.69%. OAS-S thus avoids the NaN
+encoding while substantially reducing quantization error.
+For MXFP6, E2M3 has no NaN encoding, so we apply the
+regular OAS algorithm. OAS maps αmax to (3.875, 7.75],
+compared with (3.75, 7.5] for the standard computation and
+(4, 8] for MXFP6-OCP. For example, if αmax maps to 7.9
+under MXFP6-OCP, it is clamped to Fmax = 7.5, a rel-
+ative error of
+ 7.9−7.5
+7.9
+ = 5.06%. OAS instead maps it
+to 3.95, which rounds to 4.0 with a relative error of only
+ 3.95−4.0
+3.95
+ = 1.27%.
+A.3
+GEMM Speedup by Relative Size
+This section expands the all-layer performance analysis in
+Section 5.2.
+Table 6 groups the shapes by their size. The speedup of
+MXFP6 over FP16 grows with GEMM size in both models.
+The shapes in the largest compute band account for about
+half of the FP16 GEMM time, and on them MXFP6 is
+2.29× faster than FP16 for Model A at both batch sizes
+and 2.30× and 2.37× faster for Model B at batch 1024 and
+2048, compared to at most 1.81× for FP8 and MXFP8. On
+these shapes, MXFP6 is 1.31–1.40× faster than MXFP8, a
+substantial part of the 2× ratio of their peak throughputs
+on MI350X (Table 1). Large GEMMs are compute bound
+and can use the higher peak throughput of the low-precision
+formats, whereas the time of small GEMMs is dominated
+by fixed overheads that low precision does not reduce. For
+Model B, whose small layers take a larger share of the
+time, MXFP8 is slower than FP16 on the GEMMs in the
+two smallest compute bands (0.79–0.98×), while MXFP6
+still gains 1.10–1.24× and FP8 1.09–1.42×. Most of these
+small GEMMs (19 of 29 shapes) belong to layers that run
+once per request rather than once per candidate ad, so their
+M is only 25 rows at batch 1024 and 51 rows at batch 2048.
+On these request-level layers, MXFP6 is 1.11–1.16× faster
+than FP16 in total, but FP8 is faster still (1.31–1.32×) and
+beats MXFP6 on 14 of the 19 shapes at batch 1024 and on
+16 at batch 2048. No format is therefore best for every layer:
+the large GEMMs, which dominate the time, favor MXFP6,
+while the smallest ones favor FP8.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 6. GEMM speedup by relative GEMM size, for the call sites that every format supports. FP16 time is the share of the total FP16
+GEMM time; the FP8, MXFP8, and MXFP6 columns give the speedup over FP16, and the last column of each batch size gives the
+speedup of MXFP6 over MXFP8. Work per call is normalized to the largest supported shape of each model at batch 1024. The four bands
+have boundaries at approximately 0.05%, 0.50%, and 4.98% of that reference for Model A, and 0.12%, 1.18%, and 11.76% for Model B.
+Shapes keep the same band at batch 2048.
+Batch 1024
+Batch 2048
+Work band
+Shapes
+FP16
+time
+FP8
+MXFP8
+MXFP6
+MXFP6 vs.
+MXFP8
+FP16
+time
+FP8
+MXFP8
+MXFP6
+MXFP6 vs.
+MXFP8
+Model A
+Smallest
+11
+4.4%
+1.05
+1.13
+1.17
+1.03
+2.9%
+1.07
+1.18
+1.20
+1.02
+Small
+16
+8.0%
+1.23
+1.00
+1.17
+1.16
+6.5%
+1.32
+1.17
+1.28
+1.09
+Medium
+12
+34.1%
+1.46
+1.31
+1.65
+1.26
+33.3%
+1.50
+1.50
+1.86
+1.23
+Largest
+6
+53.5%
+1.62
+1.66
+2.29
+1.38
+57.2%
+1.81
+1.67
+2.29
+1.37
+Model B
+Smallest
+16
+11.4%
+1.09
+0.79
+1.10
+1.40
+8.0%
+1.12
+0.87
+1.18
+1.36
+Small
+13
+9.6%
+1.42
+0.91
+1.15
+1.27
+6.8%
+1.36
+0.98
+1.24
+1.27
+Medium
+12
+31.7%
+1.55
+1.35
+1.72
+1.27
+34.0%
+1.66
+1.65
+2.08
+1.26
+Largest
+4
+47.3%
+1.60
+1.76
+2.30
+1.31
+51.1%
+1.77
+1.69
+2.37
+1.40
+A.4
+Per-Component Results for the 20 Most
+Compute-Intensive Layers
+Table 7 and Figure 2 give the per-component results behind
+Section 5.3. The table reports the mean QSNR of each
+component and its GEMM speedup over FP16 at both batch
+sizes. Panels (a) and (c) of the figure show the QSNR of
+each of the 20 most compute-intensive layers of each model,
+and panels (b) and (d) show the GEMM speedup over FP16
+of each component at batch 1024.
+A.5
+End-to-End Benchmark Configuration
+This section gives the full configuration of the end-to-end
+benchmarks of Section 5.4.
+Benchmark and configurations. Table 5 reports timings
+from the October 28 E2E GPU model performance measure-
+ments on MI350X with AOTInductor (PyTorch 2.16, HIP
+7.0.51831). Activation preparation uses Inductor pro-
+ducer fusion, preserving both the packed activation layout
+and the FP16/BF16 input rounding boundary; the MXFP6
+GEMMs use FlyDSL with batch-specific configurations
+and split-K factors. The end-to-end experiments use row-
+major packed activations; Section 5.4 explains how this
+layout limits the kernel gains realized in the full model.
+Both variants enable triton.nested reduction and
+loop ordering after fusion. The selective config-
+urations execute 27 MXFP6 GEMMs per forward in Model
+A and 49 in Model B, confirmed by traces of 20 complete
+forwards per variant.
+Inputs.
+Model A uses benchmark-generated request-
+batched (IBB) inputs with 128 requests and 1024 ads at
+batch 1024 and 256 requests and 2048 ads at batch 2048
+(seed 20261028). Model B uses real IBB inputs with 64
+requests and 1024 ads, or 128 requests and 2048 ads. Within
+each comparison, the inputs have identical values, shapes,
+dtypes, and strides.
+Timing and validation. For each model and batch size, we
+retain all seven timing pairs, alternating FP8 and MXFP6 or-
+der on the same GPU. Each side of a pair uses 20 warmups
+and 200 timed iterations of the full model, including acti-
+vation preparation, GEMMs, reductions, and host/launch
+overhead. The reported QPS gain is the geometric mean
+of the seven FP8/MXFP6 latency ratios minus one. The
+95% intervals use 10,000 paired bootstrap samples (seed
+20261028) and describe within-process timing variation;
+they do not cover independent compilation or day-to-day
+variation. Paired timing uses torch.no grad and the
+original benchmark timer with its default 40 MiB cache
+flush; standard benchmark runs use inference mode and
+also improve in every case. Both variants pass the standard
+benchmark numerical accuracy check at relative tolerance
+0.01 against the unchanged original model (FP32 for Model
+A, FP16 for Model B). This output-agreement check is sep-
+arate from an NE evaluation.
+At batches 1024 / 2048, the paired-bootstrap 95% inter-
+vals for QPS improvement are +4.8–6.1% / +1.3–1.8% for
+Model A and +13.2–16.0% / +7.1–8.4% for Model B. Ad-
+ditional GEMM and preparation tuning improves Model A
+throughput at batch 2048 by 1.8% over the previous MXFP6
+configuration (95% interval: +1.6–2.0%). With pointwise
+autotuning and coordinate descent enabled for both FP8 and
+tuned MXFP6, the improvement over the matched FP8 base-
+line is 1.2% (95% interval: +1.0–1.4%); the same seven-pair
+timing and standard benchmark numerical accuracy checks
+pass with 27 MXFP6 sites. This separate tuning comparison
+uses an autotuned FP8 baseline, whereas Table 5 uses the
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+Table 7. QSNR and GEMM speedup over FP16 for the 20 most compute-intensive linear layers of each model, grouped by model
+component. QSNR is the mean over the layers of each component, and speedup is the ratio of their summed GEMM time. In Model A, all
+layers of a component share one GEMM shape; in Model B, some components span several shapes. Linear dimensions are rounded to two
+significant digits; aeb denotes a × 10b.
+QSNR (dB)
+Speedup, batch 1024
+Speedup, batch 2048
+Component
+Label
+Layers
+K
+N FP8 MXFP8 MXFP6 FP8 MXFP8 MXFP6 FP8 MXFP8 MXFP6
+Model A
+MLP, wide input MLP-W
+1
+1.6e5
+6.1e3 32.9
+32.8
+31.2
+1.82
+1.96
+2.72
+2.19
+1.94
+2.78
+MLP
+MLP
+7
+2.3e4
+6.1e3 34.8
+34.7
+33.1
+1.40
+1.55
+2.46
+1.63
+1.32
+2.27
+Projection
+Proj.
+9
+6.1e3
+3.3e4 34.0
+33.9
+32.0
+1.70
+1.58
+2.05
+1.83
+1.83
+2.19
+DCN down-proj. DCN-D
+1
+1.6e5
+1.0e3 40.8
+40.8
+39.8
+2.52
+2.11
+2.85
+1.98
+2.06
+2.90
+DCN up-proj.
+DCN-U
+1
+1.0e3
+1.6e5 41.4
+41.0
+39.7
+1.51
+1.52
+1.62
+1.44
+1.55
+1.65
+DCPP
+DCPP
+1
+1.0e3
+1.5e5 45.3
+45.6
+43.6
+1.38
+1.62
+1.72
+1.45
+1.50
+1.59
+All 20 layers
+20
+1.64
+1.67
+2.27
+1.82
+1.70
+2.29
+Model B
+MLP
+MLP
+6 1.5e4–6.8e4 3.1e3–6.1e3 44.1
+44.5
+43.8
+1.71
+1.84
+2.48
+1.83
+1.71
+2.54
+Projection
+Proj.
+5
+6.1e3
+2.5e4 39.3
+39.2
+37.7
+1.43
+1.64
+2.12
+1.70
+1.69
+2.20
+Low-rank down
+LR-D
+2
+2.5e4
+1.0e3 38.4
+38.7
+38.1
+1.52
+1.32
+1.64
+2.00
+1.84
+2.43
+Low-rank up
+LR-U
+5
+1.0e3 3.7e4–6.5e4 35.4
+35.2
+34.0
+1.35
+1.50
+1.59
+1.37
+1.59
+1.74
+Bottom MLP
+Bot.
+2 3.1e3–1.2e4 3.1e3–8.2e3 30.2
+30.0
+28.7
+1.70
+1.59
+2.08
+1.40
+1.45
+2.08
+All 20 layers
+20
+1.58
+1.72
+2.21
+1.72
+1.69
+2.31
+original compiler settings for both variants.
+A.6
+Future Work
+We are actively implementing producer and preparation
+fusions that emit K-tile-major packed activations directly,
+allowing the improved MXFP6 GEMM to consume them
+without a layout conversion. We are also actively adding
+PyTorch Inductor support for this output layout and the cor-
+responding fusions for different producer graphs, enabling
+broad deployment across production models. These acti-
+vation preparation improvements are expected to improve
+end-to-end throughput, especially at batch size 2048. We
+will evaluate the resulting throughput improvements with
+the same paired timing and accuracy checks.
+
+
+MXFP8 and MXFP6 Inference for Recommendation Models
+MLP-W
+MLP
+Proj.
+DCN-D
+DCN-U
+DCPP
+30
+35
+40
+45
+QSNR vs. FP16 (dB)
+FP8 (row)
+MXFP8
+MXFP6
+(a) Model A: QSNR of each of the 20 most compute-intensive
+linear layers.
+MLP-W
+MLP
+Proj.
+DCN-D
+DCN-U
+DCPP
+1×
+1.5×
+2×
+2.5×
+3×
+GEMM speedup vs. FP16
+FP8 (row)
+MXFP8
+MXFP6
+(b) Model A: GEMM speedup over FP16 per component at batch
+1024.
+MLP
+Proj.
+LR-D
+LR-U
+Bot.
+30
+35
+40
+45
+50
+QSNR vs. FP16 (dB)
+FP8 (row)
+MXFP8
+MXFP6
+(c) Model B: QSNR of each of the 20 most compute-intensive
+linear layers.
+MLP
+Proj.
+LR-D
+LR-U
+Bot.
+1×
+1.5×
+2×
+2.5×
+GEMM speedup vs. FP16
+FP8 (row)
+MXFP8
+MXFP6
+(d) Model B: GEMM speedup over FP16 per component at batch
+1024.
+Figure 2. Accuracy and performance of the 20 most compute-intensive linear layers of each model, grouped by model component (labels
+as in Table 4). Speedup bars start at the FP16 baseline (1×).

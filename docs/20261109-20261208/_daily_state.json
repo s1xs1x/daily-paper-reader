@@ -1,0 +1,505 @@
+{
+  "date": "20261109-20261208",
+  "date_label": "2026-11-09 ~ 2026-12-08",
+  "generated_at": "2026-12-08 06:59:53 UTC",
+  "recommend_exists": true,
+  "run_count": 1,
+  "papers": [
+    {
+      "paper_id": "2611.16426v1",
+      "route": "20261109-20261208/2611.16426v1-soscale-second-order-scale-search-for-fp4-quantization",
+      "title": "SoScale: Second-Order Scale Search for FP4 Quantization",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向FP4低比特量化的二阶尺度搜索",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.20384v1",
+      "route": "20261109-20261208/2611.20384v1-jointq-joint-scale-and-integer-quantization-for-large-language-models",
+      "title": "JointQ: Joint Scale-and-Integer Quantization for Large Language Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "无需重训练的大模型训练后量化求解器",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.21882v1",
+      "route": "20261109-20261208/2611.21882v1-wm-quant-rollout-aware-post-training-quantization-for-jepa-style-world-models",
+      "title": "WM-Quant: Rollout-Aware Post-Training Quantization for JEPA-Style World Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "免重训练的世界模型训练后量化",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.21974v1",
+      "route": "20261109-20261208/2611.21974v1-beyond-bitwidth-deployment-constrained-mixed-precision-quantization-for-multilingual-llm-inference-on-nvidia-blackwell",
+      "title": "Beyond Bitwidth: Deployment-Constrained Mixed-Precision Quantization for Multilingual LLM Inference on NVIDIA Blackwell",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "混合精度低比特大模型量化提升推理效率",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.22721v1",
+      "route": "20261109-20261208/2611.22721v1-hadvq-hessian-aware-directional-vector-quantization",
+      "title": "HADVQ: Hessian Aware Directional Vector Quantization",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向大模型的超低位向量量化以抑制压缩精度损失",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.23388v1",
+      "route": "20261109-20261208/2611.23388v1-qda-closed-loop-llm-quantization-design-with-agents",
+      "title": "QDA: Closed-Loop LLM Quantization Design with Agents",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "智能体驱动的免重训练训练后量化方案设计",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.23445v2",
+      "route": "20261109-20261208/2611.23445v2-why-sub-4-bit-vision-cnns-collapse-and-where-mixed-precision-recovery-stops",
+      "title": "Why Sub-4-Bit Vision CNNs Collapse and Where Mixed-Precision Recovery Stops",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "分析4比特以下量化崩溃及混合精度恢复",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.25670v1",
+      "route": "20261109-20261208/2611.25670v1-efficient-latent-reasoning-for-vision-language-model-via-dynamics-aware-quantization-and-distillation",
+      "title": "Efficient Latent Reasoning for Vision-Language Model via Dynamics-Aware Quantization and Distillation",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向高效VLM推理的动态感知量化与蒸馏",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.27056v1",
+      "route": "20261109-20261208/2611.27056v1-a-continuous-relaxation-of-quantization-aware-training",
+      "title": "A Continuous Relaxation of Quantization-Aware Training",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "逐步改变位宽的量化感知训练以模拟低精度部署",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.30178v1",
+      "route": "20261109-20261208/2611.30178v1-quantizing-in-the-loop-drift-aware-ultra-low-bit-vision-language-action-models",
+      "title": "Quantizing in the Loop: Drift-Aware Ultra-Low-Bit Vision-Language-Action Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向VLA模型的在策略超低比特量化压缩",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.32096v1",
+      "route": "20261109-20261208/2611.32096v1-rethinking-post-training-quantization-for-large-vision-language-models",
+      "title": "Rethinking Post-Training Quantization for Large Vision-Language Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "无需重训练的训练后量化方法",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.32317v1",
+      "route": "20261109-20261208/2611.32317v1-sprunn-structural-proximity-for-pruning-in-deep-neural-networks",
+      "title": "SPRUNN: Structural Proximity for Pruning in Deep Neural Networks",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "滤波器剪枝去除冗余参数",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.39190v1",
+      "route": "20261109-20261208/2611.39190v1-cmpq-compensatory-quantization-via-input-aware-hessian-damping",
+      "title": "CMPQ: Compensatory Quantization via Input-Aware Hessian Damping",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "改进GPTQ类求解器的训练后权重量化",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.39201v1",
+      "route": "20261109-20261208/2611.39201v1-nestmsq-nested-multi-state-quantization-for-fast-and-accurate-llm-prefill-and-decoding",
+      "title": "NestMSQ: Nested Multi-State Quantization for Fast and Accurate LLM Prefill and Decoding",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向LLM加速推理的嵌套训练后量化",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.39240v1",
+      "route": "20261109-20261208/2611.39240v1-dynamic-hybrid-sparse-pruning-via-fine-grained-sensitivity-allocation-for-large-language-models",
+      "title": "Dynamic Hybrid Sparse Pruning via Fine-grained Sensitivity Allocation for Large Language Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向LLM的敏感度引导半结构化剪枝",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.39696v1",
+      "route": "20261109-20261208/2611.39696v1-diapason-quantization-aware-self-distillation-for-classification-and-dense-prediction-on-the-gap9-microcontroller",
+      "title": "DIAPASON: Quantization-Aware Self-Distillation for Classification and Dense Prediction on the GAP9 Microcontroller",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "结合量化与蒸馏的量化感知自蒸馏用于微控制器部署",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2612.00568v1",
+      "route": "20261109-20261208/2612.00568v1-quantization-everywhere-with-rotated-fourier-surrogate",
+      "title": "Quantization Everywhere with Rotated Fourier Surrogate",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向量化感知训练与高效部署的原则化梯度估计器",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2612.01389v1",
+      "route": "20261109-20261208/2612.01389v1-less-random-more-incoherent-greedy-hadamard-alignment-for-llm-quantization",
+      "title": "Less Random, More Incoherent: Greedy Hadamard Alignment for LLM Quantization",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "用于LLM量化的免训练Hadamard预条件",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2612.04850v1",
+      "route": "20261109-20261208/2612.04850v1-chalice-hardware-legal-code-and-scale-optimization-for-fp4-quantization",
+      "title": "CHALICE: Hardware-Legal Code and Scale Optimization for FP4 Quantization",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向可部署缩放优化的FP4训练后量化",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2612.04985v1",
+      "route": "20261109-20261208/2612.04985v1-a-survey-of-large-language-model-quantization-representation-optimization-system-evaluation-application-and-frontier",
+      "title": "A Survey of Large Language Model Quantization: Representation, Optimization, System, Evaluation, Application and Frontier",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "面向高效推理与内存压缩的大模型量化综述",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.11975v2",
+      "route": "20261109-20261208/2611.11975v2-autoqs-automated-quantization-strategy-design-with-large-language-models",
+      "title": "AutoQS: Automated Quantization Strategy Design with Large Language Models",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "自动化量化策略搜索以降低大模型部署成本",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.13707v1",
+      "route": "20261109-20261208/2611.13707v1-joint-activation-and-weight-quantization-for-learned-image-compression",
+      "title": "Joint Activation and Weight Quantization for Learned Image Compression",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向高效部署的训练后联合量化",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.17212v1",
+      "route": "20261109-20261208/2611.17212v1-theoretical-and-empirical-analysis-of-sparse-convolution",
+      "title": "Theoretical and Empirical Analysis of Sparse Convolution",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "剪枝得到的稀疏卷积核用于高效推理",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.17501v1",
+      "route": "20261109-20261208/2611.17501v1-advancing-quantization-for-rr-models-with-microscaling-formats",
+      "title": "Advancing Quantization for R&R Models with Microscaling Formats",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "采用微缩放格式的量化以支持工业级高吞吐推理",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.21216v1",
+      "route": "20261109-20261208/2611.21216v1-mistiq-microscaling-trellis-quantization-for-extreme-kv-cache-compression",
+      "title": "MiSTiQ: MicroScaling Trellis Quantization for Extreme KV Cache Compression",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "KV缓存量化降低内存与访存",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.12634v1",
+      "route": "20261109-20261208/2611.12634v1-how-far-does-second-order-linear-response-predict-quantization-mismatch-pre-registered-measurements-on-five-language-models",
+      "title": "How Far Does Second-Order Linear Response Predict Quantization Mismatch? Pre-Registered Measurements on Five Language Models",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "利用二阶Fisher信息预测训练后量化的误差",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.31937v1",
+      "route": "20261109-20261208/2611.31937v1-native-block-quantized-matrix-multiplication-and-explicit-kv-residency-with-dual-view-access-for-llm-inference-on-risc-v-vector-processors",
+      "title": "Native Block-Quantized Matrix Multiplication and Explicit K/V Residency with Dual-View Access for LLM Inference on RISC-V Vector Processors",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "原生块量化矩阵乘与KV驻留加速RISC-V上的LLM推理",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.40982v1",
+      "route": "20261109-20261208/2611.40982v1-noise-as-pruning-quadratic-form-minimization-for-neural-networks-on-noisy-hardware",
+      "title": "Noise as Pruning: Quadratic-Form Minimization for Neural Networks on Noisy Hardware",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "基于二次型最小化的二阶剪枝框架用于去除权重",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.15236v1",
+      "route": "20261109-20261208/2611.15236v1-sub-100kb-on-device-cnn-training-via-dynamic-sparse-updates-and-hardware--software-co-design",
+      "title": "Sub-100KB On-Device CNN Training via Dynamic Sparse Updates and Hardware--Software Co-Design",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "动态稀疏更新与激活剪枝降低端侧CNN内存与计算",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.23977v1",
+      "route": "20261109-20261208/2611.23977v1-omnis-semantic-ran-slicing-and-quantization-for-dynamic-split-neural-networks",
+      "title": "OMNIS+: Semantic RAN Slicing and Quantization for Dynamic Split Neural Networks",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "面向边缘卸载的自适应量化与动态神经压缩",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    },
+    {
+      "paper_id": "2611.26059v1",
+      "route": "20261109-20261208/2611.26059v1-complete-svd-a-functional-norm-approach-to-low-rank-llm-compression",
+      "title": "Complete-SVD: A Functional Norm Approach to Low-Rank LLM Compression",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "训练后低秩压缩减小模型规模",
+      "first_seen_at": "2026-12-08 06:59:53 UTC",
+      "updated_at": "2026-12-08 06:59:53 UTC"
+    }
+  ]
+}

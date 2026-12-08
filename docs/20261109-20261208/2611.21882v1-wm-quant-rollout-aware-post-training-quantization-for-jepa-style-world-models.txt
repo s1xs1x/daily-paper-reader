@@ -1,0 +1,345 @@
+Title: WM-Quant: Rollout-Aware Post-Training Quantization for JEPA-Style World Models
+
+URL Source: https://arxiv.org/pdf/2611.21882v1
+
+Published Time: Wed, 18 Nov 2026 01:21:37 GMT
+
+Number of Pages: 10
+
+Markdown Content:
+# WM-Quant: Rollout-Aware Post-Training Quantization for JEPA-Style World Models 
+
+## William Hammer *, Andrew Heuer *, Nikhil Krishna, Matthew Grenier, Ramtin Zand University of South Carolina Columbia, SC, USA 
+
+WHAMMER@email.sc.edu, AHEUER@email.sc.edu, NKRISHNA@email.sc.edu MGRENIER@email.sc.edu, RAMTIN@cse.sc.edu 
+
+## Abstract 
+
+We present WM-Quant, to our knowledge, the first post-training quantization (PTQ) framework designed specifi-cally for JEPA-style world models. Although world models typically feature relatively few parameters, action planning algorithms often require thousands of inferences, which can quickly become computationally expensive. PTQ is a nat-ural way to reduce this cost. However, we show that in world models using autoregressive model predictive control (MPC) rollouts, quantization error can compound with each predictor step, resulting in action rankings from the quan-tized model becoming near-random. WM-Quant addresses this with three components that build on existing PTQ meth-ods: early-encoder precision, control-path preservation, and rollout-aware scaling. Early-encoder precision pro-tects accurate latent state and goal information to miti-gate long-term error propagation. Control-path preserva-tion allows the world model predictor to distinguish be-tween fine-grained actions, significantly improving action rankings and execution. Rollout-aware scaling jointly cal-ibrates encoder and per-step predictor activation ranges with respect to an entire rollout rather than a single predic-tion, reducing the cumulative rollout error. Across multiple world models, environments, and PTQ methods, WM-Quant substantially improves planning success at low bit-widths, approaching full-precision performance at W4A4. 
+
+## 1. Introduction 
+
+World models [29] allow an embodied agent to predict how their environment will respond to chosen actions [53]. Learned dynamics and an internal simulator allow for both forward and counterfactual rollouts, essential for next-state prediction and decision-making [53]. Recent advance-ments in Joint Embedding Predictive Architectures (JEPA)          
+
+> *Equal contribution. 45 50 55 60 65 70 75 80
+> Planning latency (ms)
+> 020 40 60 80 100
+> Planning success (%)
+> SmoothQuant DuQuant FP16 Base W4A4 + WM-Quant FP16 PushT TwoRoom
+
+Figure 1. Planning latency vs. planning success on LeWM (W4A4), averaged over 3 seeds. WM-Quant approaches floating point results on both TwoRoom and PushT datasets with little im-pact on latency. 
+
+[29], where world models reason in latent space, such as in LeWorldModel (LeWM) [34], DINO-WM [51], or V-JEPA 2-AC [3], have allowed world models to discard task-irrelevant detail [29] and reason faster than pixel-space al-ternatives [3]. Despite these gains, JEPA-style world models still may not be adequate for time-critical domains such as robotics and autonomous driving, where predicting future states in a timely manner is crucial. This is because world models must evaluate many candidate action sequences at each de-cision step, making inference latency a key bottleneck for real-time planning deployment [17]. On PushT [6, 14], for example, a dense latent world model requires roughly two minutes per planning decision on a single GPU [50]. In ad-dition, many world model applications are targeted towards devices that are highly memory-constrained [19]. Recent efforts to address these issues fall into several directions, arXiv:2611.21882v1 [cs.LG] 16 Nov 2026 such as quantization [17], sparse computation [10, 50], and compact architectures [34, 38]. Recent work applies standard post-training quantization (PTQ) methods to DINO-WM [51] and finds that low-bit quantization can substantially degrade planning perfor-mance, with the encoder particularly sensitive to quantiza-tion [17]. However, it does not propose a method to ad-dress these limitations. Additionally, the evaluated methods are loop-invariant, and do not account for error propagation across rollout steps. Recent work on world action models [52] targets diffusion-based video–action generation, where error accumulates over denoising steps rather than through latent planning rollouts. To our knowledge, no quantization method has been designed specifically to limit error propa-gation in latent world model planning. In this work, we propose WM-Quant, a unified static PTQ framework that can be applied on top of existing static PTQ methods to substantially improve the planning performance of world models. We first define the er-ror propagation problem with respect to world model roll-outs, rather than focusing solely on single prediction per-formance. Guided by this analysis, WM-Quant selects early encoder blocks and control information to retain at higher bit-widths, reducing error propagation. Per-rollout-step predictor scales and encoder activation scaling factors are learned jointly. When evaluated on LeWM PushT, WM-Quant achieves a 58% success rate at W3A3 and an 81.3% success rate at W4A4, compared to baselines of just 10% and 20%. The main contributions of the paper are: 1. A detailed analysis of error propagation in quantized planning-oriented world models. 2. WM-Quant, to our knowledge, the first PTQ frame-work designed specifically for JEPA-style world mod-els, achieving state-of-the-art performance under ex-treme low-precision inference. 
+
+## 2. Related work 
+
+2.1. World models 
+
+The line of world model work we build upon originates from [29], which proposes a broad strategy for training au-tonomous agents centered on a world model that predicts an action’s next state. It goes on to propose JEPA for world models, where a predictor can make abstract predictions on a compressed world state in latent space, rather than being required to predict pixel-level information. JEPA has been applied to representation learning tasks [2, 4], and action-conditioned world models for planning [34, 46, 51]. These models typically plan with model pre-dictive control (MPC) [18, 35], using the cross-entropy method (CEM) [42] to optimize action sequences against a latent goal [9, 20]. DINO-WM [51] builds its latent space on a frozen, pretrained DINOv2 [39] encoder, while LeWM [34] trains the encoder and predictor end-to-end with a Gaussian regularizer to prevent representation col-lapse. On offline, goal-conditioned planning benchmarks, these approaches outperform reconstruction- or temporal-difference-based world models such as the Dreamer [21– 23] and TD-MPC [24, 25] models. However, MPC requires thousands of predictor evaluations per decision [20, 34, 51], making inference cost a key barrier to deployment. 
+
+2.2. Quantization 
+
+To reduce inference costs, previous research has explored many different PTQ methodologies [1, 15, 31, 33, 36, 37, 48]. GPTQ [16] uses calibration data to estimate second-order information and quantizes transformer weights one at a time, updating the remaining weights to compensate for quantization error. SmoothQuant [49] introduces a per-channel, invertible, linear transformation which can be baked into model weights and distributes quantization error between weights and activations. OmniQuant [44] extends SmoothQuant by learning weight clipping and smoothing transformations with gradient descent. DuQuant [32] in-troduces rotation matrices and zigzag permutations which spread extreme outliers across channels. Mixed-precision methods [47] keep sensitive layers at higher bit-widths. Quantization of iterative models with continuous outputs has been studied for state space models [7, 8], looped lan-guage models [13], world action models [52], and most commonly diffusion [26, 30, 43, 45], where error accumu-lates over the denoising trajectory. 
+
+## 3. Methodology 
+
+3.1. Quantization preliminaries 
+
+Quantization is the process of mapping continuous high-precision values to a fixed discrete set of numbers [19]. This process is used to decrease the latency and memory usage of machine learning models by storing weights and activations as low-bit integers. To create a consistent testing configura-tion, we perform uniform symmetric per-channel quantiza-tion on weights and uniform asymmetric static per-tensor quantization on activations across all evaluated methods. Only asymmetric equations are shown for brevity. During quantization to a bit width b, each tensor is calibrated with a clipping range [α, β ], from which a scale s and zero-point 
+
+z are derived: 
+
+s = β − α
+
+2b − 1 , z =
+
+j
+
+− αs
+
+m
+
+. (1) A real value r is then quantized to an integer q and dequan-tized to ˜r as 
+
+q = clamp 
+
+j rs
+
+m
+
++ z, 0, 2b − 1
+
+
+
+, ˜r = s (q − z),
+
+(2) Observation Encoder    
+
+> Action Embedder Predictor Predictor Predictor
+
+……  
+
+> Observation Encoder
+> MSE Planning Loss
+> Different Scales, Shared Smoothing and Rotations Calibrated Together INT3/INT4 INT 8 FP Figure 2. Overview of our proposed world model quantization framework. We preserve action information to improve candidate action ranking and the first three encoder blocks to limit early encoder error in the predictor. We also calibrate per-iteration scales with respect to an entire rollout, rather than a single prediction. These additions work together to limit error propagation and increase the rate at which models reach the goal state.
+
+where ⌊·⌉ is a rounding operation mapping a real-valued number to an integer. The quantization error, ˜r − r, has two sources: rounding error when r is inside the range and clip-ping error when r lies outside it. α and β are calibrated to minimize both sources of error. Recent quantization meth-ods also introduce smoothing transformations [44, 49] and rotations [1, 32, 33] which are often fused into neighbor-ing layers and act to distribute outliers between weights and activations, and across channels. 
+
+3.2. World model preliminaries 
+
+In general, JEPA-style world models have three core com-ponents [29, 34, 51]. The first is an encoder, which takes an observation ot at timestep t and compresses it into a se-mantically rich latent state representation zt. The second is an action embedder, which takes an agent action at and transforms it into a high-dimensional vector representation 
+
+et. The third and final component is the predictor, which predicts the latent state at timestep t + 1 from the previous 
+
+H state representations and action embeddings. This can be represented formally as: Observation encoder: zt = enc θ (ot),
+
+Action embedder: et = emb ϕ(at),
+
+Predictor: ˆzt+1 = pred ψ
+
+ ˆzt−H+1: t, e t−H+1: t
+
+,
+
+(3) where ˆzt is used to represent a predicted state. When deployed, these models run autoregressively for n steps, which is referred to as a rollout. A rollout begins at some timestep τ (e.g., the current timestep when replanning): ob-servations up to τ are encoded, ˆzt = zt for t ≤ τ , and the predictor is then applied to its own outputs for t ≥ τ .Information from these rollouts can be used to guide agent actions or can be decoded to predict future observations. A common approach to planning with world models is MPC [18, 35], which uses observations of the current en-vironment state, a predictive model, and an optimization method to find an action sequence that minimizes a cost function. It then executes one or more optimized actions and repeats the process. The optimization method we lever-age is the cross-entropy method (CEM) [42], in which the planner samples c candidate action sequences from a Gaus-sian distribution. The top-k sampled action sequences with the lowest cost are then selected, and the distribution is up-dated based on the selected action sequences. This process repeats for m iterations, after which some number of actions from the final mean action sequence are executed. In many world model benchmarks, including those we test on [6, 14, 46, 51], some goal state g is used as an objec-tive and the difference between the current and goal latent states is used as the cost function [34, 51]. Similar to CEM, this is highly convenient for model evaluation, but is not necessary to implement our framework. 
+
+3.3. Error propagation 
+
+In our view, the key issue of world model quantization is error propagation. During a rollout, the predictor is condi-tioned on its own previous outputs, so when the model is quantized, each predictor step receives inputs that already contain error and introduces its own error (Fig. 3). This effect can be modeled by an error term added to the output of each component, where ηt, ζt, and ϵt denote the error in-troduced by quantizing the encoder, action embedder, and predictor, respectively. The quantized rollout is then 
+
+˜zt = enc θ (ot) + ηt, t ≤ τ
+
+˜et = emb ϕ(at) + ζt
+
+˜zt+1 = pred ψ
+
+ ˜zt−H+1: t, ˜et−H+1: t
+
+ + ϵt+1 , t ≥ τ
+
+(4) Let δt = ˜ zt − ˆzt denote the accumulated error at step t, so that δt = ηt for t ≤ τ . Omitting the window subscripts Enc 1 2 3 4 5 
+
+> Rollout step t
+> 0.0 0.1 0.2 0.3 0.4
+> Relative error  |δt|2/|̂ zt|2
+> DuQuant+GPTQ W4A4 DuQuant+GPTQ W4A4 + WM-Quant
+
+Figure 3. Latent error over a planning rollout on LeWM PushT (W4A4), relative to the full-precision model. Step 0 is the encoded initial state; steps 1–5 are successive predictor outputs. Lines show the median over start states and shaded regions the interquartile range. The rate of error propagation with WM-Quant is substan-tially slower than without it. 
+
+t − H + 1: t, the error at each subsequent step is 
+
+δt+1 = pred ψ (˜ z, ˜e) − pred ψ (ˆ z, e )
+
+| {z }
+
+> propagated error
+
++ ϵt+1 
+
+|{z} 
+
+> predictor error
+
+(5) To model how error propagates, we linearize the predictor around the full-precision rollout. This is an accurate ap-proximation when errors are small, but acts as a heuristic in cases with large errors. For clarity, we present the analysis for a predictor with H = 1 . Let 
+
+At = ∂ pred ψ
+
+∂z (ˆ zt, e t)
+
+, Bt = ∂ pred ψ
+
+∂e (ˆ zt, e t)
+
+(6) denote the Jacobians of the predictor with respect to its state and action inputs. To first order, the error then evolves as 
+
+δt+1 ≈ At δt
+
+| {z } 
+
+> propagated error
+
++ Bt ζt + ϵt+1 
+
+| {z }
+
+> new error
+
+, δτ = ητ . (7) Each step therefore transforms the error inherited from the previous step through the predictor’s state Jacobian and adds the error introduced by quantizing the action embedder and predictor at that step. 
+
+Unrolling the rollout. Substituting Eq. (7) into itself, 
+
+δτ +1 ≈ Aτ ητ +  Bτ ζτ + ϵτ +1 
+
+,δτ +2 ≈ Aτ +1 Aτ ητ + Aτ +1 
+
+ Bτ ζτ + ϵτ +1 
+
+
+
++  Bτ +1 ζτ +1 + ϵτ +2 
+
+,
+
+so every error is multiplied by the state Jacobian of each step that follows it. Writing Φt:s = At−1At−2 · · · As for the propagator from step s to step t (with Φt:t = I), the error after an n-step rollout is 
+
+δτ +n ≈ Φτ +n:τ ητ
+
+| {z }
+
+> encoder
+
++ 
+
+> τ+n−1
+
+X
+
+> s=τ
+
+Φτ +n:s+1 
+
+  Bs ζs
+
+| {z } 
+
+> embedder
+
++ ϵs+1 
+
+|{z} 
+
+> predictor
+
+.
+
+(8) It is worth noting the distinction between the compound-ing error problem in world models and large language mod-els (LLMs). While both model types are autoregressive, LLMs discretize their outputs into a set of tokens and con-tinuous activations never pass through the model more than once. Thus, it is possible to add a significant amount of error in an LLM inference step and still receive an output token identical to the unperturbed one [12], effectively resetting δt
+
+to zero. Because JEPA world models condition directly on information-dense latent embeddings, no such reset occurs, and error propagation poses a central challenge (Fig. 3). 
+
+3.4. WM-Quant framework 
+
+To address the ways error propagates throughout a roll-out, we introduce WM-Quant, a world model quantization framework consisting of three key components, each of which tackles a different source of error (Fig. 2). Taken to-gether, WM-Quant provides a blueprint that can be applied to any quantization method for JEPA-style world models. 
+
+Early-encoder precision Quantization error in the en-coder is important for two reasons. The first is that it af-fects the model twice: once, in the hidden state ˆzt and once in the goal state, which decides which states are selected in CEM optimization. The second is that the encoder er-ror term is propagated throughout the entire rollout, as ex-pressed in Eq. (8). This means even if ηt is a small per-turbation in the encoder, it contains an outsized potential to introduce large compounded error throughout the rollout. Within the encoder, the earliest blocks tend to be the most sensitive to quantization [41]. WM-Quant therefore keeps the activations of the first three encoder blocks at 8 bits in all experiments, while their weights remain at the target bit-width. All remaining blocks use the target bit-width for both weights and activations. This change is inexpensive because the encoder processes only observed frames and the goal, whereas the predictor is invoked at every rollout step for every candidate action sequence. On Wall [51], for example, each replanning step encodes two frames, while the predictor is evaluated 15,000 times: 300 candidates × 10 CEM iterations × a 5-step horizon. In some deployment scenarios, it may even be optimal to keep the encoder at full precision, though this would have a large memory impact. 
+
+Control-path preservation Quantization error in the action-conditioning path is particularly detrimental to world 0.0 0.2 0.4 0.6 0.8 1.0         
+
+> Spearman rank corr. with FP cost
+> DuQuant+GPTQ W3A3 DuQuant+GPTQ W3A3 + Control Path DuQuant+GPTQ W3A3 + WM-Quant chance = FP 0.19 0.51 0.61
+> 0.0 0.2 0.4 0.6 0.8 1.0
+> top-k overlap with FP
+> chance = FP 0.12 0.25 0.50
+
+Figure 4. Agreement between the quantized and full-precision rankings of 64 CEM candidate action sequences on LeWM PushT (W3A3), median over 16 start states; bars show the interquartile range. Dashed line: chance level; dotted line: identical to FP. Top-8 overlap is displayed. 
+
+model planning. As part of CEM, many action sequences are sampled from a Gaussian distribution, resulting in closely related actions. The differences in these actions are what separates each candidate rollout, highlighting the im-portance of embedding fidelity. Even a relatively small ζt
+
+can perturb the action embeddings dramatically enough to change the ranking order and shift the action distribution further from the intended goal (Fig. 4). This is compounded by the fact that, as shown in Eq. (8), ζt is introduced at each rollout step. Furthermore, in some models such as DINO-WM, low-magnitude action and proprioceptive features are attached directly to much larger latent state embeddings. This re-sults in control information collapsing in the quantization process due to scale disparity. To account for these effects, WM-Quant keeps the control path in floating point, pre-serving the fine-grained action information necessary for planning. This reduces ζt to zero while affecting a small percentage of predictor parameters. On DINO-WM, this is ∼ 1.5% of model parameters, and on the much smaller LeWM it is ∼ 7.5% .
+
+Rollout-aware scaling The remaining error after remov-ing ζt and mitigating ηt originates from the predictor. At each step, ϵt is introduced, and then propagated throughout the remainder of the rollout. Standard static PTQ calibration minimizes the error for a single predictor step, but does not account for the propagation shown in Eq. (8). This means an optimal per-step approach may not necessarily be optimal for reducing error in the final rollout prediction. Moreover, typical PTQ methods calibrate the ranges of the encoder and predictor separately, with both aiming to minimize the dis-tance between the quantized and non-quantized tensor out-put. This means the predictor’s ranges are fit to the activa-tion distribution produced from the full-precision encoded state, without accounting for the initial encoder error. To address these issues, WM-Quant calibrates the model with respect to the entire rollout, essentially treating a rollout as 1 2 3 4 5 
+
+> Rollout step t
+> 0.0 0.2 0.4 0.6
+> Activation value
+> DuQuant+GPTQ W4A4 clipping ranges
+> Base activations Base clipping range + WM-Quant activations + WM-Quant clipping range
+
+Figure 5. Activation distributions and clipping ranges across roll-out steps (LeWM, PushT, W4A4) entering one quantized MLP predictor layer. Bars show the clipping range used by the acti-vation quantizer: min/max calibration for the base method, and the range learned by rollout-aware scaling for WM-Quant. 
+
+a call to one deep model with an encoder feeding into a number of predictor blocks that share weights. Additionally, standard PTQ assigns each activation in the predictor a single set of per-tensor ranges that is shared throughout each rollout iteration. This can introduce error due to varying activation ranges at different rollout steps (Fig. 5). WM-Quant assigns separate activation ranges to each rollout step, reducing the rate of error propagation. Because smoothing transformations and rotations are still shared, this change only introduces two scalar values per rollout step for each quantized unit (in our case, tensors). Our calibration approach can be described as follows. Let Θ represent quantization ranges (encoder and predic-tor) and ED the average over a set of calibration rollouts Table 1. Planning success (%) on LeWM PushT after the first (iter 1) and second (iter 2) planning iteration, mean over 3 seeds. ∆ is +WM-Quant minus the base method.                                                                                           
+
+> W3A3 W4A4 Base +WM-Quant ∆Base +WM-Quant ∆
+> Method iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 FP 80.0 98.0 ––––80.0 98.0 ––––SmoothQuant 4.0 4.7 28.7 39.3 +24.7 +34.7 12.0 18.0 52.7 72.7 +40.7 +54.7 DuQuant 9.3 13.3 31.3 54.0 +22.0 +40.7 15.3 22.7 62.7 82.7 +47.3 +60.0 DuQuant+GPTQ 8.7 10.0 41.3 58.0 +32.6 +48.0 12.7 20.0 66.0 81.3 +53.3 +61.3 RTN 2.0 5.3 27.3 38.0 +25.3 +32.7 8.7 14.7 57.3 78.7 +48.7 +64.0 OmniQuant 6.7 10.7 32.7 52.7 +26.0 +42.0 17.3 27.3 54.7 74.0 +37.3 +46.7
+
+Table 2. Planning success (%) on LeWM TwoRoom after the first (iter 1) and second (iter 2) planning iteration, mean over 3 seeds. ∆ is +WM-Quant minus the base method.                                                                                           
+
+> W3A3 W4A4 Base +WM-Quant ∆Base +WM-Quant ∆
+> Method iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 iter 1 iter 2 FP 84.0 86.0 ––––84.0 86.0 ––––SmoothQuant 20.7 24.7 24.0 30.7 +3.3 +6.0 28.7 35.3 70.0 84.0 +41.3 +48.7 DuQuant 18.0 22.0 32.0 42.0 +14.0 +20.0 42.7 54.7 55.3 72.7 +12.7 +18.0 DuQuant+GPTQ 18.7 26.0 38.7 51.3 +20.0 +25.3 40.0 50.7 57.3 72.0 +17.3 +21.3 RTN 16.7 24.0 24.0 33.3 +7.3 +9.3 28.7 37.3 70.7 84.0 +42.0 +46.7 OmniQuant 21.3 24.7 20.0 27.3 −1.3 +2.7 28.0 32.7 38.0 48.0 +10.0 +15.3
+
+recorded from the planner. WM-Quant calibrates with the following loss L(Θ) over an n-step rollout: 
+
+L(Θ) = ED
+
+> n
+
+X
+
+> t=1
+
+wt δτ +t(Θ) 22, (9) where wt = t/ Pnt′=1 t′ weights each rollout step t, plac-ing greater emphasis on later steps where error has accumu-lated. Both the encoder ranges and the per-step predictor rollout ranges are updated jointly with the Adam optimizer [28] through the full quantized rollout, using the straight-through estimator [5] for rounding. 
+
+## 4. Experiments 
+
+4.1. Experimental settings 
+
+We evaluate WM-Quant on two state-of-the-art JEPA-style world models, LeWM [34] and DINO-WM [51]. Both encode image observations into latent states, but their en-coders differ substantially. LeWM uses a small ViT [11] trained from scratch jointly with the predictor and repre-sents each frame by a single vector, its CLS token. DINO-WM instead uses a frozen, pretrained DINOv2 [39] en-coder and represents each frame as a grid of patch tokens (196 in our experiments). The two models also condi-tion the predictor on control inputs differently: DINO-WM concatenates action and proprioceptive features to every patch token, whereas LeWM injects actions through AdaLN [40] modulation. We evaluate LeWM on PushT [6, 14], a contact-based manipulation task, and on TwoRoom [46], a simpler navigation task. We evaluate DINO-WM on PushT and Wall [51], a navigation task with a wall obstacle. We test on W3A3 and W4A4 because extremely low bit-widths lead to severe degradation and more measurable error prop-agation. Only one seed was used for DINO-WM main re-sults due to the increased number of required MPC itera-tions and compute time compared to LeWM. 
+
+4.2. WM-Quant results 
+
+LeWM results As shown in Table 1 for PushT and Ta-ble 2 for TwoRoom, WM-Quant substantially improves LeWM planning success across all PTQ base methods. Per-seed results are provided in the supplementary material. WM-Quant is even able to recover a significant average increase of 57.34 planning success percentage points on LeWM PushT W4A4 across PTQ methods, achieving near floating-point results with little overhead. While more PTQ method-dependent, WM-Quant is also able to recover near floating-point results on LeWM TwoRoom W4A4. Even on the W3A3 setting, where weights and activations are lim-ited to eight representable values, WM-Quant delivers suc-cess rates up to 58% on PushT and 51.3% on TwoRoom. These results indicate that mitigating error propagation as discussed in Sections 3.3 and 3.4 substantially increases downstream planning success. Table 3. Planning success (%) on DINO-WM Wall at each MPC iteration. ∆ is +WM-Quant minus the base method.                                                                                                                                                                            
+
+> W3A3 W4A4 MPC iteration 1510 15 20 1510 15 20 FP 48 94 94 94 94 48 94 94 94 94 SmoothQuant Base 0024404444+WM-Quant 0222202244
+> ∆0+2 0−2−20−2−200DuQuant Base 066660816 20 24 +WM-Quant 0612 14 18 22 88 92 92 92
+> ∆00+6 +8 +12 +22 +80 +76 +72 +68 DuQuant+GPTQ Base 0612 12 12 216 32 38 46 +WM-Quant 10 24 38 44 44 32 96 98 98 98
+> ∆+10 +18 +26 +32 +32 +30 +80 +66 +60 +52 RTN Base 0000000024+WM-Quant 0222224444
+> ∆0+2 +2 +2 +2 +2 +4 +4 +2 0OmniQuant Base 0000000222
+> +WM-Quant 0000000000
+> ∆0000000−2−2−2
+
+Table 4. Planning success (%) on DINO-WM PushT at W4A4 at each MPC iteration. ∆ is +WM-Quant minus the base method.                                                    
+
+> MPC iteration 1510 FP 84 90 90 SmoothQuant Base 000+WM-Quant 000
+> ∆000DuQuant Base 000+WM-Quant 6812
+> ∆+6 +8 +12 DuQuant+GPTQ Base 022+WM-Quant 28 36 42
+> ∆+28 +34 +40 RTN Base 000+WM-Quant 022
+> ∆0+2 +2 OmniQuant Base 000+WM-Quant 000
+> ∆000
+
+Table 5. Ablation of WM-Quant on LeWM PushT, DuQuant+GPTQ at W3A3. Planning success (%) after two MPC iterations, mean ±
+
+standard error over 10 seeds. ∆: change relative to full WM-Quant, with a 95% paired t-interval over seeds. Random 3 encoder blocks and random preserved layers give the same or higher bit-budgets as early-encoder precision and control-path preservation respectively.                                                  
+
+> Method Success ∆95% CI WM-Quant (full) 56.0 ±0.9 ––
+> Removing a component
+> w/o control-path preservation 24.4 ±1.6 −31.6 [−35.3, −27.9] w/o early-encoder precision 52.8 ±2.3 −3.2 [−7.6, 1.2] w/o rollout-aware scaling 36.4 ±1.2 −19.6 [−23.2, −16.0]
+> Mixed-precision tests
+> random preserved layers 27.6 ±2.0 −28.4 [−33.0, −23.8] random 3 encoder blocks 55.6 ±1.9 −0.4 [−4.4, 3.6]
+> Rollout-aware scaling variants
+> no training (initial ranges) 34.6 ±2.0 −21.4 [−25.2, −17.6] no encoder-range training 50.2 ±2.2 −5.8 [−10.7, −0.9] ranges shared across steps 49.2 ±4.0 −6.8 [−15.3, 1.7] DuQuant+GPTQ (no WM-Quant) 9.6 ±1.1 −46.4 [−50.0, −42.8]
+
+DINO-WM results As displayed in Table 3 for Wall and Table 4 for PushT, WM-Quant is able to recover a signifi-cant portion of planning success on both datasets when ro-tational transformations are applied across the weights and activations via DuQuant. The disparity across quantization methods can likely be attributed to extreme outliers in the activations of the pretrained frozen DINOv2 encoder [39], which drastically increase quantization sensitivity at lower bit-widths [27]. This makes it substantially more difficult for WM-Quant to recover accuracy alone, without rotational transformations to smooth extreme outliers across channels. With these transformations applied, WM-Quant is able to recover near floating-point accuracy on Wall W4A4 and substantially improve results on PushT W4A4. WM-Quant also increases planning success for W3A3 by an average of 22 percentage points on Wall with DuQuant-based methods. For RTN, SmoothQuant, and OmniQuant, the base quan-tized DINO-WM models achieve near-zero success, sug-gesting that their errors are too large for planning to succeed within the episode horizon even with WM-Quant. Table 6. W4A4 integer kernels on a Jetson AGX Orin, each method with and without WM-Quant (WMQ); FP16 is run with the default PyTorch implementation. Planning: one CEM cost evaluation of 300 candidate action sequences, end-to-end (encoding the start and goal observations, the 5-step rollout, the cost). Speedup is relative to FP16. Predictor: the 5 predictor calls alone (LeWM: with their heads). Encoder: 50 images. Peak memory measures the additional memory allocated, on top of weights and inputs, during one full planning call.                                                                                                                                                                                                    
+
+> Planning (ms) Speedup (×)Predictor (ms) Encoder (ms) Pred. weights (MiB) Enc. weights (MiB) Peak memory (MiB) Enc. activations (MiB) Method base +WMQ base +WMQ base +WMQ base +WMQ base +WMQ base +WMQ base +WMQ base +WMQ DINO-WM  FP16 3877 1.00 3756 37.9 38.7 43.5 3847 101.4 RTN 1824 1854 2.12 2.09 1761 1795 31.7 33.1 12.7 12.7 13.6 16.1 1649 1649 44.8 46.9 SmoothQuant 1822 1853 2.13 2.09 1763 1794 31.5 32.8 12.7 12.7 13.6 16.1 1649 1649 44.8 46.9 OmniQuant 1825 1851 2.12 2.09 1763 1794 31.7 33.1 12.8 12.8 13.6 16.1 1649 1649 44.8 47.0 DuQuant 2525 2410 1.54 1.61 2454 2343 43.7 44.8 14.5 14.5 17.0 19.5 2682 2683 69.0 84.4 DuQuant+GPTQ 2523 2408 1.54 1.61 2458 2344 43.5 44.7 14.5 14.5 17.0 19.5 2683 2683 67.1 83.4 LeWM FP16 78.6 1.00 52.3 23.3 22.09 12.00 31.6 61.5 RTN 48.2 49.6 1.63 1.58 34.3 34.2 20.2 20.6 7.15 8.77 4.45 4.94 32.3 41.6 48.2 48.2 SmoothQuant 48.0 49.5 1.64 1.59 34.3 34.5 20.3 20.6 7.15 8.77 4.45 4.94 32.6 41.7 48.2 48.3 OmniQuant 48.0 49.8 1.64 1.58 34.3 34.4 20.3 20.6 7.22 8.84 4.45 4.94 32.6 41.7 48.2 48.2 DuQuant 56.5 58.0 1.39 1.36 40.0 40.2 32.7 32.7 9.06 10.68 7.85 8.62 37.8 41.7 48.2 58.8 DuQuant+GPTQ 56.5 57.7 1.39 1.36 39.9 40.2 32.7 32.7 9.06 10.68 7.85 8.62 38.2 41.7 48.2 57.7
+
+Table 7. Early-encoder precision on DINO-WM Wall at W3A3 (DuQuant+GPTQ + WM-Quant): planning success (%) at each MPC iteration, averaged over 3 seeds. Rows give which encoder blocks keep 8-bit activations; Random 3 gives the same budget to three randomly chosen blocks. ∆ is the variant minus First 3 .                              
+
+> MPC iteration 1510 20 FP 48 94 94 94 First 3 (WM-Quant) 2.7 15.3 26.7 36.7
+> Random 3 3.3 8.7 18.7 26.7 None 0.0 6.0 8.0 14.0
+> ∆Random 3 +0.7 −6.7 −8.0 −10.0
+> ∆None −2.7 −9.3 −18.7 −22.7
+
+Empirical validation of WM-Quant Table 5 ablates each core component of WM-Quant on LeWM PushT with DuQuant+GPTQ as the base PTQ method at W3A3. WM-Quant increases planning success by 46.4 percentage points. Component-wise analysis of WM-Quant reveals that rollout-aware scaling and control-path preservation are both essential to planning success. Early-encoder precision and per-rollout step scales also improve the accuracy and the stability of the WM-Quant framework at little cost, but admittedly provide more modest gains on LeWM. However, as seen in DINO-WM W3A3 Wall encoder ablations in Ta-ble 7, early-encoder precision provides a much greater leap in accuracy for DINO-WM, due to its hard-to-quantize pre-trained DINOv2 encoder. 
+
+Deployment efficiency To validate our claims of limited additional latency or memory overhead from WM-Quant, we developed custom CUDA kernels on LeWM and DINO-WM on all of the evaluated quantization methods. We re-port latency and memory usage measured on the NVIDIA Jetson AGX Orin in Table 6. We leave the selection of ideal bit-widths for particular edge devices to future work. Over one CEM iteration, across both models and all quantization methods, we see an average speedup of 1.71 × without WM-Quant, which only decreases to 1.70 × with WM-Quant. The control-path preservation in the predictor leads to no increase in predictor weight or activation memory usage for all DINO-WM scenarios, due to padding in the GEMM ker-nel and a small separate buffer for the control channels. In LeWM it leads to small increases in both. Both models see an increase in the memory usage of encoder weights and activations, though it is nowhere near rivaling the peak memory usage of DINO-WM, and it has a lower maximum memory usage during planning than the LeWM predictor (Table 6 tests 50 images for the Enc. activations column) meaning this increase does not dramatically affect deploy-ability. Notably, WM-Quant decreases planning latency in DINO-WM planning when DuQuant is used, due to the re-moval of control channels reducing the required number of DuQuant rotation blocks. 
+
+## 5. Conclusion 
+
+In this work, we present WM-Quant, to our knowledge, the first quantization framework for JEPA-style planning-based world models. We conduct a detailed analysis of how quantization error propagates throughout world models and introduce low-cost methods that directly target each error type. By keeping early encoder layers and control infor-mation at higher precisions, along with calibrating per-loop scales and encoder scales over the entire rollout, we are able to create a quantization scheme that reduces rollout error dramatically. On LeWM we demonstrate an average suc-cess rate improvement of 39.4 percentage points on W4A4 and 21.8 percentage points on W3A3 across datasets. On DINO-WM we see improvements of up to 80 percentage points on some iterations and configurations. Additionally, we perform comprehensive ablations to empirically justify our approach. 
+
+## 6. Acknowledgments 
+
+This work was supported in part by the National Science Foundation (NSF) under Grant No. 2340249. The pa-per also includes contributions from an undergraduate researcher supported by the NSF Research Experiences for Undergraduates (REU) program under Grant No. CCF-2621730. The authors gratefully acknowledge the computational resources provided by the Theia high performance computing cluster at the University of South Carolina which is supported by National Science Foundation Major Research Instrumentation Grant No. 2320292. We also acknowledge the technical assis-tance and resources provided by Research Computing at the University of South Carolina (RRID:SCR 0274388). 
+
+## References 
+
+[1] Saleh Ashkboos, Amirkeivan Mohtashami, Maximilian L. Croci, Bo Li, Pashmina Cameron, Martin Jaggi, Dan Alis-tarh, Torsten Hoefler, and James Hensman. QuaRot: Outlier-free 4-bit inference in rotated LLMs. In NeurIPS , 2024. 2, 3[2] Mahmoud Assran, Quentin Duval, Ishan Misra, Piotr Bo-janowski, Pascal Vincent, Michael Rabbat, Yann LeCun, and Nicolas Ballas. Self-supervised learning from images with a joint-embedding predictive architecture. In CVPR , pages 15619–15629, 2023. 2 [3] Mido Assran, Adrien Bardes, David Fan, Quentin Garrido, Russell Howes, Mojtaba Komeili, Matthew Muckley, Am-mar Rizvi, Claire Roberts, Koustuv Sinha, Artem Zholus, Sergio Arnaud, Abha Gejji, Ada Martin, Francois Robert Hogan, Daniel Dugas, Piotr Bojanowski, Vasil Khalidov, Patrick Labatut, Francisco Massa, Marc Szafraniec, Kapil Krishnakumar, Yong Li, Xiaodong Ma, Sarath Chandar, Franziska Meier, Yann LeCun, Michael Rabbat, and Nico-las Ballas. V-JEPA 2: Self-supervised video models enable understanding, prediction and planning, 2025. 1 [4] Adrien Bardes, Quentin Garrido, Jean Ponce, Xinlei Chen, Michael Rabbat, Yann LeCun, Mahmoud Assran, and Nico-las Ballas. Revisiting feature prediction for learning visual representations from video, 2024. 2 [5] Yoshua Bengio, Nicholas L´ eonard, and Aaron Courville. Es-timating or propagating gradients through stochastic neurons for conditional computation, 2013. 6 [6] Cheng Chi, Zhenjia Xu, Siyuan Feng, Eric Cousineau, Yilun Du, Benjamin Burchfiel, Russ Tedrake, and Shuran Song. Diffusion policy: Visuomotor policy learning via action dif-fusion. Int. J. Rob. Res. , 44(10–11):1684–1704, 2025. 1, 3, 6[7] Hung-Yueh Chiang, Chi-Chih Chang, Natalia Frumkin, Kai-Chiang Wu, and Diana Marculescu. Quamba: A post-training quantization recipe for selective state space models, 2024. 2 [8] Hung-Yueh Chiang, Chi-Chih Chang, Natalia Frumkin, Kai-Chiang Wu, Mohamed S. Abdelfattah, and Diana Mar-culescu. Quamba2: A robust and scalable post-training quantization framework for selective state space models, 2025. 2 [9] Kurtland Chua, Roberto Calandra, Rowan McAllister, and Sergey Levine. Deep reinforcement learning in a handful of trials using probabilistic dynamics models. In NeurIPS , page 4759–4770, 2018. 2 [10] Junha Chun, Youngjoon Jeong, and Taesup Kim. Sparse imagination for efficient visual world model planning. In 
+
+ICLR , 2026. 2 [11] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at scale. In ICLR , 2021. 6 [12] Abhinav Dutta, Sanjeev Krishnan, Nipun Kwatra, and Ra-machandran Ramjee. Accuracy is not all you need, 2024. 4[13] Rui Fang, Hsi-Wen Chen, Chia-Ming Cheng, and Ming-Syan Chen. LoopQ: Quantization for looped language mod-els, 2026. 2 [14] Pete Florence, Corey Lynch, Andy Zeng, Oscar A Ramirez, Ayzaan Wahid, Laura Downs, Adrian Wong, Johnny Lee, Igor Mordatch, and Jonathan Tompson. Implicit behavioral cloning. In CoRL , 2021. 1, 3, 6 [15] Elias Frantar and Dan Alistarh. Optimal brain compres-sion: A framework for accurate post-training quantization and pruning. In NeurIPS , pages 4475–4488. Curran Asso-ciates, Inc., 2022. 2 [16] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. GPTQ: Accurate quantization for generative pre-trained transformers. In ICLR , 2023. 2 [17] Zhongqian Fu, Tianyi Zhao, Kai Han, Hang Zhou, Xinghao Chen, and Yunhe Wang. An empirical study of world model quantization, 2026. 1, 2 [18] Carlos E. Garc´ ıa, David M. Prett, and Manfred Morari. Model predictive control: Theory and practice—a survey. 
+
+Automatica , 25(3):335–348, 1989. 2, 3 [19] Amir Gholami, Sehoon Kim, Zhen Dong, Zhewei Yao, Michael W. Mahoney, and Kurt Keutzer. A survey of quanti-zation methods for efficient neural network inference, 2021. 1, 2 [20] Danijar Hafner, Timothy Lillicrap, Ian Fischer, Ruben Ville-gas, David Ha, Honglak Lee, and James Davidson. Learning latent dynamics for planning from pixels. In ICML , pages 2555–2565, 2019. 2 [21] Danijar Hafner, Timothy Lillicrap, Jimmy Ba, and Moham-mad Norouzi. Dream to control: Learning behaviors by la-tent imagination. In ICLR , 2020. 2 [22] Danijar Hafner, Timothy P Lillicrap, Mohammad Norouzi, and Jimmy Ba. Mastering Atari with discrete world models. In ICLR , 2021. [23] Danijar Hafner, Jurgis Pasukonis, Jimmy Ba, and Timothy Lillicrap. Mastering diverse domains through world models. 
+
+arXiv preprint arXiv:2301.04104 , 2023. 2 [24] Nicklas Hansen, Xiaolong Wang, and Hao Su. Temporal difference learning for model predictive control. In ICML ,pages 8387–8406, 2022. 2 [25] Nicklas Hansen, Hao Su, and Xiaolong Wang. TD-MPC2: Scalable, robust world models for continuous control. In 
+
+ICLR , 2024. 2 [26] Yefei He, Luping Liu, Jing Liu, Weijia Wu, Hong Zhou, and Bohan Zhuang. PTQD: Accurate post-training quantization for diffusion models, 2023. 2 [27] Seunghyeon Kim, Taesun Yeom, Jinho Kim, Wonpyo Park, Kyuyeun Kim, and Jaeho Lee. Activation quantization of vision encoders needs prefixing registers, 2026. 7 [28] Diederik P. Kingma and Jimmy Ba. Adam: A method for stochastic optimization, 2017. 6 [29] Yann LeCun. A path towards autonomous machine intelli-gence, 2022. 1, 2, 3 [30] Xiuyu Li, Yijiang Liu, Long Lian, Huanrui Yang, Zhen Dong, Daniel Kang, Shanghang Zhang, and Kurt Keutzer. Q-Diffusion: Quantizing diffusion models. In ICCV , pages 17535–17545, 2023. 2 [31] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu, Qi Zhang, Fengwei Yu, Wei Wang, and Shi Gu. BRECQ: Push-ing the limit of post-training quantization by block recon-struction. In ICLR , 2021. 2 [32] Haokun Lin, Haobo Xu, Yichen Wu, Jingzhi Cui, Yingtao Zhang, Linzhan Mou, Linqi Song, Zhenan Sun, and Ying Wei. DuQuant: Distributing outliers via dual transformation makes stronger quantized LLMs. In NeurIPS , 2024. 2, 3 [33] Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge So-ran, Dhruv Choudhary, Raghuraman Krishnamoorthi, Vikas Chandra, Yuandong Tian, and Tijmen Blankevoort. Spin-Quant: LLM quantization with learned rotations. In ICLR ,2025. 2, 3 [34] Lucas Maes, Quentin Le Lidec, Damien Scieur, Yann Le-Cun, and Randall Balestriero. LeWorldModel: Stable end-to-end joint-embedding predictive architecture from pixels, 2026. 1, 2, 3, 6 [35] D.Q. Mayne, J.B. Rawlings, C.V. Rao, and P.O.M. Scokaert. Constrained model predictive control: Stability and optimal-ity. Automatica , 36(6):789–814, 2000. 2, 3 [36] Mohammadreza Mohammadi, Matthew Grenier, and Ramtin Zand. Fixing quantization with lightweight adapters. In 
+
+CVPR , pages 3569–3578, 2026. 2 [37] Markus Nagel, Rana Ali Amjad, Mart Van Baalen, Chris-tos Louizos, and Tijmen Blankevoort. Up or down? Adap-tive rounding for post-training quantization. In ICML , pages 7197–7206, 2020. 2 [38] Heejeong Nam, Quentin Le Lidec, Lucas Maes, Yann Le-Cun, and Randall Balestriero. Causal-JEPA: Learning world models through object-level latent masking. In 2nd Work-shop on Compositional Learning: Safety, Interpretability, and Agents , 2026. 2 [39] Maxime Oquab, Timoth´ ee Darcet, Th´ eo Moutakanni, Huy Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mah-moud Assran, Nicolas Ballas, Wojciech Galuba, Russell Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rabbat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herv´ e Je-gou, Julien Mairal, Patrick Labatut, Armand Joulin, and Pi-otr Bojanowski. DINOv2: Learning robust visual features without supervision, 2024. 2, 6, 7 [40] William Peebles and Saining Xie. Scalable diffusion models with transformers. In ICCV , pages 4195–4205, 2023. 6 [41] Navin Ranjan and Andreas Savakis. LRP-QViT: Mixed-precision vision transformer quantization via layer-wise rel-evance propagation, 2024. 4 [42] Reuven Rubinstein. The cross-entropy method for combina-torial and continuous optimization. Method. Comput. Appl. Prob. , 1(2):127–190, 1999. 2, 3 [43] Yuzhang Shang, Zhihang Yuan, Bin Xie, Bingzhe Wu, and Yan Yan. Post-training quantization on diffusion models, 2023. 2 [44] Wenqi Shao, Mengzhao Chen, Zhaoyang Zhang, Peng Xu, Lirui Zhao, Zhiqian Li, Kaipeng Zhang, Peng Gao, Yu Qiao, and Ping Luo. OmniQuant: Omnidirectionally calibrated quantization for large language models. In ICLR , 2024. 2, 3 [45] Junhyuk So, Jungwon Lee, Daehyun Ahn, Hyungjun Kim, and Eunhyeok Park. Temporal dynamic quantization for dif-fusion models. In NeurIPS , 2023. 2 [46] Vlad Sobal, Wancong Zhang, Kyunghyun Cho, Randall Balestriero, Tim G. J. Rudner, and Yann LeCun. Learning from reward-free offline data: A case for planning with la-tent dynamics models. In NeurIPS , 2025. 2, 3, 6 [47] Kuan Wang, Zhijian Liu, Yujun Lin, Ji Lin, and Song Han. HAQ: Hardware-aware automated quantization with mixed precision. In CVPR , 2019. 2 [48] Xiuying Wei, Ruihao Gong, Yuhang Li, Xianglong Liu, and Fengwei Yu. QDrop: Randomly dropping quantization for extremely low-bit post-training quantization. In ICLR , 2022. 2[49] Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien Demouth, and Song Han. SmoothQuant: Accurate and ef-ficient post-training quantization for large language models. In ICML , pages 38087–38099. PMLR, 2023. 2, 3 [50] Shicheng Yin, Kaixuan Yin, Weixing Chen, Yang Liu, Guan-bin Li, and Liang Lin. DDP-WM: Disentangled dynamics prediction for efficient world models. In ICML , 2026. 1, 2 [51] Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Lerrel Pinto. DINO-WM: World models on pre-trained visual features en-able zero-shot planning. In ICML , 2025. 1, 2, 3, 4, 6 [52] Jiacheng Zhou, Jinfan Lv, Ruixuan Li, Longtai Zhang, Yan Wang, Wenqiang Zhang, and Lizhe Qi. QuantWAMs: Cali-brating at the right granularity for world action models, 2026. 2[53] Arif Hassan Zidan, Yi Pan, Hanqi Jiang, Ruiyu Yan, Wei Ruan, Zihao Wu, Lifeng Chen, Weihang You, Xinliang Li, Bowen Chen, Huawen Hu, Peilong Wang, Sizhuang Liu, Jing Zhang, Siyuan Li, Zhengliang Liu, Yu Bao, Lin Zhao, Lichao Sun, Dajiang Zhu, Xiang Li, Jinglei Lv, Quanzheng Li, Wei Liu, Tianming Liu, and Wei Zhang. World models: A comprehensive survey of architectures, methodologies, rea-soning paradigms, and applications, 2026. 1

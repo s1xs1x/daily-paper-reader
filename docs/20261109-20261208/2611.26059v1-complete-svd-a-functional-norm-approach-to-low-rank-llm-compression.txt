@@ -1,0 +1,3301 @@
+Complete-SVD: A Functional Norm Approach to Low-Rank LLM 
+Compression
+Alper Kalle†,*
+Theo Rudkiewicz‡,*
+Mohamed-Oumar Ouerfelli†
+Mohamed Tamaazousti†
+{alper.kalle,mohamed-oumar.ouerfelli,mohamed.tamaazousti}@cea.fr
+theo.rudkiewicz@inria.fr
+Abstract
+Post-training low-rank compression of neural net­
+works must not only approximate the original 
+weights but also preserve the model’s input-
+output behavior. Recent output-aware methods 
+measure the compression error beyond the com­
+pressed layer, at the model output, weighting 
+logit changes by the observed next token or by 
+the model’s predicted probabilities. We propose 
+Complete-SVD, a method for large language 
+models that minimizes the 𝐿2 distance between 
+the logits of the original and compressed models, 
+weighting all logit changes equally. Linearizing 
+the network around the original weights, to­
+gether with a Kronecker-factored approximation, 
+reduces this objective to a weighted SVD with 
+a closed-form solution. Its output-side factor is 
+intractable to compute; we estimate it without bias 
+from random probes, at a cost of K backward 
+passes per sequence, independent of vocabulary 
+size and sequence length. At matched settings 
+with uniform ranks and WikiText-2 calibration, 
+Complete-SVD achieves the lowest C4 and PTB 
+perplexity in every setting, and at ratio 0.7 under 
+LEMS rank allocation. Replacing the 𝐿2 distance 
+by the Kullback–Leibler divergence (KL-SVD), 
+with the same estimation framework, lowers cal­
+ibration perplexity in most settings and raises 
+downstream accuracy, but raises cross-corpus 
+perplexity. Complete-SVD also improves IFEval 
+instruction-following accuracy over the strongest 
+prior output-aware methods throughout.
+1   Introduction and Related Work
+Large language models have driven rapid progress 
+across reasoning and generation tasks (Kaplan et 
+al., 2020), but their growing parameter counts 
+make inference prohibitively expensive. Model 
+*Equal contribution.
+†Université Paris-Saclay, CEA, List, F-91120 Palaiseau, France
+‡TAU team, LISN, Université Paris-Saclay, CNRS, Inria, 
+91405 Orsay, France
+compression reduces this cost through quantiza­
+tion (Frantar et al., 2023; Lin et al., 2024; Xiao 
+et al., 2023), pruning (Frantar and Alistarh, 2023; 
+Ma et al., 2023; Sun et al., 2024), knowledge 
+distillation (Hinton et al., 2015), or low-rank fac­
+torization, which replaces each weight matrix by 
+the product of two smaller matrices. Low-rank 
+factorization retains dense operations that run ef­
+ficiently on standard hardware. Post-training low-
+rank methods differ in their per-layer objective, 
+i.e., the criterion minimized by the low-rank ap­
+proximation of each layer; rank allocation, storage 
+schemes (Wang et al., 2025b), and cross-layer 
+basis sharing (Wang et al., 2025a) are complemen­
+tary to it. This work concerns the objective, that is, 
+which change in the model the approximation of a 
+layer should penalize.
+Error at the compressed layer. Let 𝑊 be 
+the weight matrix of a linear layer and ̂ 𝑊 its 
+approximation of rank at most 𝑟. Truncated sin­
+gular value decomposition (SVD) returns the ̂𝑊 
+closest to 𝑊 in Frobenius norm, which treats 
+all weight directions equally, and replacing the 
+weights of an LLM by these approximations 
+severely degrades its performance. Activation-
+aware methods instead minimize the error on 
+the layer outputs, ‖𝑋(𝑊−̂ 𝑊)‖
+𝐹, where the 
+rows of 𝑋 are input activations collected on a 
+small calibration set of text sequences. ASVD 
+(Yuan et al., 2023) rescales 𝑊 by per-channel 
+activation magnitudes, and SVD-LLM (Wang et 
+al., 2025c) solves this problem in closed form by 
+whitening with (𝑋⊤𝑋)
+1
+2 before LoRA fine-tun­
+ing. For tensor decompositions of convolutional 
+networks, Kalle et al. (2025) cast this principle as 
+a functional norm: the 𝐿2 distance, over the data 
+distribution, between the original and compressed 
+networks up to the compressed layer. This norm 
+involves only the upstream network, i.e., the pre­
+ceding layers, and reduces to the activation-aware 
+1
+
+
+(a) x
+a
+W
+s
+o
+p
+upstream
+target layer
+downstream
+softmax
+Cinput = E[aa⊤]
+J = ∂o/∂s
+min
+rank( b
+W )≤r
+C1/2
+input(W −c
+W)C1/2
+grad
+
+2
+F
+Cgrad = E[J⊤KJ]
+(b)
+The kernel K determines which output changes matter
+Objective
+Token
+Paris (y)
+Lyon
+Nice
+...
+Tokyo
+55%
+20%
+10%
+0.2%
+Local output cost
+Kernel
+Empirical Fisher
+FWSVD, GFWSVD, KFAC-SVD
+E
+(log ˆpy −log py)2
+original p
+compressed ˆp
+...
+(δ log py)2
+K = gg⊤,
+g = p −ey
+observed-label matching
+True Fisher (KL)
+IO-SVD, KL-SVD (ours)
+E
+KL(p ∥ˆp)
+
+original p
+compressed ˆp
+...
+P
+v pv (δ log pv)2
+K = Diag(p) −pp⊤
+predictive-distribution matching
+Euclidean functional
+Complete-SVD (ours)
+E
+∥ˆo −o∥2
+2
+
+original o
+compressed ˆo
+...
+P
+v(δov)2
+K = IV
+uniform logit matching
+Context “The capital of France is”, observed next token y = Paris. Local output cost: δo⊤K δo for δo = ˆo −o.
+(c)
+Calibration-domain fit versus cross-corpus preservation
+CR = 0.7
+CR = 0.9
+WikiText-2
+(calib. domain)
+C4
+PTB
+Mistral-7B
+−5 0
++10
++20
++30
+−4.9
++1.9
++0.8
++5.2
++0.5
++8.2
+Llama 3-8B
+−5 0
++10
++20
++30
+−4.8
+−5.0
++1.8
++7.5
++15.1
++28.4
+Qwen3-8B
+−5 0
++10
++20
++30
+−4.5
+−5.6
++4.9
++4.8
++19.6
++18.2
+←−KL-SVD better
+PPL reduction vs. KL-SVD (%)
+Complete-SVD better −→
+Figure 1:  Output geometry changes the compression tradeoff. (a) The output-aware methods can be written 
+in this Kronecker-factored form and differ mainly in the output kernel 𝒦︀: 𝐶input = Σinput, and 𝐶grad = Σgrad for 
+Complete-SVD. (b) Illustrative next-token example. Fisher-based objectives compare 𝑝= softmax(𝑜), whereas 
+Complete-SVD compares the logits 𝑜; local output costs hold to leading order in 𝛿𝑜. Link width is the weight of 
+each token in this cost, and black ticks mark original values. Bars share a logarithmic scale (𝑜= log 𝑝+ const); 
+compressed values are schematic. (c) Perplexity reduction 100(PPLKL −PPLComplete)/PPLKL of Complete-
+SVD relative to KL-SVD at compression ratios (CR) 0.9 and 0.7, with uniform ranks. WikiText-2 is the calibration 
+domain.
+objective for a linear layer. The error at the layer 
+output is not, however, the error of the model: it 
+propagates through the downstream network, i.e., 
+the following layers, which amplifies it along some 
+directions and attenuates it along others, and, in a 
+causal transformer, carries it to the predictions at 
+all subsequent positions.
+Error at the model output. Output-aware 
+methods measure the error at the model output. 
+Each compares the outputs of the original and 
+compressed models through a discrepancy, whose 
+local quadratic approximation weights a change 
+of the layer output by its effect on the logits and 
+by the importance that the discrepancy assigns to 
+each logit change (Figure 1, panel b). A first family 
+preserves the training loss through the empirical 
+Fisher matrix, built from loss gradients at the ob­
+served next token. FWSVD (Hsu et al., 2022) uses 
+a diagonal approximation, GFWSVD (Chekalina 
+et al., 2026) a Kronecker factorization fitted from 
+a limited number of sequence-level gradients, and 
+KFAC-SVD (Thoma et al., 2026) Kronecker fac­
+tors estimated from token-level statistics, which 
+alleviate the rank deficiency of GFWSVD. For 
+each token, the empirical Fisher only penalizes the 
+change in the log-probability of the observed next 
+token, a single direction among all possible logit 
+changes (Kunstner et al., 2019). A second family 
+preserves the predictive distribution through the 
+Kullback–Leibler (KL) divergence, whose local 
+quadratic approximation is governed by the true 
+Fisher information (Amari, 1998). IO-SVD (Ab­
+basi et al., 2026) compresses LLMs with this 
+objective. IO-SVD approximates the true Fisher 
+matrix through two reductions: it retains only the 
+effect of a perturbation at a given position on the 
+2
+
+
+prediction at that same position, and it restricts the 
+predictive distribution to its most probable tokens, 
+renormalized. Both reductions are deterministic, 
+so the resulting bias does not vanish as the calibra­
+tion set grows (Appendix D.5.1).
+Complete-SVD. Our objective is the 𝐿2 func­
+tional distance between the original and com­
+pressed networks, i.e., the mean squared Euclidean 
+distance between their logits over the data distri­
+bution. Every logit change is thus penalized with 
+equal weight, whereas the Fisher objectives weight 
+each logit change by the observed next token or by 
+the probabilities that the model predicts on the cal­
+ibration contexts (Figure 1, panel b). We find that 
+the uniform weighting better preserves perplexity 
+on corpora other than the calibration one (Figure 1, 
+panel c). A Kronecker-factored approximation (K-
+FAC) (Martens and Grosse, 2015; Eschenhagen et 
+al., 2023) of the objective reduces the objective 
+to a weighted SVD with a closed-form solution. 
+Its two weights are the input covariance Σinput 
+of activation-aware methods and the Gram matrix 
+Σgrad of the logit Jacobians, which measures how 
+strongly each direction of the layer output affects 
+the logits.
+Tractable estimation. The choice of objective 
+also determines the cost of the output-side weight. 
+The empirical Fisher is inexpensive because it 
+involves only the loss, a single scalar whose gra­
+dient takes one backward pass per sequence. The 
+KL and 𝐿2 objectives involve every logit at every 
+position, and computing Σgrad exactly takes one 
+backward pass per vocabulary entry and per posi­
+tion, tens of millions per sequence for Llama 2-7B. 
+The linearity of the LM head absorbs the vocabu­
+lary exactly, without any estimation, into the 𝐷×
+𝐷 Gram matrix of the LM-head weights, with 𝐷 
+the hidden dimension: the number of backward 
+passes per output position drops from 𝑉 to 𝐷, 
+a factor of about 31 for Llama 3-8B (𝑉≈128k, 
+𝐷= 4096), and the resulting expression of Σgrad 
+is still exact. Random probes with random signs 
+on the output positions then yield an unbiased 
+estimator of Σgrad costing 𝐾 backward passes per 
+sequence, independently of the vocabulary size 
+and the sequence length. With probes drawn from 
+the predictive distribution, the same construction 
+gives an unbiased estimator of the true Fisher, 
+which yields KL-SVD, the KL objective of IO-
+SVD without its reductions (see Appendix D.5.1 
+for details). Comparing KL-SVD with Complete-
+SVD then separates the choice of objective from 
+the approximation used to compute it.
+Our contributions are the following.
+• Complete functional norm. We extend the 
+functional-norm objective of Kalle et al. 
+(2025) from the upstream network to the 
+full model, and reduce it to a closed-form 
+weighted SVD that penalizes all logit changes 
+equally (Section 2.2).
+• An unbiased estimator of Σgrad whose 
+cost is 𝐾 backward passes per sequence, 
+independently of the vocabulary size and 
+the sequence length, validated against the 
+exact matrix at reduced scale (Section 2.3). 
+Drawing the probes from the predictive dis­
+tribution, the same construction yields an 
+unbiased estimator of the true Fisher matrix 
+𝐹𝑠 at the same cost. Substituting it for Σgrad 
+gives KL-SVD, the KL objective of IO-SVD 
+without its reductions, which we show to be 
+deterministic deviations from 𝐹𝑠 that persist 
+for any calibration budget (Appendix D.5). 
+KL-SVD shares every other component with 
+Complete-SVD and therefore isolates the 
+effect of the objective from that of its estima­
+tion.
+• Empirical evaluation. On Mistral-7B, Llama 
+3-8B and Qwen3-8B calibrated on Wiki­
+Text-2 with uniform ranks, Complete-SVD 
+achieves the lowest C4 and PTB perplexity 
+among all compared methods at both tested 
+compression ratios (0.9 and 0.7). On Llama 
+3-8B at ratio 0.9, it reduces PTB perplexity 
+from 30.9 with IO-SVD, the strongest prior 
+baseline, to 23.0. Without fine-tuning and 
+combined with GPTQ, Complete-SVD com­
+presses Llama 2-7B from 13.5 GB to 1.9 GB 
+at a WikiText-2 perplexity of 16.7 (Section 3).
+2   Method
+2.1   Problem Statement
+We suppose that we are in a supervised learning 
+setting, where we have a data distribution 𝒟︀ 
+on 𝒳︀× 𝒴︀ and a per-sample loss function 𝓁︀:
+𝒴︀× 𝒴︀→ℝ+ (for classification this is typically 
+the cross-entropy loss and 𝒴︀= ℝ𝑉 with 𝑉 the 
+number of classes). The goal of supervised learn­
+ing is to find a function 𝑓𝑊: 𝒳︀→𝒴︀ such that 
+the expected loss ℒ︀(𝑓𝑊) = 𝔼𝑥∼𝒟︀(𝓁︀(𝑓𝑊(𝑥), 𝑦)) 
+is small. We suppose that we already have such a 
+3
+
+
+function 𝑓𝑊 that has low expected loss. We can 
+decompose this function as a pre-computation 𝑎, a 
+fully-connected layer with weights 𝑊 (L𝑊) and a 
+post-computation 𝑞 such that 𝑓𝑊= 𝑞∘L𝑊∘𝑎:
+𝑓𝑊: 𝑥↦
+𝑎𝑎(𝑥) ↦
+L𝑊𝑠(𝑥) ↦
+𝑞
+𝑜
+(1)
+with 𝑥∈𝒳︀, 𝑎(𝑥) ∈ℝ𝑛𝑎, 𝑠(𝑥) ∈ℝ𝑛𝑠, 𝑜∈ℝ𝑉. 
+We aim to replace the fully-connected layer with 
+two fully-connected layers L𝑊1 and L𝑊2 such 
+that 𝑓𝑊≈𝑞∘L𝑊2 ∘L𝑊1 ∘𝑎 with the constraint 
+that the intermediate dimension is smaller than a 
+specific value 𝑘 and the expected loss of this new 
+function is close to the expected loss of 𝑓𝑊. We 
+note ̂ 𝑊= 𝑊1 × 𝑊2 the effective weight of the 
+new function. In practice, we aim to solve:
+argmin̂
+𝑊
+ℒ︀(𝑓̂𝑊) such that rank(̂𝑊) ≤𝑘. (2)
+2.2   Norm Optimization
+We minimize the 𝐿2 functional distance 
+‖𝑓𝑊−𝑓̂𝑊‖
+2; alternative objectives (KL, empir­
+ical Fisher) are derived in Appendix B. Since 
+optimizing this distance directly is intractable, we 
+linearize 𝑓̂𝑊 around 𝑊.
+Theorem 1. With the notation introduced 
+above, 
+let 
+Σinput ≔𝔼𝑥∼𝒟︀[𝑎(𝑥)(𝑎(𝑥))⊤] 
+de­
+note 
+the 
+input 
+covariance 
+and 
+Σgrad ≔
+𝔼𝑥∼𝒟︀[(𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤𝜕𝑓𝑊
+𝜕𝑠(𝑥)] the Gram matrix of 
+the output Jacobians at the compressed layer. 
+Then:
+(i) Exact first-order expansion. Let 𝐺𝑊≔
+𝔼𝑥∼𝒟︀[(𝜕𝑓𝑊(𝑥)
+𝜕𝑊
+)
+⊤𝜕𝑓𝑊(𝑥)
+𝜕𝑊
+] ∈ℝ𝑛𝑠𝑛𝑎×𝑛𝑠𝑛𝑎. Then
+‖𝑓𝑊−𝑓̂𝑊‖ = ‖𝐺
+1
+2
+𝑊⃗d𝑊‖
+𝐹
++ 𝑜(‖d𝑊‖𝐹). (3)
+(ii) Kronecker-factored approximation. Under the 
+K-FAC structural approximation 𝐺𝑊≈Σinput ⊗
+Σgrad, the right-hand side of Equation 3 admits the 
+closed-form approximation
+‖𝐺
+1
+2
+𝑊⃗d𝑊‖
+𝐹
+≈‖Σ
+1
+2
+inputd𝑊Σ
+1
+2
+grad‖
+𝐹
+.
+(4)
+Proof Sketch. Linearizing 𝑓𝑊 around 𝑊 
+gives ‖𝑓𝑊−𝑓̂𝑊‖ ≈‖𝐺
+1
+2
+𝑊⃗d𝑊‖
+𝐹
+ with 𝐺𝑊=
+𝜕𝑓𝑊
+𝜕𝑊
+𝑇𝜕𝑓𝑊
+𝜕𝑊. Approximating the Gram matrix 
+𝐺𝑊≈Σinput ⊗Σgrad via K-FAC (Dangel et 
+al., 2025) and leveraging the Kronecker prop­
+erty (𝑋⊗𝑌) vec(𝑍) = vec(𝑌𝑍𝑋𝑇) yields the 
+weighted Frobenius norm. See Appendix A for 
+the full derivation. This optimization problem is 
+solvable efficiently in closed-form via SVD. See 
+Appendix F for the computation of Σ
+1
+2
+input and 
+Σ
+1
+2
+grad.
+2.3   Tractable Computation of Σgrad
+Theorem 1 reduces compression to the closed-
+form weighted Frobenius norm, but the compu­
+tation of output-Jacobian Gram matrix Σgrad 
+requires one backward pass per output dimension, 
+i.e., 𝑉 backward passes per token which is in­
+tractable for 𝑉≈32k–128k in modern LLMs.
+LM-head factorization. Let 𝑓= 𝑊𝑈ℎ be 
+the predicted logits with 𝑊𝑈∈ℝ𝑉×𝐷 the 
+LM-head weight and ℎ the last hidden 
+state. Using the chain rule, Σgrad is a sum 
+of (𝜕ℎ𝑛,𝑡′/𝜕𝑠𝑛,𝑡)
+⊤𝑊⊤
+𝑈𝑊𝑈(𝜕ℎ𝑛,𝑡′/𝜕𝑠𝑛,𝑡) terms, 
+where 𝜕ℎ𝑛,𝑡′/𝜕𝑠𝑛,𝑡 is the sensitivity of the hidden 
+state at output position 𝑡′ to position 𝑡. The vocab­
+ulary dimension is absorbed once into the precom­
+puted Gram matrix 𝑀𝐺≔𝑊⊤
+𝑈𝑊𝑈, reducing the 
+number of cotangent directions from 𝑉 to 𝐷, a 
+factor ≈8 for Llama 2-7B and ≈31 for Llama 
+3-8B.
+Broadcast backward. The remaining factor 𝐷 
+is the hidden size, and still dominates the calibra­
+tion budget. Drawing a Rademacher matrix Ψ ∈
+{±1}𝑉×𝐾 and setting 𝑍≔𝑊⊤
+𝑈Ψ gives 𝐾≤𝐷 
+cotangent directions 𝑧𝑘 with 𝔼Ψ[𝑧𝑘𝑧⊤
+𝑘] = 𝑀𝐺. 
+Each direction is broadcast to every position of 
+the LM-head input, weighted by an independent 
+random sign 𝜀
+(𝑘)
+𝑛,𝑡′, and propagated in a single 
+backward pass: the broadcast accumulates the 
+contribution of all positions in one traversal of the 
+computation graph, while the signs annihilate the 
+cross-position terms in expectation.
+Together these give the broadcast estimator ̃
+Σgrad, costing one forward pass and 𝐾 backward 
+passes per sequence, independent of both 𝑉 and 
+𝑇𝑛, and unbiased for Σgrad conditionally on the 
+calibration set (Proposition 4). Against the exact 
+Σgrad, computable at reduced scale, ̃Σgrad recovers 
+most of the compression quality (Table 13).
+KL-SVD. With probes drawn from the predic­
+tive distribution instead of Rademacher columns, 
+the same construction yields an unbiased estima­
+tor, at the same cost, of the true Fisher matrix 
+𝐹𝑠= 𝔼[𝐽⊤(diag(𝑝) −𝑝𝑝⊤)𝐽], where 𝐽≔𝜕𝑓𝑊
+𝜕𝑠, 
+of the KL divergence between the predictive distri­
+butions (Appendix D.5). Substituting it for Σgrad 
+4
+
+
+yields KL-SVD, all other components are shared 
+with Complete-SVD (Figure 1).
+3   Experiments
+We compare our method, Complete-SVD, against 
+state-of-the-art SVD-based compression methods, 
+including standard SVD, ASVD (Yuan et al., 
+2023), FWSVD (Hsu et al., 2022), GFWSVD 
+(Chekalina et al., 2026), SVD-LLM (Wang et al., 
+2025c), Dobi-SVD (Wang et al., 2025b), KFAC-
+SVD (Thoma et al., 2026), and IO-SVD (Abbasi 
+et al., 2026) as well as structured pruning methods 
+such as LLM-Pruner (Ma et al., 2023) and Wanda-
+SP (Sun et al., 2024). We further demonstrate 
+that Complete-SVD is compatible with state-of-
+the-art quantization methods by combining it with 
+GPTQ (Frantar et al., 2023). To validate our ap­
+proach, we conduct experiments on Llama 2-7B 
+(Touvron et al., 2023) Base and Chat, Llama 
+3-8B (Grattafiori et al., 2024), Mistral-7B (Jiang 
+et al., 2023) and Qwen3-8B (Yang et al., 2025), 
+evaluating on the language modeling datasets 
+WikiText-2 (Merity et al., 2017), C4 (Raffel et al., 
+2020), and PTB (Marcus et al., 1993), the down­
+stream benchmarks OpenbookQA (Mihaylov et 
+al., 2018), WinoGrande (Sakaguchi et al., 2021), 
+HellaSwag (Zellers et al., 2019), PIQA (Bisk 
+et al., 2020), ARC-c, and ARC-e (Clark et al., 
+2018), and the generation dataset IFEval (Zhou 
+et al., 2023). The covariance matrices Σgrad and 
+Σinput are computed from 256 randomly sampled 
+sequences of length 2048 from WikiText-2 dataset 
+(See Appendix D.3 for the calibration cost). Each 
+experiment runs on a single GPU (NVIDIA H100 
+or H200), except the inference-efficiency measure­
+ments (Appendix G). The compression ratio (CR) 
+is the parameter count of the compressed layers 
+divided by that of the original layers.
+LEMS Rank allocation. To test whether Com­
+plete-SVD composes with a published rank allo­
+cator, we use LEMS (Thoma et al., 2026) with the 
+authors’ procedure: one KL probe per layer, with 
+that layer reduced to 10% of its parameters, on 32 
+calibration windows of WikiText-2; the harmonic 
+cross-layer term; ranks in multiples of 8; and an 
+exact integer-program solve (HiGHS) (Huangfu 
+and Hall, 2018) at the target budget. Ranks are 
+allocated under each method’s own whitening, 
+so every method receives the allocation LEMS 
+finds for it, and all use KFAC-SVD’s damping. 
+We fix the depth-prior weight to 𝛾∈{0, 5} for 
+every method and report both; the LEMS authors 
+instead tune hyperparameters per cell, which gives 
+stronger KFAC-SVD results at ratio 0.7 than our 
+fixed-𝛾 runs. The budget is 90% / 70% of the 
+parameters of all attention and MLP projections; 
+no layer is left dense.
+3.1   Comparison to State-of-the-art Low-Rank 
+SVD Methods
+We evaluate Complete-SVD against state-of-the-
+art SVD-based baselines on Mistral-7B, Llama 
+3-8B and Qwen3-8B at compression ratios of 
+0.9 and 0.7 (Table  1). For a fair comparison, 
+KFAC-SVD, IO-SVD, KL-SVD and Complete-
+SVD share the same uniform rank allocation 
+and covariance regularization procedure (Appen­
+dix F). On the calibration corpus (WikiText-2), 
+Complete-SVD remains within 1.3 perplexity 
+points of the stronger of KFAC-SVD and IO-SVD 
+in every configuration. The consistent advantage 
+appears off the calibration distribution: Complete-
+SVD achieves the lowest C4 and PTB perplexity 
+in all six configurations. On Llama 3-8B and 
+Qwen3-8B, it reduces C4 perplexity relative to the 
+stronger of these two baselines by 1– 3% at ratio 
+0.9 and 5– 15% at ratio 0.7, and PTB perplexity 
+by 16– 44%. Average zero-shot accuracy remains 
+comparable, ranging from 1.4 percentage points 
+below to 0.9 point above the stronger baseline. 
+Under generative evaluation (Table 2), Complete-
+SVD outperforms both KFAC-SVD and IO-SVD 
+on all three models at ratios 0.9 and 0.8. To verify 
+that the perplexity gains are not specific to Wiki­
+Text-2 calibration, Table 4 repeats the comparison 
+on Llama 3-8B with C4 as the calibration set. 
+Complete-SVD slightly improves on the stronger 
+baseline on C4 at ratio 0.9 and reduces its perplex­
+ity by 20% at ratio 0.7, while reducing perplexity 
+by 13– 26% on WikiText-2 and 27– 43% on PTB.
+Comparison with KL-SVD. Comparing Com­
+plete-SVD with KL-SVD further isolates the 
+effect of the compression objective, as both meth­
+ods also share the probe-based estimation frame­
+work. Relative to KL-SVD, Complete-SVD has 
+4– 6% higher WikiText-2 perplexity in five of the 
+six configurations and 0.4– 1.4 percentage points 
+lower average zero-shot accuracy in all six. Nev­
+ertheless, Complete-SVD achieves lower C4 and 
+PTB perplexity in every configuration, with reduc­
+tions of up to 7% and 28%, respectively. These 
+results suggest that the Complete-SVD objective 
+better preserves performance beyond the calibra­
+tion corpus, at the cost of slightly higher calibra­
+5
+
+
+Mistral-7B
+Llama 3-8B
+Qwen3-8B
+CR Method
+Wiki↓C4↓PTB↓Acc↑Wiki↓
+C4↓
+PTB↓Acc↑Wiki↓
+C4↓
+PTB↓Acc↑
+Baseline
+5.3
+8.1
+27.7
+64.0
+6.1
+9.5
+9.9
+63.3
+9.7
+15.5
+15.4
+62.0
+FWSVD
+9.5
+13.8 58.4
+56.9
+42.1
+60.0
+69.8
+48.9
+17.0
+24.8
+31.5
+53.8
+ASVD
+9.1
+13.4 49.1
+57.3
+65.1
+77.6
+207.7 47.9
+20.4
+30.0
+36.4
+51.2
+SVD-LLM
+6.5
+15.1 66.1
+56.8
+10.1
+39.6
+49.9
+52.3
+12.5
+27.4
+36.7
+56.0
+DOBI-SVD
+7.1
+15.2 63.6
+55.2
+11.2
+34.8
+42.4
+53.0
+13.5
+28.9
+35.8
+55.5
+GFWSVD
+31.7
+65.1 305.7 40.7 2570
+3828
+8492 33.4 171.5 350.5 765.6 46.7
+KFAC-SVD
+6.2
+13.1 44.0
+56.9
+8.8
+25.7
+32.6
+54.5
+11.5
+23.8
+28.0
+57.1
+IO-SVD
+6.1
+12.8 40.0
+56.9
+8.4
+23.2
+30.9
+56.2
+11.0
+23.7
+28.9
+57.9
+KL-SVD
+6.1
+12.8 40.1
+57.3
+8.3
+22.8
+27.1
+56.9
+11.2
+24.6
+29.1
+57.7
+0.9
+Complete-SVD
+6.4
+12.7 39.9
+56.9
+8.7
+22.4
+23.0
+55.8
+11.7
+23.4
+23.4
+56.7
+FWSVD
+34.8
+50.3 215.1 44.2 716.4 837.5 1940 33.4
+41.4
+68.8
+90.7
+42.7
+ASVD
+28.2
+42.9 163.6 46.1 10989 9400 36033 33.0
+70.7
+97.0
+131.5 43.1
+SVD-LLM
+11.0
+42.6 169.5 44.4
+34.6
+376.0 600.9 37.7
+17.1
+63.1
+136.2 45.8
+DOBI-SVD
+12.4
+39.7 170.8 42.9
+31.5
+500.1 223.7 38.5
+18.5
+63.8
+94.3
+46.2
+GFWSVD
+2550 3404 5356 32.3 41799 53671 72222 31.8 21685 27627 50815 34.1
+KFAC-SVD
+9.3
+34.6 110.7 45.8
+19.4
+151.3 253.5 40.7
+14.7
+50.0
+94.0
+46.8
+IO-SVD
+8.8
+33.1 97.8
+45.6
+16.8
+111.8 219.2 43.3
+14.4
+58.7
+120.2 49.2
+KL-SVD
+10.3
+34.7 98.8
+46.6
+16.0
+103.0 172.7 45.6
+14.2
+49.9
+82.8
+48.6
+0.7
+Complete-SVD 10.1
+32.9 90.7
+45.4
+16.8
+95.3
+123.7 44.2
+15.0
+47.5
+67.7
+47.8
+Table 1: Compression results on Mistral-7B, Llama 3-8B and Qwen3-8B with uniform rank allocation. Results for 
+IO-SVD are reproduced by us; all other baselines are reported from Thoma et al. (2026). Accuracy (Acc) reported 
+as average zero-shot accuracy value on 6 downstream datasets.
+tion perplexity and lower zero-shot accuracy. With 
+C4 calibration (Table 4) on Llama 3-8B, KL-SVD 
+attains slightly lower C4 perplexity at ratio 0.9 
+(15.5 against 15.7), but Complete-SVD reduces 
+WikiText-2 perplexity by 16% and PTB perplexity 
+by 5%. At ratio 0.7, Complete-SVD is lower on 
+all three corpora, by 15% on WikiText-2, 1% on 
+C4 and 17% on PTB. As with WikiText-2 calibra­
+tion, KL-SVD attains higher average zero-shot 
+accuracy at both ratios.
+CR Method
+Mistral
+7B
+Qwen3
+8B
+Llama 2
+7B
+Baseline
+16.8
+24.4
+30.3
+KFAC-SVD
+12.4
+17.2
+20.2
+IO-SVD
+13.9
+12.2
+22.4
+KL-SVD
+12.4
+17.7
+27.7
+0.9
+Complete-SVD
+17.4
+21.3
+26.6
+KFAC-SVD
+11.8
+14.6
+22.2
+IO-SVD
+7.4
+10.5
+15.3
+KL-SVD
+11.3
+13.3
+23.5
+0.8
+Complete-SVD
+12.9
+18.1
+25.3
+Table 2: IFEval (0-shot, prompt-level strict accuracy, 
+without applying a chat template) under low-rank com­
+pression at compression ratios (CR) 0.9 and 0.8. Llama 
+2-7B is the Chat variant.
+Sensitivity-aware rank allocation. Table  3 
+reports the output-aware methods under LEMS. 
+The allocator decides how many directions each 
+layer keeps, the objective which ones. At ratio 
+0.9, allocation alone brings every method close to 
+the uncompressed model (Llama 3-8B C4: 11.4 
+against 9.5, versus 22.4 with uniform ranks), leav­
+ing little for the objective to change: Complete-
+SVD and KL-SVD differ by at most 0.5 perplexity 
+points. At ratio 0.7, the objective matters again: 
+Complete-SVD achieves the lowest C4 and PTB 
+perplexity on all three models and for both values 
+of 𝛾, and its PTB reduction over the strongest 
+competitor (9–34%) is at least as large as with 
+uniform ranks (7–28%). The ordering holds for 
+both 𝛾 although 𝛾 changes perplexity by up to a 
+factor of two, so it does not hinge on the allocator’s 
+tuning. As under uniform ranks, KL-SVD keeps 
+the higher zero-shot accuracy.
+Comparison with pruning methods. Follow­
+ing the setup of Dobi-SVD (Wang et al., 2025b), 
+we also compare Complete-SVD with post-train­
+ing pruning methods (Table  5). At 10.1 GB, 
+LLM-Pruner and Wanda-SP reach WikiText-2 
+perplexities of 10.5 and 12.1, against 7.5 for 
+6
+
+
+Mistral-7B
+Llama 3-8B
+Qwen3-8B
+CR Method
+𝛾Wiki↓C4↓PTB↓Acc↑Wiki↓C4↓PTB↓Acc↑Wiki↓C4↓PTB↓Acc↑
+Baseline
+-
+5.3
+8.1
+27.7
+64.0
+6.1
+9.5
+9.9
+63.3
+9.7
+15.5 15.4
+62.0
+KFAC-SVD
+5.4
+8.6
+26.8
+62.3
+6.7
+11.6 11.5
+60.5
+9.9
+16.2 15.9
+61.9
+KL-SVD
+5.4
+8.5
+26.5
+62.4
+6.6
+11.4 11.2
+61.0
+9.9
+16.2 16.0
+61.8
+0
+Complete-SVD
+5.4
+8.6
+27.0
+62.2
+6.6
+11.4 11.1
+61.0
+9.9
+16.2 16.0
+61.8
+KFAC-SVD
+5.5
+8.8
+29.3
+62.3
+7.1
+12.6 12.9
+62.0
+10.1
+16.7 16.6
+61.1
+KL-SVD
+5.4
+8.7
+27.2
+62.6
+7.0
+12.3 12.0
+62.1
+10.1
+16.7 16.8
+61.3
+0.9
+5
+Complete-SVD
+5.4
+8.7
+27.4
+62.3
+7.0
+12.2 11.6
+61.3
+10.0
+16.6 16.5
+60.9
+KFAC-SVD
+8.5
+30.3 100.9 47.6
+15.6
+82.8 162.5 45.8
+12.2
+33.7 48.0
+52.1
+KL-SVD
+8.2
+28.8 83.7
+48.3
+13.1
+65.0 117.5 47.3
+12.0
+33.2 50.3
+53.5
+0
+Complete-SVD
+8.7
+27.9 74.2
+46.8
+13.4
+60.9 77.3
+46.0
+11.9
+31.1 36.3
+52.8
+KFAC-SVD
+7.6
+20.1 65.2
+52.0
+11.8
+38.1 88.2
+50.0
+13.0
+34.8 66.6
+52.8
+KL-SVD
+7.3
+18.4 56.5
+53.1
+11.0
+34.2 73.1
+51.5
+13.4
+35.7 69.0
+52.8
+0.7
+5
+Complete-SVD
+7.5
+18.0 51.6
+51.6
+11.1
+32.5 50.8
+50.6
+13.2
+33.2 47.7
+51.8
+Table 3: Compression results on Mistral-7B, Llama 3-8B and Qwen3-8B with LEMS rank allocation at matched 
+budget and fixed hyperparameters.
+Complete-SVD; at 6.8 GB, both exceed 249, 
+whereas Complete-SVD attains 19.8. Under the 
+remapping storage of Dobi-SVD (marked *, Ap­
+pendix  E), Complete-SVD* outperforms Dobi-
+SVD* at every memory budget, although it uses 
+uniform ranks whereas Dobi-SVD* uses its loss-
+aware rank allocation.
+3.2   Ablation and Sensitivity Studies
+Ablation Study on Covariance Components. 
+We analyze the individual contributions of Σgrad 
+and Σinput to the SVD compression objective on 
+Llama 2-7B (Base). As shown in Table 6, while 
+each matrix individually improves over standard 
+SVD, their combination consistently yields the 
+best performance across all compression ratios. At 
+Llama 3-8B
+CR Method
+Wiki ↓C4 ↓PTB ↓Acc ↑
+Baseline
+6.1
+9.5
+9.9
+63.3
+KFAC-SVD
+17.7
+15.9
+23.6
+55.9
+IO-SVD
+14.7
+16.1
+25.8
+56.8
+KL-SVD
+15.2
+15.5
+18.3
+57.6
+0.9
+Complete-SVD
+12.8
+15.7
+17.3
+56.8
+KFAC-SVD
+89.0
+47.3 158.6
+43.6
+IO-SVD
+69.5
+45.5 169.0
+44.9
+KL-SVD
+60.1
+36.7 108.5
+46.4
+0.7
+Complete-SVD
+51.2
+36.2
+89.9
+45.7
+Table 4: Compression results of output-aware methods 
+on Llama 3-8B (WikiText-2, C4, and PTB perplexity, 
+zero-shot accuracy) when C4 dataset is used for cali­
+bration with 256 samples and 2048 token sequence.
+Memory (GB)
+10.1
+7.7
+6.8
+Wiki↓
+LLM-Pruner
+10.5
+46.3
+253.1
+Wanda-SP
+12.1
+38.6
+249.2
+Complete-SVD
+7.5
+13.3
+19.8
+Dobi-SVD*
+5.9
+7.9
+9.5
+Complete-SVD*
+5.8
+7.0
+8.4
+Table 5: Perplexity results (Wiki-2) of Complete-SVD 
+versus state-of-the-art pruning methods and Dobi-SVD 
+on Llama 2-7B (Base). Methods marked with * use 
+remapping storage.
+50% compression ratio, Complete-SVD achieves 
+substantially lower perplexity than using Σinput 
+alone or Σgrad alone, demonstrating that each com­
+ponent contributes complementary information to 
+the functional norm.
+Robustness to Calibration Data. We assess 
+the sensitivity of Complete-SVD to its random 
+draws and calibration budget (Figure 2). At the 
+reference budget (𝑁= 256 sequences, 𝐾= 64 
+probes), varying the calibration seed (resampling 
+the sequences) give WikiText-2 perplexities in 
+{7.53, 7.54, 7.57} (std 𝑠cal = 0.02), and the esti­
+mator seed (redrawing the probes Ψ and signs 
+𝜀 of ̃ Σgrad) give {7.49, 7.53, 7.55} (std 𝑠est =
+0.03). Reducing 𝑁 from 256 to 32 slightly raises 
+perplexity monotonically from 7.53 to 7.61, and 
+varying 𝐾 over {64, 128, 256} changes it by 
+at most 0.03 (within noise). We use 𝑁= 256 
+and 𝐾= 64 as a compromise between cost and 
+precision. Table 7 compares covariance matrices 
+estimated on WikiText-2, our default, against C4: 
+7
+
+
+CR Method
+𝐶input
+𝐶grad
+Wiki ↓
+Baseline
+N/A
+N/A
+5.47
+SVD
+Id
+Id
+19 438.3
+Gradient only
+Id
+Σgrad
+21.8
+Forward only
+Σinput
+Id
+8.5
+0.8
+Complete-SVD Σinput Σgrad
+7.5
+SVD
+Id
+Id
+31 062.3
+Gradient only
+Id
+Σgrad
+81.9
+Forward only
+Σinput
+Id
+10.9
+0.7
+Complete-SVD Σinput Σgrad
+9.3
+SVD
+Id
+Id
+44 494.7
+Gradient only
+Id
+Σgrad
+290.0
+Forward only
+Σinput
+Id
+17.3
+0.6
+Complete-SVD Σinput Σgrad
+13.3
+SVD
+Id
+Id
+53 670.8
+Gradient only
+Id
+Σgrad
+2211.0
+Forward only
+Σinput
+Id
+37.9
+0.5
+Complete-SVD Σinput Σgrad
+22.4
+Table 6: WikiText-2 perplexity of Llama 2-7B (Base) 
+when optimizing ‖𝐶
+1
+2
+inputd𝑊𝐶
+1
+2
+grad‖
+𝐹
+.
+32
+64
+128
+256
+Sample size 𝑁
+7.4
+7.5
+7.6
+7.7
+Wiki-2 PPL ↓
+64
+128
+256
+Probe budget 𝐾
+7.4
+7.5
+7.6
+7.7
+Figure 2:  WikiText-2 perplexity of Complete-SVD on 
+Llama 2-7B (Base) at 80% compression ratio versus 
+the sample size 𝑁 (left, 𝐾= 64) and the probe budget 
+𝐾 (right, 𝑁= 256). Error bars show ±𝜎, with 𝜎=
+√𝑠2
+cal + 𝑠2
+est ≈0.04 the single-run standard deviation 
+estimated from seed repeats at the reference budget.
+Cal. Set
+Wiki ↓
+C4 ↓
+PTB ↓
+Acc. ↑
+Wiki-2
+7.5
+15.2
+56.9
+50.0
+C4
+9.9
+11.6
+56.0
+51.3
+Table 7: Effect of the calibration set (WikiText-2 vs. C4) 
+on Complete-SVD applied to Llama 2-7B (Base) at 
+80% compression ratio. Average accuracy is computed 
+over 6 downstream datasets.
+each set favors its own distribution in perplexity, 
+with comparable downstream accuracy.
+Compatibility with quantization. We verify 
+this by applying 3-bit weight-only GPTQ quanti­
+zation (W3A16) to Llama 2-7B compressed by 
+Complete-SVD at several ratios (Table 8). At ratio 
+0.8, quantization reduces the memory footprint 
+CR
+Method
+Wiki↓
+Mem↓
+Complete-SVD
+7.5
+10.1 GB
+0.8
+Complete-SVD +
+GPTQ W3A16
+9.2
+2.5 GB
+Complete-SVD
+13.3
+7.7 GB
+0.6
+Complete-SVD +
+GPTQ W3A16
+16.7
+1.9 GB
+Table 8: Perplexity (Wiki) and model size for Com­
+plete-SVD combined with GPTQ quantization on 
+Llama 2-7B (Base). Memory reports the model para­
+meter storage after compression.
+from 10.1 GB to 2.5 GB at a WikiText-2 perplex­
+ity of 9.2; at ratio 0.6, the model occupies 1.9 
+GB, 14% of the original FP16 size. The low-rank 
+factors produced by Complete-SVD therefore re­
+main compatible with quantization, and the two 
+techniques can be combined for deployment on 
+memory-constrained devices.
+4   Conclusion
+We introduced Complete-SVD, a post-training 
+low-rank compression method that minimizes the 
+𝐿2 distance between the logits of the original and 
+compressed networks over the data distribution. 
+We make the Gram matrix of logit Jacobians, 
+Σgrad, tractable by exactly reducing its vocabulary 
+dimension to the hidden dimension and estimat­
+ing it without bias using 𝐾 backward passes per 
+sequence, independent of vocabulary size and se­
+quence length. As a controlled counterpart, we 
+proposed KL-SVD which replaces 𝐿2 distance 
+with KL divergence between predictive distribu­
+tions, and uses an unbiased estimator of the true 
+Fisher matrix.
+Across Mistral-7B, Llama 3-8B and Qwen3-8B, 
+Complete-SVD achieves the lowest C4 and PTB 
+perplexity among all compared methods, includ­
+ing KL-SVD, under WikiText-2 calibration, with 
+covariance regularization held fixed across the 
+output-aware methods. This cross-corpus advan­
+tage holds under both uniform and sensitivity-
+aware (LEMS) rank allocation, the latter at ratio 
+0.7, and persists with C4 calibration. Complete-
+SVD also improves IFEval instruction-following 
+accuracy over KFAC-SVD and IO-SVD in every 
+tested setting, and over KL-SVD in all but one 
+setting. KL-SVD, in turn, attains equal or higher 
+average zero-shot accuracy in every configuration. 
+Complete-SVD requires no fine-tuning and is 
+compatible with post-training quantization. These 
+8
+
+
+results suggest that, for post-training low-rank 
+compression, matching the logits of the original 
+model is a simple and effective alternative to pre­
+serving either the loss on the observed next token 
+or the predicted distribution.
+5   Limitations
+Firstly, our evaluation is limited to models in the 
+7–8B parameter range. Evaluating larger models 
+would provide stronger evidence that the observed 
+behavior of the different output-aware methods 
+persists at scale. Secondly, as in most post-training 
+SVD-based methods, each layer is compressed 
+using statistics collected from the original model, 
+so the errors introduced by previously compressed 
+layers are not taken into account. AA-SVD (Sinha 
+and Fleuret, 2026) mitigates this by combining 
+an activation-aware factorization with a gradient-
+based block-wise refinement on the activations 
+of the partially compressed network, at the cost 
+of no longer being training-free. Reducing cali­
+bration cost and estimator variance without sacri­
+ficing the full functional objective remains an 
+important direction for future work. Finally, the 
+complete functional norm is not specific to low-
+rank factorization. GPTQ (Frantar et al., 2023) and 
+SparseGPT (Frantar and Alistarh, 2023) minimize 
+‖Σ
+1
+2
+inputd𝑊‖
+𝐹
+, that is, the objective of Theorem 1 
+with Σgrad = Id. Substituting Σgrad yields an out­
+put-aware objective for quantization and pruning, 
+although the closed-form SVD solution no longer 
+applies and a dedicated solver is required, as in 
+YAQA (Tseng et al., 2026) for the KL objective.
+References
+Ali Abbasi, Chayne Thrash, Haoran Qin, Hamed Pir­
+siavash, and Soheil Kolouri. 2026. IO-SVD: Input-
+Output Whitened SVD for Adaptive-Rank LLM 
+Compression. arXiv: 2605.15626 [cs.LG].
+Shun-ichi Amari. 1998. Natural Gradient Works Effi­
+ciently in Learning. Neural Computation 10(2):251–
+276.
+Yonatan Bisk, Rowan Zellers, Ronan Le Bras, Jian­
+feng Gao, and Yejin Choi. 2020. PIQA: Reasoning 
+about Physical Commonsense in Natural Language. 
+Proceedings of the AAAI Conference on Artificial 
+Intelligence 34(05):7432–7439.
+Viktoriia A. Chekalina, Daniil Moskovskiy, Tatyana 
+Matveeva, Andrey Kuznetsov, and Evgeny Frolov. 
+2026. Scalable Kronecker-Factored Fisher Approxi­
+mation for Neural Network Parameter Sensitivity. In 
+Proceedings of the 43rd International Conference on 
+Machine Learning, pages 13381–13399.
+Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, 
+Ashish Sabharwal, Carissa Schoenick, and Oyvind 
+Tafjord. 2018. Think You Have Solved Question 
+Answering? Try ARC, the AI2 Reasoning Challenge. 
+arXiv: 1803.05457 [cs].
+Felix Dangel, Bálint Mucsányi, Tobias Weber, and 
+Runa Eschenhagen. 2025. Kronecker-Factored Ap­
+proximate Curvature (KFAC) From Scratch. arXiv: 
+2507.05127 [cs].
+Runa Eschenhagen, Alexander Immer, Richard E. 
+Turner, Frank Schneider, and Philipp Hennig. 
+2023. Kronecker-Factored Approximate Curvature 
+for Modern Neural Network Architectures. In Ad­
+vances in Neural Information Processing Systems.
+Elias Frantar and Dan Alistarh. 2023. SparseGPT: Mas­
+sive Language Models Can Be Accurately Pruned in 
+One-Shot. In Proceedings of the 40th International 
+Conference on Machine Learning, pages 10323–
+10337.
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and 
+Dan Alistarh. 2023. OPTQ: Accurate Quantization 
+for Generative Pre-Trained Transformers. In The 
+Eleventh International Conference on Learning Rep­
+resentations.
+Aaron Grattafiori et al. 2024. The Llama 3 Herd of 
+Models. arXiv: 2407.21783 [cs].
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. 2015. 
+Distilling the Knowledge in a Neural Network. 
+arXiv: 1503.02531 [stat].
+Yen-Chang Hsu, Ting Hua, Sung-En Chang, Qian 
+Lou, Yilin Shen, and Hongxia Jin. 2022. Language 
+Model Compression with Weighted Low-Rank Fac­
+torization. In The Tenth International Conference on 
+Learning Representations.
+Q. Huangfu and J. A. J. Hall. 2018. Parallelizing the 
+Dual Revised Simplex Method. Mathematical Pro­
+gramming Computation 10(1):119–142.
+Albert Q. Jiang, Alexandre Sablayrolles, Arthur Men­
+sch, Chris Bamford, Devendra Singh Chaplot, Diego 
+de las Casas, Florian Bressand, Gianna Lengyel, 
+Guillaume Lample, Lucile Saulnier, Lélio Renard 
+Lavaud, Marie-Anne Lachaux, Pierre Stock, Teven 
+Le Scao, Thibaut Lavril, Thomas Wang, Timothée 
+Lacroix, and William El Sayed. 2023. Mistral 7B. 
+arXiv: 2310.06825 [cs.CL].
+Alper Kalle, Théo Rudkiewicz, Mohamed Ouerfelli, 
+and Mohamed Tamaazousti. 2025. Distribution-
+Aware Tensor Decomposition for Compression of 
+Convolutional Neural Networks. In Advances in 
+Neural Information Processing Systems.
+9
+
+
+Jared Kaplan, Sam McCandlish, Tom Henighan, Tom 
+B. Brown, Benjamin Chess, Rewon Child, Scott 
+Gray, Alec Radford, Jeffrey Wu, and Dario Amodei. 
+2020. Scaling Laws for Neural Language Models. 
+arXiv: 2001.08361 [cs].
+Frederik Kunstner, Philipp Hennig, and Lukas Balles. 
+2019. Limitations of the Empirical Fisher Approxi­
+mation for Natural Gradient Descent. In Advances in 
+Neural Information Processing Systems.
+Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang, 
+Wei-Ming Chen, Wei-Chen Wang, Guangxuan Xiao, 
+Xingyu Dang, Chuang Gan, and Song Han. 2024. 
+AWQ: Activation-Aware Weight Quantization for 
+On-Device LLM Compression and Acceleration. 
+In Proceedings of Machine Learning and Systems, 
+pages 87–100.
+Xinyin Ma, Gongfan Fang, and Xinchao Wang. 2023. 
+LLM-Pruner: On the Structural Pruning of Large 
+Language Models. In Advances in Neural Informa­
+tion Processing Systems.
+Mitchell P. Marcus, Beatrice Santorini, and Mary Ann 
+Marcinkiewicz. 1993. Building a Large Annotated 
+Corpus of English: The Penn Treebank. Computa­
+tional Linguistics 19(2):313–330.
+James Martens and Roger Grosse. 2015. Optimizing 
+Neural Networks with Kronecker-Factored Approx­
+imate Curvature. In Proceedings of the 32nd Inter­
+national Conference on Machine Learning, pages 
+2408–2417.
+Stephen Merity, Caiming Xiong, James Bradbury, 
+and Richard Socher. 2017. Pointer Sentinel Mixture 
+Models. In The Fifth International Conference on 
+Learning Representations.
+Todor Mihaylov, Peter Clark, Tushar Khot, and Ashish 
+Sabharwal. 2018. Can a Suit of Armor Conduct 
+Electricity? A New Dataset for Open Book Question 
+Answering. In Proceedings of the 2018 Conference 
+on Empirical Methods in Natural Language Process­
+ing, pages 2381–2391, Brussels, Belgium.
+Colin Raffel, Noam Shazeer, Adam Roberts, Katherine 
+Lee, Sharan Narang, Michael Matena, Yanqi Zhou, 
+Wei Li, and Peter J. Liu. 2020. Exploring the Limits 
+of Transfer Learning with a Unified Text-to-Text 
+Transformer. Journal of Machine Learning Research 
+21(140):1–67.
+Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhaga­
+vatula, and Yejin Choi. 2021. WinoGrande: An 
+Adversarial Winograd Schema Challenge at Scale. 
+Communications of the ACM 64(9):99–106.
+Atul Kumar Sinha and François Fleuret. 2026. AA-
+SVD : Anchored and Adaptive SVD for Large 
+Language Model Compression. arXiv: 2604.02119 
+[cs.LG].
+Mingjie Sun, Zhuang Liu, Anna Bair, and J. Zico 
+Kolter. 2024. A Simple and Effective Pruning Ap­
+proach for Large Language Models. In The Twelfth 
+International Conference on Learning Representa­
+tions.
+Moritz Thoma, Maximilian Groezinger, Maximilian 
+Forstenhäusler, Emad Aghajanzadeh, Manoj Rohit 
+Vemparala, Christos Anagnostopoulos, Pierpaolo 
+Mori, Nael Fasfous, Alexander Frickenstein, Daniel 
+Mueller-Gritschneder, and Ulf Schlichtmann. 2026. 
+Advancing SVD-Based LLM Compression via 
+Layer-Wise Error Model Search. In Proceedings 
+of the 43rd International Conference on Machine 
+Learning, pages 120620–120653.
+Hugo Touvron et al. 2023. Llama 2: Open Foundation 
+and Fine-Tuned Chat Models. arXiv: 2307.09288 
+[cs].
+Albert Tseng, Zhaofeng Sun, and Christopher De Sa. 
+2026. Model-Preserving Adaptive Rounding. In Pro­
+ceedings of the 43rd International Conference on 
+Machine Learning, pages 122351–122370.
+Jingcun Wang, Yu-Guang Chen, Ing-Chao Lin, Bing 
+Li, and Grace Li Zhang. 2025a. Basis Sharing: 
+Cross-Layer Parameter Sharing for Large Language 
+Model Compression. In The Thirteenth International 
+Conference on Learning Representations.
+Qinsi Wang, Jinghan Ke, Masayoshi Tomizuka, Kurt 
+Keutzer, and Chenfeng Xu. 2025b. Dobi-SVD: Dif­
+ferentiable SVD for LLM Compression and Some 
+New Perspectives. In The Thirteenth International 
+Conference on Learning Representations.
+Xin Wang, Yu Zheng, Zhongwei Wan, and Mi 
+Zhang. 2025c. SVD-LLM: Truncation-Aware Singu­
+lar Value Decomposition for Large Language Model 
+Compression. In The Thirteenth International Con­
+ference on Learning Representations.
+Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao 
+Wu, Julien Demouth, and Song Han. 2023. 
+SmoothQuant: Accurate and Efficient Post-Training 
+Quantization for Large Language Models. In Pro­
+ceedings of the 40th International Conference on 
+Machine Learning, pages 38087–38099.
+An Yang et al. 2025. Qwen3 Technical Report. arXiv: 
+2505.09388 [cs.CL].
+Zhihang Yuan, Yuzhang Shang, Yue Song, Dawei 
+Yang, Qiang Wu, Yan Yan, and Guangyu Sun. 2023. 
+ASVD: Activation-Aware Singular Value Decompo­
+sition for Compressing Large Language Models. 
+arXiv: 2312.05821 [cs.CL].
+Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali 
+Farhadi, and Yejin Choi. 2019. HellaSwag: Can a 
+Machine Really Finish Your Sentence? In Proceed­
+ings of the 57th Annual Meeting of the Association 
+10
+
+
+for Computational Linguistics, pages 4791–4800, 
+Florence, Italy.
+Jeffrey Zhou, Tianjian Lu, Swaroop Mishra, Siddhartha 
+Brahma, Sujoy Basu, Yi Luan, Denny Zhou, and 
+Le Hou. 2023. Instruction-Following Evaluation 
+for Large Language Models. arXiv: 2311.07911 
+[cs.CL].
+11
+
+
+A Proof on Complete Functional Norm
+Theorem 1. With the notation introduced 
+in Section 2.1, let Σinput ≔𝔼𝑥∼𝒟︀[𝑎(𝑥)(𝑎(𝑥))⊤] 
+denote the input covariance and Σgrad ≔
+𝔼𝑥∼𝒟︀[(𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤𝜕𝑓𝑊
+𝜕𝑠(𝑥)] the Gram matrix of 
+the output Jacobians at the compressed layer. 
+Then:
+(i) Exact first-order expansion. Let 𝐺𝑊≔
+𝔼𝑥∼𝒟︀[(𝜕𝑓𝑊(𝑥)
+𝜕𝑊
+)
+⊤𝜕𝑓𝑊(𝑥)
+𝜕𝑊
+] ∈ℝ𝑛𝑠𝑛𝑎×𝑛𝑠𝑛𝑎. Then
+‖𝑓𝑊−𝑓̂𝑊‖ = ‖𝐺
+1
+2
+𝑊⃗d𝑊‖
+𝐹
+(5)
++ 𝑜(‖d𝑊‖𝐹).
+(ii) Kronecker-factored approximation. Under the 
+K-FAC structural approximation 𝐺𝑊≈Σinput ⊗
+Σgrad, the right-hand side of Equation 5 admits the 
+closed-form approximation
+‖𝐺
+1
+2
+𝑊⃗d𝑊‖
+𝐹
+≈‖Σ
+1
+2
+inputd𝑊Σ
+1
+2
+grad‖
+𝐹
+.
+(6)
+Proof. Step 1 (exact first-order expansion). Writ­
+ing the first-order Taylor development of 𝑓𝑊 
+around 𝑊,
+𝑓̂𝑊−𝑓𝑊= 𝜕𝑓𝑊
+𝜕𝑊⃗d𝑊+ 𝑜(‖d𝑊‖𝐹).
+(7)
+Taking norms and expanding the inner product 
+(full derivation in Appendix B.2),
+‖𝑓𝑊−𝑓̂𝑊‖
+2
+= ‖𝜕𝑓𝑊
+𝜕𝑊⃗d𝑊‖
+2
+𝐹
++ 𝑜(‖d𝑊‖2
+𝐹)
+(8)
+= (⃗d𝑊)
+⊤𝐺𝑊⃗d𝑊+ 𝑜(‖d𝑊‖2
+𝐹)
+(9)
+where 𝐺𝑊≔(𝜕𝑓𝑊
+𝜕𝑊)
+⊤𝜕𝑓𝑊
+𝜕𝑊. Taking square roots 
+yields Equation 5.
+Step 2 (K-FAC approximation). The matrix 𝐺𝑊 
+has size 𝑛𝑠𝑛𝑎× 𝑛𝑠𝑛𝑎 and is intractable to store 
+or factorize at LLM scale. We invoke the K-FAC 
+structural approximation (Dangel et al., 2025),
+𝐺𝑊≈Σinput ⊗Σgrad,
+(10)
+where 
+Σinput ≔𝔼𝑥∼𝒟︀(𝑎(𝑥)(𝑎(𝑥))⊤) 
+and 
+Σgrad ≔𝔼𝑥∼𝒟︀((𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤𝜕𝑓𝑊
+𝜕𝑠(𝑥)). This is a 
+structural approximation: see Remark 2.
+Combining 
+the 
+Kronecker 
+identities 
+(𝑋⊗𝑌)
+1
+2 = 𝑋
+1
+2 ⊗𝑌
+1
+2 and (𝑋⊗𝑌) vec(𝑍) =
+vec(𝑋𝑍𝑌⊤) with Equation 10 gives
+‖𝐺
+1
+2
+𝑊⃗d𝑊‖
+𝐹
+≈‖(Σinput ⊗Σgrad)
+1
+2⃗d𝑊‖
+𝐹
+(11)
+= ‖Σ
+1
+2
+inputd𝑊Σ
+1
+2
+grad‖
+𝐹
+,
+which is Equation 6.
+□
+Remark 2. The two approximation symbols 
+in Theorem 1 are not interchangeable. The re­
+mainder in Equation  5 is 𝑜(‖d𝑊‖𝐹) and van­
+ishes as d𝑊→0. The K-FAC step in Equa­
+tion  6, by contrast, replaces the full Gram 
+matrix 𝐺𝑊 by its Kronecker-factored approxi­
+mation; the resulting structural error 𝜀KFAC ≔
+‖𝐺𝑊−Σinput ⊗Σgrad‖
+𝐹 is independent of d𝑊 
+and does not vanish in any limit. We adopt the 
+K-FAC approximation because it admits a closed-
+form SVD solution and has been empirically vali­
+dated as a tight approximation of the layer-wise 
+curvature for fully-connected layers (Dangel et al., 
+2025; Eschenhagen et al., 2023); we do not claim 
+it is asymptotically tight in d𝑊.
+B Reconstruction Error
+The first idea to find a good ̂ 𝑊 from 𝑊 is 
+to minimize ‖̂𝑊−𝑊‖
+𝐹 which can be done by 
+computing the SVD of 𝑊 and keeping the top 𝑘 
+singular values. However, this does not take into 
+account the effect of the change in weight on the 
+loss. Hence, we can aim instead to minimize the 
+change in loss. Writing d𝑊=̂ 𝑊−𝑊 and ⃗d𝑊 
+the vectorization of d𝑊 we have the following 
+first-order Taylor expansion of the loss around 𝑊:
+ℒ︀(𝑓̂𝑊) −ℒ︀(𝑓𝑊)
+(12)
+= ⟨∇𝑊ℒ︀(𝑓𝑊),⃗d𝑊⟩
+2 + 𝑜(‖d𝑊‖𝐹)
+This suggests choosing ̂𝑊 in order to minimize 
+⟨∇𝑊ℒ︀(𝑓𝑊),⃗d𝑊⟩. However this would lead to 
+only approximate 𝑓𝑊 on the correct label and does 
+not give a rich feedback. As shown for Knowledge 
+distillation (Hinton et al., 2015), it is better to copy 
+the full distribution and to have a richer feedback. 
+In addition, as we suppose that 𝑓𝑊 is a local mini­
+mizer (as it is an already trained function), we can 
+expect that ∇𝑊ℒ︀(𝑓𝑊) ≈0 and that the gradient 
+information is limited.
+Hence we can either directly minimize the func­
+tional distance between the output of 𝑓̂𝑊 and 𝑓𝑊:
+‖𝑓𝑊−𝑓̂𝑊‖
+2
+(13)
+12
+
+
+= 𝔼𝑥∼𝒟︀(‖𝑓𝑊(𝑥) −𝑓̂𝑊(𝑥)‖
+2
+𝐹)
+or minimize the expected 𝖪𝖫 divergence between 
+the output of 𝑓̂𝑊 and 𝑓𝑊:
+KL(𝑓𝑊, 𝑓̂𝑊)
+(14)
+≔𝔼𝑥∼𝒟︀(𝖪𝖫(Softmax(𝑓𝑊(𝑥)),
+Softmax(𝑓̂𝑊(𝑥))))
+two objectives that capture the full output distrib­
+ution and not only the value at the correct label.
+We show now how we can optimize those objec­
+tives efficiently.
+B.1 Norm Optimization
+What we can show is that minimizing Equation 12, 
+Equation 14 or Equation 13 can be done with 
+similar techniques. Each of those objectives can be 
+approximated by a quadratic form of ⃗d𝑊 with a 
+curvature matrix that can be approximated using 
+the Kronecker-factored approximation (Dangel et 
+al., 2025) as a Kronecker product of two matrices 
+𝐶input and 𝐶grad.
+B.2 Hilbertian Norm Minimization
+Writing the first order development of 𝑓𝑊 around 
+𝑊 we have:
+𝑓̂𝑊−𝑓𝑊= 𝜕𝑓𝑊
+𝜕𝑊⃗d𝑊+ 𝑜(‖d𝑊‖𝐹) (15)
+Hence:
+‖𝑓𝑊−𝑓̂𝑊‖
+2 = ‖𝜕𝑓𝑊
+𝜕𝑊⃗d𝑊‖
+2
+(16)
++⟨𝜕𝑓𝑊
+𝜕𝑊⃗d𝑊, 𝑜(‖d𝑊‖𝐹)⟩+ 𝑜(‖d𝑊‖𝐹)2
+= ‖𝜕𝑓𝑊
+𝜕𝑊⃗d𝑊‖
+2
+(17)
++⟨𝜕𝑓𝑊
+𝜕𝑊, 𝑜(‖d𝑊‖𝐹)⃗d𝑊⊤⟩+ 𝑜(‖d𝑊‖2
+𝐹)
+=
+‖
+((𝜕𝑓𝑊
+𝜕𝑊)
+⊤𝜕𝑓𝑊
+𝜕𝑊)
+1
+2⃗
+d𝑊
+‖
+2
+𝐹
+(18)
++𝑜(‖d𝑊‖2
+𝐹)
+Then taking the square-root we have:
+‖𝑓𝑊−𝑓̂𝑊‖ =
+‖
+((𝜕𝑓𝑊
+𝜕𝑊)
+⊤𝜕𝑓𝑊
+𝜕𝑊)
+1
+2⃗
+d𝑊
+‖𝐹
+(19)
++𝑜(‖d𝑊‖𝐹)
+This is still expensive to compute, as for fully-
+connected layers, 𝐺𝑊≔(𝜕𝑓𝑊
+𝜕𝑊)
+⊤𝜕𝑓𝑊
+𝜕𝑊 is a matrix 
+of size 𝑛𝑠𝑛𝑎× 𝑛𝑠𝑛𝑎. To further reduce the com­
+putational cost, we can use the Kronecker-factored 
+approximation (Dangel et al., 2025) to approx­
+imate 𝐺𝑊 by the Kronecker product of two ma­
+trices Σinput ≔𝔼𝑥∼𝒟︀(𝑎(𝑥)(𝑎(𝑥))⊤) and Σgrad ≔
+𝔼𝑥∼𝒟︀((𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤𝜕𝑓𝑊
+𝜕𝑠(𝑥)) : 𝐺𝑊≈Σinput ⊗
+Σgrad.
+B.3 Direct Loss Minimization
+We can minimize the absolute value as we can 
+suppose that we won’t get a lower loss after com­
+pression. Rewriting the objective:
+|⟨∇𝑊ℒ︀(𝑓𝑊),⃗d𝑊⟩
+2|
+(20)
+= ‖∇𝑊ℒ︀(𝑓𝑊)⊤⃗d𝑊‖
+𝐹
+= ‖(∇𝑊ℒ︀(𝑓𝑊)(∇𝑊ℒ︀(𝑓𝑊))⊤)
+1
+2⃗d𝑊‖
+𝐹
+B.4 KL Minimization
+A classical result in information theory is that the 
+change in 𝖪𝖫 divergence can be approximated by 
+a quadratic form of the Fisher information matrix 
+of the distribution 𝑓𝑊(𝑥) with respect to the para­
+meters 𝑊 noted 𝐹𝑊(𝑥):
+KL(Softmax(𝑓𝑊(𝑥)), Softmax(𝑓̂𝑊(𝑥)))
+= 1
+2(⃗d𝑊)
+⊤𝐹𝑊(𝑥)⃗d𝑊+ 𝑜(‖d𝑊‖2
+𝐹) (21)
+where the Fisher information matrix is defined for 
+𝑝𝑊(𝑥) ≔Softmax(𝑓𝑊(𝑥)) the label distribution 
+predicted by the model parameterized by 𝑊 as:
+𝐹𝑊(𝑥) = 𝔼𝑦∼𝑝𝑊(𝑥)[∇𝑊log 𝑝𝑊(𝑦|𝑥) ×
+× (∇𝑊log 𝑝𝑊(𝑦|𝑥))⊤].
+(22)
+Hence taking the expectation over the data distri­
+bution, we have with 𝐹𝑊≔𝔼𝑥∼𝒟︀(𝐹𝑊(𝑥))
+KL(𝑓𝑊, 𝑓̂𝑊)
+(23)
+13
+
+
+= 1
+2(⃗d𝑊)
+⊤𝐹𝑊⃗d𝑊+ 𝑜(‖d𝑊‖2
+𝐹)
+≈1
+2‖𝐹
+1
+2
+𝑊⃗d𝑊‖
+2
+𝐹
+and as shown by Dangel et al. (2025), 𝐹𝑊 can 
+be approximated by the Kronecker product of two 
+matrices Σinput and 𝐹𝑠: 𝐹𝑊≈Σinput ⊗𝐹𝑠 where 
+𝐹𝑠 is the expected Fisher information matrix of the 
+distribution 𝑓𝑊(𝑥) with respect to values 𝑠(𝑥).
+If we note 𝑝𝑊(𝑥) ≔Softmax(𝑓𝑊(𝑥)) we 
+have:
+𝐹𝑠= 𝔼𝑥∼𝒟︀[𝐹𝑠(𝑥)]
+(24)
+= 𝔼𝑥∼𝒟︀[𝔼𝑦∼𝑝𝑊(𝑥)[∇𝑠(𝑥) log 𝑝𝑊(𝑦|𝑥) ×
+× (∇𝑠(𝑥) log 𝑝𝑊(𝑦|𝑥))
+⊤]]
+(25)
+B.4.1 Optimization of the Quadratic Forms
+All of above objectives can be formulated as min­
+imizing ‖𝐶
+1
+2⃗d𝑊‖
+𝐹 where 𝐶 is a conditioning 
+matrix that can be approximated by the Kronecker 
+product of two matrices 𝐶input and 𝐶grad. Using the 
+properties of the Kronecker product, (𝑋⊗𝑌)
+1
+2 =
+𝑋
+1
+2 ⊗𝑌
+1
+2 and (𝑋⊗𝑌)vec(𝑍) = vec(𝑋𝑍𝑌⊤) 
+(where vec is the row-wise vectorization), we 
+have:
+𝑑(𝑓𝑊, 𝑓̂𝑊) ≈‖(𝐶input ⊗𝐶grad)
+1
+2⃗d𝑊‖
+𝐹
+= ‖𝐶
+1
+2
+inputd𝑊𝐶
+1
+2
+grad‖
+𝐹
+(26)
+This final optimization problem can be solved effi­
+ciently in closed-form using the SVD.
+Method
+𝐶input
+𝐶grad
+Empirical Fisher curvature 
+(Chekalina et al., 2026)
+Σinput
+𝐸𝑠
+KL curvature
+Σinput
+𝐹𝑠
+L2 curvature
+Σinput
+Σgrad
+Table 9: Kronecker-factored curvatures of the output-
+aware objectives. Each objective weights the approxi­
+mation error of 𝑊 by 𝐶input ⊗𝐶grad. The input factor 
+𝐶input = Σinput is common to all methods, which differ 
+only in the output factor 𝐶grad.
+C Links between the different curvature 
+matrices
+C.1 Fisher and Empirical Fisher
+The empirical Fisher matrix is called “empirical” 
+because it evaluates the gradient at the observed 
+label instead of taking the expectation over the pre­
+dictive distribution of the model, as the true Fisher 
+matrix does. The full Fisher matrix is defined as:
+𝐹𝑊(𝑥) = 𝔼𝑦∼𝑝𝑊(𝑥)[∇𝑊log 𝑝𝑊(𝑦| 𝑥) ×
+× (∇𝑊log 𝑝𝑊(𝑦| 𝑥))⊤]
+(27)
+a common approximation is to replace the expec­
+tation by the value at the correct label 𝑦(𝑥). This 
+is a logical choice as the correct label is the most 
+important one for the loss.
+If we approximate 𝑝𝑊(𝑥) by a Dirac distribu­
+tion on the correct label 𝛿(𝑦(𝑥)), we have:
+𝐹𝑊(𝑥) ≈𝔼𝑦∼𝛿(𝑦(𝑥))[∇𝑊log 𝑝𝑊(𝑦| 𝑥) ×
+× (∇𝑊log 𝑝𝑊(𝑦| 𝑥))⊤]
+(28)
+= ∇𝑊log 𝑝𝑊(𝑦(𝑥) | 𝑥) ×
+× (∇𝑊log 𝑝𝑊(𝑦(𝑥) | 𝑥))⊤(29)
+As 
+the 
+cross-entropy 
+loss 
+is 
+𝓁︀(𝑥, 𝑦) =
+−log(𝑝𝑊(𝑦(𝑥) | 𝑥)) + constant, where 𝑦(𝑥) 
+denote the label of 𝑥, we have:
+= ∇𝑊𝓁︀(𝑓𝑊(𝑥, 𝑦(𝑥)))(∇𝑊𝓁︀(𝑓𝑊(𝑥, 𝑦(𝑥))))⊤)
+≕𝐸𝑊(𝑥)
+(30)
+𝐸 is called the empirical Fisher. Similar to the 
+True Fisher, it can be approximated by a Kronecker 
+product of two matrices:
+𝐸𝑊≈Σinput ⊗𝐸𝑠
+(31)
+C.2 Links in the 𝐶grad Computations
+All the 𝐶grad can be defined with a similar struc­
+ture:
+Σgrad = 𝔼𝑥∼𝒟︀((𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤𝜕𝑓𝑊
+𝜕𝑠(𝑥)) (32)
+For the Fisher using the chain rule (see Dangel et 
+al. (2025) for more details) we have:
+𝐹𝑠= 𝔼𝑥∼𝒟︀[𝔼𝑦∼𝑝𝑊(𝑥)[∇𝑠(𝑥) log 𝑝𝑊(𝑦|𝑥) ×
+14
+
+
+× (∇𝑠(𝑥) log 𝑝𝑊(𝑦|𝑥))
+⊤]]
+(33)
+= 𝔼𝑥∼𝒟︀((𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤
+[diag(𝑝𝑊(𝑥))
+−𝑝𝑊(𝑥)𝑝𝑊(𝑥)⊤]𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+(34)
+The same trick can be applied to the empirical 
+Fisher:
+𝐸𝑠= 𝔼𝑥∼𝒟︀[∇𝑠ℒ︀(𝑓)(𝑥)∇𝑠ℒ︀(𝑓)(𝑥)⊤] (35)
+= 𝔼𝑥∼𝒟︀[(𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤(𝑝𝑊(𝑥) −𝑒𝑦)
+× (𝑝𝑊(𝑥) −𝑒𝑦)
+⊤(𝜕𝑓𝑊
+𝜕𝑠(𝑥))]
+(36)
+So all methods can be formulated as:
+𝐶grad = 𝔼𝑥∼𝒟︀((𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤
+𝒦︀(𝑥, 𝑦)𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+(37)
+with:
+Method
+𝒦︀(𝑥, 𝑦)
+Σgrad
+(𝘓2 norm)
+𝐼
+𝐸𝑠 
+(Empirical 
+Fisher)
+(𝑝𝑊(𝑥) −𝑒𝑦)(𝑝𝑊(𝑥) −𝑒𝑦)
+⊤
+𝐹𝑠
+(True Fisher)
+diag(𝑝𝑊(𝑥)) −𝑝𝑊(𝑥)𝑝𝑊(𝑥)⊤
+Table 10: Output-space kernel 𝒦︀(𝑥, 𝑦) inducing 𝐶grad.
+D Computing the Curvature Matrix
+The calibration set 𝒳︀= {𝑥𝑛}𝑁
+𝑛=1 consists of 𝑁 
+token sequences, with sequence 𝑥𝑛 of length 𝑇. 
+The total number of token positions is 𝑁tok ≔
+𝑁𝑇. For position 𝑡 in sequence 𝑛, the forward map 
+decomposes as
+𝑥𝑛⟼𝑎𝑛,𝑡∈ℝ𝑛𝑎⟼
+L𝑊𝑠𝑛,𝑡∈ℝ𝑛𝑠⟼
+𝑞
+𝑓𝑛,𝑡∈ℝ𝑉,
+(38)
+where 𝑎𝑛,𝑡 is the input of the layer L𝑊: 𝑎↦
+𝑊⊤𝑎 at position 𝑡, 𝑠𝑛,𝑡 is its output, and 𝑞 denotes 
+the rest of the network up to the logits 𝑓𝑛,𝑡. We 
+denote by ℎ𝑛,𝑡∈ℝ𝐷 the input of the LM head, 
+i.e. the last hidden state produced by 𝑞 before the 
+linear projection to the vocabulary. The LM head 
+is itself linear,
+𝑓𝑛,𝑡= 𝑊𝑈ℎ𝑛,𝑡,
+𝑊𝑈∈ℝ𝑉×𝐷,
+(39)
+where 𝑊𝑈 denotes the LM head weight.
+The matrix Σgrad ∈ℝ𝑛𝑠×𝑛𝑠 is defined as
+Σgrad ≔𝔼𝑥∼𝒟︀((𝜕𝑓𝑊
+𝜕𝑠(𝑥))
+⊤𝜕𝑓𝑊
+𝜕𝑠(𝑥)).(40)
+For sequence inputs, the expectation in Equa­
+tion 40 expands as a sum over all (𝑡, 𝑡′) pairs with 
+𝑡′ ≥𝑡, the causal constraint 𝜕𝑓𝑛,𝑡′/𝜕𝑠𝑛,𝑡= 0 for 
+𝑡′ < 𝑡 removing the remainder:
+Σgrad =
+1
+𝑁tok
+∑
+𝑁
+𝑛=1
+∑
+𝑇
+𝑡=1
+∑
+𝑇
+𝑡′=𝑡
+(𝐽𝑛,𝑡,𝑡′)
+⊤𝐽𝑛,𝑡,𝑡′,(41)
+with
+𝐽𝑛,𝑡,𝑡′ ≔𝜕𝑓𝑛,𝑡′
+𝜕𝑠𝑛,𝑡
+∈ℝ𝑉×𝑛𝑠.
+Its direct evaluation is intractable: reverse-mode 
+differentiation delivers one row of 𝐽𝑛,𝑡,𝑡′ per back­
+ward pass and isolates one output position 𝑡′ per 
+cotangent assignment, so Equation 41 costs 𝑇×
+𝑉 backward passes per sequence, which is 6.6 ×
+107 for Llama 2-7B at 𝑇= 2048.
+This cost is the product of two independent 
+axes: the vocabulary index, of size 𝑉, and the out­
+put-position index, of size 𝑇. We remove the first 
+exactly, down to the hidden size 𝐷, by absorbing 
+the LM head into a Gram matrix (Appendix D.2); 
+we then reduce both remaining axes to a single 
+user-chosen budget 𝐾 by two applications of one 
+randomization principle, stated next. The resulting 
+estimator costs 𝐾 backward passes per sequence, 
+independently of 𝑉 and 𝑇, and is unbiased for 
+Equation 41.
+D.1 A Rademacher Annihilation Lemma
+Both axes are removed by the same mechanism: a 
+random signed superposition, whose second mo­
+ment retains the diagonal terms of a sum of Gram 
+matrices and annihilates the cross terms in expec­
+tation.
+Lemma 3. Let 𝐴1, …, 𝐴𝑚∈ℝ𝑝×𝑞 and let 
+𝜀1, …, 𝜀𝑚 be i.i.d. Rademacher variables, ℙ[𝜀𝑖=
+±1] = 1/2. Then
+𝔼𝜀
+[
+(∑
+𝑚
+𝑖=1
+𝜀𝑖𝐴𝑖)
+⊤
+(∑
+𝑚
+𝑖=1
+𝜀𝑖𝐴𝑖)
+]
+= ∑
+𝑚
+𝑖=1
+(𝐴𝑖)⊤𝐴𝑖.
+(42)
+Proof. 
+Expanding 
+the 
+product 
+gives 
+∑𝑖,𝑖′ 𝜀𝑖𝜀𝑖′(𝐴𝑖)⊤𝐴𝑖′. Since the signs are indepen­
+dent and centred, 𝔼𝜀[𝜀𝑖𝜀𝑖′] = 𝛿𝑖𝑖′, which annihi­
+15
+
+
+lates every 𝑖≠𝑖′ term and preserves the 𝑚 diag­
+onal terms.
+□
+The left-hand side of Equation 42 is computed 
+from the single superposed matrix ∑𝑖𝜀𝑖𝐴𝑖, 
+whereas the right-hand side names 𝑚 separate 
+matrices. Whenever the index 𝑖 is one that reverse-
+mode differentiation charges a backward pass for, 
+Lemma 3 converts a cost of 𝑚 into a cost of one, 
+at the price of a variance that we quantify in 
+Appendix D.3. We apply it twice: with 𝑖 ranging 
+over the vocabulary and with 𝑖 ranging over output 
+positions (Appendix D.3).
+D.2 Eliminating the Vocabulary Dimension
+The chain rule applied to the LM head 𝑓𝑛,𝑡′ =
+𝑊𝑈ℎ𝑛,𝑡′ gives
+𝐽𝑛,𝑡,𝑡′ = 𝑊𝑈𝐻𝑛,𝑡,𝑡′,
+(43)
+with 𝐻𝑛,𝑡,𝑡′ ≔
+𝜕ℎ𝑛,𝑡′
+𝜕𝑠𝑛,𝑡∈ℝ𝐷×𝑛𝑠, so that 𝑊𝑈 fac­
+tors out of every summand of Equation 41:
+Σgrad =
+1
+𝑁tok
+∑
+𝑛,𝑡
+∑
+𝑇
+𝑡′=𝑡
+(𝐻𝑛,𝑡,𝑡′)
+⊤𝑀𝐺𝐻𝑛,𝑡,𝑡′, (44)
+where 𝑀𝐺≔𝑊⊤
+𝑈𝑊𝑈∈ℝ𝐷×𝐷. The vocabulary 
+dimension is absorbed once and for all into the 
+head Gram matrix 𝑀𝐺, which is precomputed at 
+negligible cost.
+The matrix 𝑀𝐺 is symmetric positive semi-
+definite, so it admits the spectral decomposition
+𝑀𝐺= ∑
+𝐷
+𝑗=1
+𝑢𝑗(𝑢𝑗)
+⊤,
+𝑢𝑗≔√𝜆𝑗𝑣𝑗, (45)
+where (𝜆𝑗, 𝑣𝑗)
+𝐷
+𝑗=1 are the eigenpairs of 𝑀𝐺. Sub­
+stituting Equation 45 into Equation 44 gives
+Σgrad =
+1
+𝑁tok
+∑
+𝑛,𝑡,𝑡′
+∑
+𝐷
+𝑗=1
+(𝐻𝑛,𝑡,𝑡′)
+⊤𝑢𝑗(𝑢𝑗)
+⊤𝐻𝑛,𝑡,𝑡′
+=
+1
+𝑁tok
+∑
+𝑁
+𝑛=1
+∑
+𝐷
+𝑗=1
+∑
+𝑇
+𝑡=1
+∑
+𝑇
+𝑡′=𝑡
+(𝑔𝑛,𝑡,𝑡′,𝑗)
+⊤𝑔𝑛,𝑡,𝑡′,𝑗,
+(46)
+where
+𝑔𝑛,𝑡,𝑡′,𝑗≔(𝑢𝑗)
+⊤𝐻𝑛,𝑡,𝑡′
+(47)
+=
+𝜕((𝑢𝑗)
+⊤ℎ𝑛,𝑡′)
+𝜕𝑠𝑛,𝑡
+∈ℝ1×𝑛𝑠
+is the derivative at 𝑠𝑛,𝑡 of the scalar (𝑢𝑗)
+⊤ℎ𝑛,𝑡′, 
+obtained by placing the cotangent 𝑢𝑗 at the LM-
+head input of the single output position 𝑡′.
+The reduction is exact and lowers the cost per 
+output position from 𝑉 to 𝐷 backward passes, 
+a factor 𝑉/𝐷≈8 for Llama 2-7B and ≈31 for 
+Llama 3-8B. The eigenbasis (𝑢𝑗)
+𝐷
+𝑗=1 makes the 𝐷 
+required cotangent directions explicit, one back­
+ward pass each, and Equation 46 is the form from 
+which the estimator of Appendix D.3 is built.
+D.3 The broadcast estimator
+Reducing the Backward Passes. The factor 𝐷 is 
+nonetheless the hidden size of the model, and is 
+the dominant term in the calibration budget. We 
+reduce it to a user-chosen 𝐾≤𝐷 by applying 
+Lemma 3 along the vocabulary index. To this end 
+we use, in place of the spectral decomposition 
+Equation 45, the row decomposition of the same 
+matrix 𝑀𝐺= ∑𝑉
+𝑣=1 𝑤𝑣(𝑤𝑣)⊤ with 𝑤⊤
+𝑣 the 𝑣-th 
+row of 𝑊𝑈. Draw a Rademacher matrix Ψ ∈
+{±1}𝑉×𝐾 and set 𝑍≔𝑊⊤
+𝑈Ψ ∈ℝ𝐷×𝐾, such that
+𝑧𝑘≔𝑊⊤
+𝑈𝜓𝑘= ∑
+𝑉
+𝑣=1
+Ψ𝑣𝑘𝑤𝑣,
+(48)
+with 𝜓𝑘 the 𝑘-th column of Ψ. Lemma 3 applied 
+with 𝐴𝑣= (𝑤𝑣)⊤ yields, for each column inde­
+pendently,
+𝔼Ψ[𝑧𝑘(𝑧𝑘)⊤] = ∑
+𝑉
+𝑣=1
+𝑤𝑣(𝑤𝑣)⊤= 𝑀𝐺,
+(49)
+hence
+1
+𝐾𝔼Ψ[𝑍𝑍⊤] = 𝑀𝐺.
+(50)
+The 𝐾 columns of 𝑍 replace the 𝐷 eigendirections 
+𝑢𝑗 of Equation 45 as cotangent directions.
+Eliminating the Output-Position Dimension. 
+Writing 𝑔𝑛,𝑡,𝑡′,𝑘≔(𝑧𝑘)⊤𝐻𝑛,𝑡,𝑡′ for the projected 
+gradient of Equation 47 along the direction 𝑧𝑘, a 
+single backward pass differentiates a scalar that 
+has already been summed over output positions: 
+seeding the cotangent 𝑧𝑘 at every LM-head input 
+ℎ𝑛,𝑡′ returns ∑𝑡′≥𝑡𝑔𝑛,𝑡,𝑡′,𝑘 for all input positions 
+𝑡 at once. Squaring this quantity aggregates the 
+displacements of distinct output positions before 
+taking the norm, which is not the summand of 
+Equation  46. Isolating one output position per 
+backward pass restores it, at a cost of 𝑇 passes per 
+direction.
+We instead weight each output position by an 
+independent random sign. Let 𝜀
+(𝑘)
+𝑛,𝑡′ ∈{±1} be 
+i.i.d. Rademacher variables over (𝑛, 𝑡′, 𝑘), drawn 
+independently of Ψ, and consider the estimator
+16
+
+
+̃Σgrad ≔
+1
+𝑁tok𝐾∑
+𝑁
+𝑛=1
+∑
+𝐾
+𝑘=1
+∑
+𝑇
+𝑡=1
+(̃𝑔𝑛,𝑡,𝑘)
+⊤̃𝑔𝑛,𝑡,𝑘, (51)
+with̃
+𝑔𝑛,𝑡,𝑘≔∑
+𝑇
+𝑡′=𝑡
+𝜀
+(𝑘)
+𝑛,𝑡′𝑔𝑛,𝑡,𝑡′,𝑘∈ℝ1×𝑛𝑠.(52)
+The vector ̃𝑔𝑛,𝑡,𝑘 is the derivative at 𝑠𝑛,𝑡 of the 
+signed projected scalar ∑𝑡′ 𝜀
+(𝑘)
+𝑛,𝑡′(𝑧𝑘)⊤ℎ𝑛,𝑡′, so it 
+is still obtained for all 𝑡 in one backward pass: the 
+signs change the cotangent placed at each position, 
+not the number of traversals of the computation 
+graph. Per sequence the cost is one forward pass 
+and 𝐾 backward passes, independent of both 𝑉 
+and 𝑇.
+Applying Lemma 3 along the output-position 
+index annihilates the cross-position terms 𝑡′ ≠
+𝑡″ in expectation and preserves the diagonal, so 
+each summand of Equation 51 is unbiased for the 
+corresponding summand of Equation 46 along the 
+direction 𝑧𝑘.
+Proposition 4. Conditionally on the calibration 
+set, 𝔼Ψ,𝜀[̃Σgrad] = Σgrad entrywise, with Σgrad as 
+in Equation 41. Moreover ̃Σgrad ⪰0 in every real­
+ization of (Ψ, 𝜀).
+Proof. Fix (𝑛, 𝑡) and 𝑘. Conditioning on Ψ and 
+taking the expectation over 𝜀(𝑘) first, Lemma 3 
+with 𝐴𝑡′ = 𝑔𝑛,𝑡,𝑡′,𝑘 gives 𝔼𝜀[(̃𝑔𝑛,𝑡,𝑘)
+⊤̃𝑔𝑛,𝑡,𝑘] =
+∑𝑡′≥𝑡(𝐻𝑛,𝑡,𝑡′)
+⊤𝑧𝑘𝑧⊤
+𝑘𝐻𝑛,𝑡,𝑡′. Taking the expecta­
+tion over Ψ and applying Equation 50 replaces 
+𝑧𝑘𝑧⊤
+𝑘 by 𝑀𝐺, which is Equation 44 term by term; 
+the two randomizations commute because Ψ and 
+𝜀 are independent. Positive semidefiniteness is im­
+mediate from Equation 51, every summand being 
+an outer product of a real row vector.
+□
+The uniform seed does not admit the same state­
+ment. Writing ̂Σgrad for Equation 51 with 𝜀
+(𝑘)
+𝑛,𝑡′ ≡
+1, and
+𝑆
+(𝑘)
+𝑛,𝑡′,𝑡″ ≔∑
+𝑇
+𝑡=1
+((𝑔𝑛,𝑡,𝑡′,𝑘)
+⊤𝑔𝑛,𝑡,𝑡″,𝑘
++(𝑔𝑛,𝑡,𝑡″,𝑘)
+⊤𝑔𝑛,𝑡,𝑡′,𝑘) ∈ℝ𝑛𝑠×𝑛𝑠
+(53)
+for the symmetrized contribution of the output-
+position pair 𝑡′ < 𝑡″, the two estimators differ by 
+a term that no choice of budget removes.
+Proposition 5. For every realization of Ψ,̂
+Σgrad = 𝔼𝜀[̃Σgrad] +
+1
+𝑁tok𝐾∑
+𝑁
+𝑛=1
+∑
+𝐾
+𝑘=1
+∑
+𝑡′<𝑡″
+𝑆
+(𝑘)
+𝑛,𝑡′,𝑡″,
+(54)
+and the second term is deterministic given the 
+calibration set and the probes.
+Construction
+Vocabulary 
+axis
+Backward 
+passes
+Direct 
+evalua­
+tion of Equa­
+tion 41
+𝑉 exact
+𝑇𝑉 = 6.6 × 107
+Head-Gram 
+spectral, Equa­
+tion 46
+𝐷 exact
+𝑇𝐷 = 8.4 × 106̃
+Σgrad, 
+Equa­
+tion 51
+𝐾 probes
+𝐾 = 64
+Table 11: Calibration cost per sequence, in backward 
+passes, for the constructions of Appendix D. Numerical 
+column instantiated for Llama 2-7B (𝑉= 32000, 𝐷=
+4096, 𝑇= 2048) with 𝐾= 64.
+Proof. 
+Setting 
+all 
+signs 
+to 
+one 
+in 
+Equation 
+51 
+gives 
+(̃𝑔𝑛,𝑡,𝑘)
+⊤̃𝑔𝑛,𝑡,𝑘=
+∑𝑡′,𝑡″ (𝑔𝑛,𝑡,𝑡′,𝑘)
+⊤𝑔𝑛,𝑡,𝑡″,𝑘. Splitting the double 
+sum into its diagonal 𝑡′ = 𝑡″ and its off-diagonal 
+part, and pairing (𝑡′, 𝑡″) with (𝑡″, 𝑡′) in the latter, 
+gives Equation 54 with the diagonal part equal to 
+𝔼𝜀[̃Σgrad] by Lemma 3. No sign variable appears 
+in the remainder.
+□
+The second term of Equation 54 is an average over 
+the 𝑁 calibration sequences of the cross-position 
+blocks Equation  53. It does not decrease with 
+the number of sequences or with the number of 
+probes, and vanishes only if those blocks cancel 
+on average.
+As shown in Table 11, the proposed estimator ̃
+Σgrad reduces the per-sequence calibration cost 
+for Llama 2-7B from 𝑇𝑉≈6.6 × 107 backward 
+passes for direct evaluation to 𝐾= 64, a reduction 
+of about six orders of magnitude. On a single H200 
+GPU, the full Complete-SVD pipeline takes about 
+80 minutes for both Llama 3-8B and Mistral-7B 
+(Table  12), most of which is spent estimating 
+Σgrad; since Σinput and Σgrad do not depend on the 
+target rank, this cost is incurred once per model 
+Model
+Σinput
+Σgrad
+SVD
+Total
+Llama 3-8B 12 min 64 min 5 min ∼ 80 min
+Mistral-7B
+12 min 61 min 5 min ∼ 80 min
+Table  12:  Per-stage wall-clock cost of the Com­
+plete-SVD compression pipeline on Llama 3-8B and 
+Mistral-7B on a single H200 GPU: the input covariance 
+estimation (Σinput), the Gram matrix of the output 
+Jacobians estimation (Σgrad) and SVD computation. 
+Reported with 256 calibration samples of length 2048.
+17
+
+
+CR
+Σgrad (exact)̂
+Σgrad̃
+Σgrad
+0.90
+23.4
+23.8
+23.6
+0.85
+25.6
+26.2
+25.9
+0.80
+29.0
+29.8
+29.6
+Table 13:  WikiText-2 perplexity of Pythia-410m com­
+pressed with the exact output-Jacobian Gram matrix 
+Σgrad of Equation  41, with uniform seed estimator ̂
+Σgrad, and with the proposed estimator ̃Σgrad of Equa­
+tion  51 computed each with 128 samples and 128 
+sequence length. The uncompressed model attains a 
+perplexity of 15.83. Lower is better.
+and calibration set and is shared across all com­
+pression ratios.
+D.4 Validation Against the Exact Reference
+At reduced scale Equation  46 is directly com­
+putable, so the estimator can be validated end 
+to end. Table 13 compares against this reference 
+both ̃Σgrad and the broadcast construction ̂Σgrad, 
+obtained from Equation 51 by replacing the ran­
+dom signs with 𝜀
+(𝑘)
+𝑛,𝑡′ ≡1.
+As shown in Table 13, the exact reference is 
+the best perplexity attainable under this weighting 
+and both estimators sit above it. Relative to ̂Σgrad, 
+the proposed estimator ̃Σgrad closes the gap to the 
+reference at each compression ratio.
+D.5 Extension to a Tractable Fisher Matrix Es­
+timator
+The construction of Appendix D extends to the 
+true Fisher matrix of the model, obtained by re­
+placing the identity weighting of Equation 41 with 
+the curvature of the predictive distribution. Write 
+𝑝𝑛,𝑡′ ≔Softmax(𝑓𝑛,𝑡′) ∈ℝ𝑉 for the predictive 
+distribution at output position 𝑡′ of sequence 𝑛, 
+and
+𝐶𝑛,𝑡′ ≔diag(𝑝𝑛,𝑡′) −𝑝𝑛,𝑡′(𝑝𝑛,𝑡′)
+⊤∈ℝ𝑉×𝑉
+(55)
+for the Hessian of the negative log-likelihood with 
+respect to the logits, evaluated at 𝑓𝑛,𝑡′. Taking the 
+contexts from the calibration set and the labels 
+from the model itself, the score of the sequence 
+log-likelihood decomposes over output positions, 
+and the resulting Fisher matrix at the layer pre-
+activation is
+𝐹𝑠=
+1
+𝑁tok
+∑
+𝑁
+𝑛=1
+∑
+𝑇
+𝑡=1
+∑
+𝑇
+𝑡′=𝑡
+(𝐽𝑛,𝑡,𝑡′)
+⊤𝐶𝑛,𝑡′𝐽𝑛,𝑡,𝑡′,
+(56)
+with 𝐽𝑛,𝑡,𝑡′ as in Equation 41. No cross-output-po­
+sition terms appear: conditionally on the context, 
+the sampled labels at distinct positions are inde­
+pendent and each per-position score is centred, 
+so the corresponding expectations vanish. Equa­
+tion 56 is therefore exact, and plays for the Fisher 
+matrix the role that Equation 41 plays for Σgrad.
+The vocabulary-elimination step of Appen­
+dix D.2 does not transfer. Substituting Equation 43 
+into Equation  56 gives (𝐻𝑛,𝑡,𝑡′)
+⊤𝑀𝑛,𝑡′𝐻𝑛,𝑡,𝑡′ 
+with 𝑀𝑛,𝑡′ ≔𝑊⊤
+𝑈𝐶𝑛,𝑡′𝑊𝑈∈ℝ𝐷×𝐷, but 𝑀𝑛,𝑡′ 
+now depends on the output position, so it cannot 
+be factored out of the sum as the constant 𝑀𝐺 was. 
+Recovering the eigenbasis construction of Equa­
+tion 46 would require one spectral decomposition 
+and 𝐷 cotangent directions per output position, 
+hence 𝑇𝐷 backward passes per sequence, which 
+is the cost Appendix D.3 was designed to remove.
+Probes matched to the predictive distribu­
+tion. We instead randomize along the vocabulary 
+index as in Equation 48, but with a probe distrib­
+ution matched to 𝐶𝑛,𝑡′ rather than to 𝑀𝐺. Let 𝑒𝑣∈
+ℝ𝑉 denote the 𝑣-th canonical basis vector. The 
+matrix Equation 55 admits the exact expansion
+𝐶𝑛,𝑡′ = ∑
+𝑉
+𝑣=1
+𝑝𝑛,𝑡′,𝑣(𝑒𝑣−𝑝𝑛,𝑡′)(𝑒𝑣−𝑝𝑛,𝑡′)
+⊤
+= 𝔼𝑦∼𝑝𝑛,𝑡′[(𝑒𝑦−𝑝𝑛,𝑡′)(𝑒𝑦−𝑝𝑛,𝑡′)
+⊤],
+(57)
+where 𝑝𝑛,𝑡′,𝑣 is the 𝑣-th entry of 𝑝𝑛,𝑡′ and the 
+expectation is over a single categorical draw 𝑦 
+from 𝑝𝑛,𝑡′. The weighted sum over the vocabulary 
+is thus a plain expectation over a term visited at its 
+own weight, and the budget 𝐾 now indexes inde­
+pendent draws rather than Rademacher columns. 
+Let 𝑦
+(𝑘)
+𝑛,𝑡′ ∼𝑝𝑛,𝑡′ be independent over (𝑛, 𝑡′, 𝑘), 
+and define the cotangent directions
+𝑧
+(𝑘)
+𝑛,𝑡′ ≔𝑊⊤
+𝑈(𝑒𝑦
+(𝑘)
+𝑛,𝑡′ −𝑝𝑛,𝑡′)
+(58)
+= 𝑤𝑦
+(𝑘)
+𝑛,𝑡′ −𝑊⊤
+𝑈𝑝𝑛,𝑡′ ∈ℝ𝐷,
+(59)
+with 𝑤𝑣 the 𝑣-th row of 𝑊𝑈 as in Appendix D.3. 
+Each direction is one row of the LM head cor­
+rected by the single vector 𝑊⊤
+𝑈𝑝𝑛,𝑡′, so beyond the 
+logits themselves no object of size 𝑉× 𝑉 or 𝑉×
+𝐷 is formed at any position, and Equation 57 gives 
+𝔼𝑦[𝑧
+(𝑘)
+𝑛,𝑡′(𝑧
+(𝑘)
+𝑛,𝑡′)
+⊤
+] = 𝑀𝑛,𝑡′.
+The estimator. Unlike the probes Equation 48, 
+the directions Equation 58 vary with the output 
+18
+
+
+position, which is what allows the position-
+dependent curvature to be represented. Writing 
+𝛾𝑛,𝑡,𝑡′,𝑘≔(𝑧
+(𝑘)
+𝑛,𝑡′)
+⊤
+𝐻𝑛,𝑡,𝑡′ for the projected gra­
+dient of Equation 47 along 𝑧
+(𝑘)
+𝑛,𝑡′, the estimator is̃
+𝐹𝑠≔
+1
+𝑁tok𝐾∑
+𝑁
+𝑛=1
+∑
+𝐾
+𝑘=1
+∑
+𝑇
+𝑡=1
+(̃𝛾𝑛,𝑡,𝑘)
+⊤̃𝛾𝑛,𝑡,𝑘(60)
+with̃
+𝛾𝑛,𝑡,𝑘≔∑
+𝑇
+𝑡′=𝑡
+𝛾𝑛,𝑡,𝑡′,𝑘∈ℝ1×𝑛𝑠. (61)
+As in Equation 51, ̃𝛾𝑛,𝑡,𝑘 is obtained for all input 
+positions 𝑡 in a single backward pass, by seeding 
+the cotangent 𝑧
+(𝑘)
+𝑛,𝑡′ at the LM-head input of every 
+output position 𝑡′. The probes are held fixed in 
+this differentiation: although 𝑧
+(𝑘)
+𝑛,𝑡′ is a function of 
+𝑝𝑛,𝑡′ and hence of ℎ𝑛,𝑡′, the scalar differentiated 
+is ∑𝑇
+𝑡′=1 (𝑧
+(𝑘)
+𝑛,𝑡′)
+⊤
+ℎ𝑛,𝑡′ with each 𝑧
+(𝑘)
+𝑛,𝑡′ treated as 
+a constant, so that Equation 58 enters through the 
+cotangent alone and not through the computation 
+graph.
+No sign variables appear in Equation 61. The 
+role played by Lemma 3 along the output-position 
+index in Equation 51 is here played by the probe 
+construction itself: the directions Equation 58 are 
+drawn independently at each output position and 
+satisfy 𝔼𝑦[𝑧
+(𝑘)
+𝑛,𝑡′] = 0, so the cross-position terms 
+are annihilated in expectation without an auxil­
+iary randomization. The estimator Equation 51 
+requires the signs for a different reason. Its probe 
+𝑧𝑘 is centred as well, but the same realization is 
+seeded at every output position, so the relevant 
+moment for 𝑡′ ≠𝑡″ is 𝔼Ψ[𝑧𝑘𝑧⊤
+𝑘] = 𝑀𝐺≠0 and 
+the cross terms survive; independent signs restore 
+the cancellation that independent draws provide 
+here for free.
+Proposition 6. Conditionally on the calibration 
+set, 𝔼𝑦[̃𝐹𝑠] = 𝐹𝑠 entrywise, with 𝐹𝑠 as in Equa­
+tion 56. Moreover ̃𝐹𝑠⪰0 in every realization of 
+the draws.
+Proof. 
+Fix 
+(𝑛, 𝑡) 
+and 
+𝑘. 
+Expand­
+ing 
+the 
+outer 
+product 
+in 
+Equation 
+61 
+over 
+two 
+output-position 
+indices 
+gives 
+∑𝑡′≥𝑡∑𝑡″≥𝑡(𝐻𝑛,𝑡,𝑡′)
+⊤𝑧
+(𝑘)
+𝑛,𝑡′(𝑧
+(𝑘)
+𝑛,𝑡″)
+⊤
+𝐻𝑛,𝑡,𝑡″. 
+The draws being independent across output po­
+sitions and centred, 𝔼𝑦[𝑧
+(𝑘)
+𝑛,𝑡′(𝑧
+(𝑘)
+𝑛,𝑡″)
+⊤
+] equals 
+𝑀𝑛,𝑡′ when 𝑡′ = 𝑡″ and vanishes otherwise, leav­
+ing ∑𝑡′≥𝑡(𝐻𝑛,𝑡,𝑡′)
+⊤𝑀𝑛,𝑡′𝐻𝑛,𝑡,𝑡′, which is Equa­
+tion 56 term by term by Equation 43. Positive 
+semidefiniteness is immediate from Equation 61, 
+every summand being an outer product of a real 
+row vector.
+□
+The cost per sequence is one forward pass and 
+𝐾 backward passes, independent of 𝑉 and 𝑇, 
+matching Table 11. The forward pass supplies both 
+the predictive distributions entering Equation 58 
+and the graph traversed by the backward passes, 
+and no spectral decomposition is required at any 
+stage. The budget 𝐾 controls the variance alone: 
+Proposition 6 holds for every 𝐾≥1, so the centre 
+is fixed and the variance decreases as 𝑂(1/𝐾), in 
+contrast to constructions that restrict Equation 57 
+to a fixed subset of the vocabulary and renormalize 
+𝑝𝑛,𝑡′ on it, whose error is deterministic and does 
+not vanish with the calibration budget.
+D.5.1 Comparison with the Top-𝑚 Construc­
+tion of IO-SVD
+IO-SVD targets the same output-side curvature 
+as Equation 56 and, like the present work, pairs 
+it with an input activation covariance under a 
+Kronecker factorization. It differs in how the two 
+intractable axes are removed, and both of its re­
+ductions introduce a deterministic deviation from 
+Equation 56 rather than a variance that decreases 
+with the calibration budget.
+The output-position axis. IO-SVD defines its 
+output-side curvature through the same-position 
+Jacobian 𝜕𝑧𝑡/𝜕ℎℓ,𝑡, so its accumulated object is 
+the single term 𝑡′ = 𝑡 of Equation 56:
+1
+𝑁tok
+∑
+𝑁
+𝑛=1
+∑
+𝑇
+𝑡=1
+(𝐽𝑛,𝑡,𝑡)
+⊤𝐶𝑛,𝑡𝐽𝑛,𝑡,𝑡.
+(62)
+In a causal model the pre-activation 𝑠𝑛,𝑡 influences 
+the logits at every position 𝑡′ ≥𝑡, so a perturba­
+tion at input position 𝑡 contributes to 𝑇−𝑡+
+1 terms of Equation 56 and Equation 62 retains 
+one of them. The omission is structural. It does 
+not depend on the vocabulary budget 𝑚, it is not 
+reduced by enlarging the calibration set, and its 
+extent grows with sequence length.
+The vocabulary axis. IO-SVD restricts Equa­
+tion 55 to the 𝑚 largest entries of the predictive 
+distribution and renormalizes the probabilities on 
+that support. Fix a sequence and an output position 
+and suppress the indices (𝑛, 𝑡′). Let 𝑆 collect the 
+𝑚 largest entries of 𝑝, let 𝑝𝑆∈ℝ𝑚 be the restric­
+tion of 𝑝 to 𝑆, let 𝜋≔𝟏⊤𝑝𝑆 be its mass, and let 𝐶𝑆 
+be the principal submatrix of 𝐶 indexed by 𝑆. The 
+renormalized curvature is 𝐶IO ≔diag(𝑝𝑆/𝜋) −
+𝑝𝑆𝑝⊤
+𝑆/𝜋2, and a direct computation gives
+19
+
+
+Mistral-7B
+Llama 3-8B
+Qwen3-8B
+CR Method
+Wiki ↓C4 ↓PTB ↓Acc ↑Wiki ↓C4 ↓PTB ↓Acc ↑Wiki ↓C4 ↓PTB ↓Acc ↑
+Baseline
+5.3
+8.1
+27.7
+64.0
+6.1
+9.5
+9.9
+63.3
+9.7
+15.5
+15.4
+62.0
+KFAC-SVD
+6.2
+13.1
+44.0
+56.9
+8.8
+25.7
+32.6
+54.5
+11.5
+23.8
+28.0
+57.1
+IO-SVD
+6.1
+12.8
+40.0
+56.9
+8.4
+23.2
+30.9
+56.2
+11.0
+23.7
+28.9
+57.9
+KL-SVD
+6.1
+12.8
+40.1
+57.3
+8.3
+22.8
+27.1
+56.9
+11.2
+24.6
+29.1
+57.7
+0.9
+Complete-SVD
+6.4
+12.7
+39.9
+56.9
+8.7
+22.4
+23.0
+55.8
+11.7
+23.4
+23.4
+56.7
+KFAC-SVD
+9.3
+34.6 110.7
+45.8
+19.4
+151.3 253.5
+40.7
+14.7
+50.0
+94.0
+46.8
+IO-SVD
+8.8
+33.1
+97.8
+45.6
+16.8
+111.8 219.2
+43.3
+14.4
+58.7 120.2
+49.2
+KL-SVD
+10.3
+34.7
+98.8
+46.6
+16.0
+103.0 172.7
+45.6
+14.2
+49.9
+82.8
+48.6
+0.7
+Complete-SVD
+10.1
+32.9
+90.7
+45.4
+16.8
+95.3 123.7
+44.2
+15.0
+47.5
+67.7
+47.8
+Table 14: Output-aware methods from Table 1 (WikiText-2 calibration, uniform rank allocation), repeated here for 
+the comparison of KL-SVD with IO-SVD. Accuracy (Acc) is the average zero-shot accuracy over 6 downstream 
+datasets.
+𝐶IO = 1
+𝜋(𝐶𝑆−1 −𝜋
+𝜋
+𝑝𝑆𝑝⊤
+𝑆).
+(63)
+The truncation therefore does more than set the en­
+tries outside 𝑆 to zero: it inflates the retained block 
+by 𝜋−1 and over-subtracts the rank-one term by 
+𝜋−2. Since 𝜋 varies from one output position to the 
+next, Equation 63 reweights positions against one 
+another rather than applying a common scale, and 
+the traces differ, Tr(𝐶IO) = 1 −‖𝑝𝑆/𝜋‖2 against 
+Tr(𝐶) = 1 −‖𝑝‖2. Restricting Equation 57 to 𝑆 
+without renormalizing would instead give the par­
+tial sum ∑𝑣∈𝑆𝑝𝑣(𝑒𝑣−𝑝)(𝑒𝑣−𝑝)⊤, which is the 
+head term of a stratified form of our estimator: 
+positive semi-definite, free of the distortion Equa­
+tion 63, and monotone in 𝑚.
+Both deviations are deterministic given the cal­
+ibration set. They persist at any 𝑚 short of 𝑉 and at 
+any number of calibration sequences, so the cor­
+responding error is a bias rather than a variance. 
+By contrast, Proposition 6 places the centre of ̃𝐹𝑠 
+at Equation 56 for every 𝐾≥1, leaving only an 
+𝑂(1/𝐾) variance, and the two constructions coin­
+cide neither in the output positions they retain nor 
+in the curvature they assign to those retained.
+D.5.2 SVD Compression with KL Divergence 
+Objective
+To further validate the design of Complete-SVD, 
+we compare it against an alternative objective 
+based on the Kullback-Leibler (KL) divergence 
+between the original and compressed model out­
+put distributions discussed in Appendix B.4. The 
+KL-based objective is connected to the true 
+Fisher information matrix, which arises as the 
+second-order expansion of the KL divergence and 
+constitutes the principled curvature metric for 
+probabilistic models. Furthermore, in our experi­
+ment, we use the unbiased estimator of True Fisher 
+information matrix described in Appendix D.5.
+The configurations in Table 14 share the rank 
+allocation and covariance regularization proce­
+dure (Appendix F). Compared with IO-SVD, KL-
+SVD yields gains that depend on the model and 
+compression ratio. On Llama 3-8B, it lowers per­
+plexity on all three corpora at both ratios, with 
+larger improvements under stronger compression: 
+at ratio 0.7, C4 perplexity decreases from 111.8 
+to 103.0 and PTB perplexity from 219.2 to 172.7, 
+corresponding to reductions of 7.9% and 21.2%. 
+On Qwen3-8B, IO-SVD is marginally better on 
+all three corpora at ratio 0.9, whereas KL-SVD 
+improves all three perplexities at ratio 0.7, reduc­
+ing C4 and PTB perplexity by 15.0% and 31.1%, 
+respectively. On Mistral-7B, the two methods are 
+nearly identical in perplexity at ratio 0.9, whereas 
+KL-SVD yields higher perplexity on all three cor­
+pora at ratio 0.7, particularly on WikiText-2 (10.3 
+versus 8.8). Average zero-shot accuracy is higher 
+with KL-SVD on Mistral-7B and Llama 3-8B 
+at both ratios, but slightly lower on Qwen3-8B. 
+Furthermore, on IFEval (Table 2), KL-SVD im­
+proves prompt-level strict accuracy over IO-SVD 
+by 2.8– 8.2 percentage points in all but one setting; 
+the exception is Mistral-7B at ratio 0.9, where 
+accuracy decreases from 13.9 to 12.4.
+E Remapping storage
+Standard SVD compression stores the truncated 
+factors ̃ 𝑈𝑘∈ℝ𝑛𝑠×𝑘 and ̃ 𝑉𝑘∈ℝ𝑛𝑎×𝑘 separately, 
+with footprint 𝑘(𝑛𝑠+ 𝑛𝑎) and parameter ratio 
+20
+
+
+𝛼= 𝑘(𝑛𝑠+ 𝑛𝑎)/𝑛𝑠𝑛𝑎. This ratio saturates be­
+fore 𝑘 reaches min(𝑛𝑠, 𝑛𝑎) (for 𝑛𝑠= 𝑛𝑎, 𝛼=
+1 already at 𝑘= 𝑛𝑎/2), so 𝛼 is not in one-to-
+one correspondence with 𝑘 over (0, 1]. Following 
+Dobi-SVD (Wang et al., 2025b), assuming 𝑛𝑠≥
+𝑛𝑎, we adopt a remapping scheme that halves the 
+precision of the overlapping 𝑛𝑎× 𝑘 submatrices 
+of ̃ 𝑈𝑘 and ̃ 𝑉𝑘 and merges them into a single 
+𝑛𝑠× 𝑘 matrix, yielding a parameter ratio ̃ 𝛼=
+𝑘/ min(𝑛𝑠, 𝑛𝑎) in one-to-one correspondence 
+with 𝑘. Under remapping, we thus choose the 
+ranks uniformly as 𝑘= ⌊̃𝛼⋅min(𝑛𝑠, 𝑛𝑎)⌋.
+F Implementation Details: Covariance 
+Square Roots
+Regularization following KFAC-SVD. We fol­
+low the covariance regularization and Cholesky 
+factorization used in KFAC-SVD for both the in­
+put covariance and the output Jacobian-Gram co­
+variance. For a covariance matrix 𝑀∈ℝ𝑑×𝑑, we 
+first apply 𝑀←(1 −𝛼)𝑀+ 𝛼(tr(𝑀)
+𝑑
+)𝐼, using 
+𝛼= 0.1 for the input covariance and 𝛼= 0.3 for 
+Σgrad. We then compute its Cholesky factorization 
+𝑀= 𝐿𝐿⊤. If the Cholesky decomposition fails 
+because of finite-precision negative eigenvalues, 
+we compute the smallest eigenvalue 𝑠min and shift 
+the diagonal as 𝑀←𝑀+ (−𝑠min + 10−6)𝐼 be­
+fore retrying the factorization.
+G Inference Efficiency
+Inference throughput. We measure the genera­
+tion throughput, in tokens per second, of Llama 
+2-7B (Base) compressed by Complete-SVD at 
+ratios of 40%, 60%, and 80% (Figure 3). On an 
+NVIDIA A100 (80 GB), compression increases 
+throughput at every ratio, with the largest relative 
+gains at large batch sizes and short sequence 
+lengths, consistent with the reduced parameter 
+footprint of the linear layers. On a memory-limited 
+NVIDIA Quadro P5000 (16 GB), which can still 
+hold the original model, the model at 40% ratio 
+is about 4 × faster than the original at batch size 
+128. At batch size 256, the original model runs out 
+of memory, whereas the models at 40% and 60% 
+ratios still run and reach their highest throughput.
+64 128 256
+(a) Batch size
+A100
+0
+500
+1000
+1500
+32 64 128 256
+(b) Seq. length
+A100
+64 128 256
+(c) Batch size
+P5000
+0
+250
+500
+OOM
+Tokens/sec
+40%
+60%
+80%
+100%
+Figure 3:  Inference throughput (tokens/sec) of Llama 
+2-7B (100%) and its Complete-SVD compressed vari­
+ants at 40%, 60%, and 80% ratios. (a) Varying batch 
+size with sequence length 32 on an A100 (80GB). 
+(b) Varying sequence length with batch size 64 on an 
+A100. (c) Varying batch size with sequence length 32 
+on a Quadro P5000 (16GB). “OOM” denotes an out-
+of-memory failure of the baseline.
+H Experiments on VLMs
+ScienceQA-IMG is the image-based subset of the 
+ScienceQA test split. It contains 2,017 multiple-
+choice science questions from elementary and 
+high-school curricula, covering natural, social and 
+language science; each question comes with an 
+image and two to five answer options, and perfor­
+mance is reported as top-1 accuracy (%) of the 
+selected option.
+SEED-Bench is a human-annotated multiple-
+choice benchmark for multimodal comprehension. 
+We use its image subset (SEED-Bench-IMG), 
+whose four-option questions span nine dimen­
+sions: scene understanding, instance identity, 
+instance attributes, instance location, instance 
+counting, spatial relation, instance interaction, vi­
+sual reasoning and text recognition; performance 
+is reported as top-1 accuracy (%).
+Complete-SVDQ. Complete-SVD allocates 
+ranks uniformly, so that every compressed projec­
+tion retains the same fraction of its parameters. 
+Complete-SVDQ keeps the Complete-SVD fac­
+torization unchanged and replaces this uniform 
+allocation with the sensitivity-aware rank alloca­
+tor of QSVD, which separates the contribution of 
+the factorization from that of the rank allocation. 
+For a projection 𝑊∈ℝ𝑚×𝑛, let Σ
+1
+2
+grad𝑊Σ
+1
+2
+input =
+∑𝑖𝜎𝑖𝒖𝑖𝒗⊤
+𝑖 denote the singular value decompo­
+sition of the whitened weight, so that 𝑊=
+∑𝑖𝜎𝑖Σ
+−1
+2
+grad𝒖𝑖𝒗⊤
+𝑖Σ
+−1
+2
+input. Each component is scored 
+by 𝐼𝑖= 𝜎𝑖( 1
+𝑁∑𝑁
+𝑛=1 𝑔2
+𝑛,𝑖)
+1
+2, where
+21
+
+
+𝑔𝑛,𝑖= 𝜕ℒ︀𝑛/𝜕𝜎𝑖= ⟨∇𝑊ℒ︀𝑛, Σ
+−1
+2
+grad𝒖𝑖𝒗⊤
+𝑖Σ
+−1
+2
+input⟩
+(64)
+is the derivative of the cross-entropy of the 𝑛-
+th calibration sample with respect to 𝜎𝑖, obtained 
+with the gradient pass of QSVD on the same 
+𝑁= 256 calibration samples used to estimate 
+Σinput and Σgrad. As in QSVD, the components 
+of all query, key and value projections are 
+ranked jointly and the 𝑘 highest-scoring ones are 
+retained, regardless of their position in the spec­
+trum. Following the parameter-matched budget 
+of WSVD, 𝑘= ⌊𝜌∑ℓ𝑚ℓ𝑛ℓ/(𝑚ℓ+ 𝑛ℓ)⌋, so that 
+the factorized projections hold a fraction 𝜌 of the 
+original parameters. Let ℐ︀⊂{1, …, min(𝑚, 𝑛)} 
+denote the indices of the components retained 
+for a projection, which need not be the leading 
+ones, and let 𝑈ℐ︀, 𝑉ℐ︀ and 𝝈ℐ︀ collect the cor­
+responding singular vectors and values. The fac­
+tors are then 𝐴= diag (𝝈ℐ︀)
+1
+2𝑉⊤
+ℐ︀Σ
+−1
+2
+input and 𝐵=
+Σ
+−1
+2
+grad𝑈ℐ︀diag (𝝈ℐ︀)
+1
+2, with rank |ℐ︀|; uniform Com­
+plete-SVD corresponds to ℐ︀= {1, …, 𝑟}.
+22
+
+
+Table 15: Accuracy evaluation of different methods under FP16.
+ScienceQA-IMG ↑
+SEED-Bench ↑
+Model Method
+Avg. ↑
+90%
+80%
+70%
+60%
+50%
+90%
+80%
+70%
+60%
+50%
+ASVD
+49.93 50.12 47.10 36.69 19.19 54.27 53.53 48.35 37.17 24.17 42.05
+SVD-LLM
+65.44 63.71 61.92 57.41 55.53 57.89 57.50 55.33 54.64 55.31 58.47
+QSVD
+67.72 68.22 67.08 65.05 62.37 59.84 59.07 59.78 59.00 58.23 62.64
+WSVD
+68.17 67.72 67.28 65.89 65.49 60.10 60.17 59.89 60.18 60.46 63.54
+IO-SVD
+67.92 68.07 68.17 66.73 65.99 60.29 60.32 60.22 60.15 60.64 63.85
+Complete-
+SVD
+66.48 66.58 66.83 65.79 66.39 58.98 58.51 58.09 56.19 56.72 62.06
+Complete-
+SVDQ
+67.28 66.68 66.44 66.14 65.34 60.05 59.87 59.84 59.42 59.21 63.03
+LLaVA1.5
+7B
+FP16
+Accuracy: 68.01
+Accuracy: 60.18
+64.10
+ASVD
+71.39 71.59 70.00 70.25 69.51 61.92 61.91 61.54 61.51 60.71 66.03
+SVD-LLM
+71.05 70.85 70.30 70.35 70.30 62.28 62.34 62.25 62.08 63.01 66.48
+QSVD
+71.89 71.99 71.49 71.54 71.39 62.61 62.64 62.82 62.63 62.52 67.15
+WSVD
+71.99 71.84 72.53 71.59 71.44 62.52 62.68 62.38 62.37 62.37 67.17
+IO-SVD
+71.79 72.14 72.29 72.14 72.68 62.64 62.49 62.46 62.45 62.29 67.34
+Complete-
+SVD
+71.15 71.99 71.89 72.09 71.59 62.58 62.65 62.44 62.54 62.30 67.12
+Complete-
+SVDQ
+71.49 71.59 71.79 71.94 71.44 62.41 62.53 62.44 62.44 62.54 67.06
+LLaVA1.5
+13B
+FP16
+Accuracy: 71.83
+Accuracy: 62.53
+67.18
+90%
+80%
+70%
+90%
+80%
+70%
+ASVD
+29.30
+3.97
+0.20
+17.85
+1.50
+0.95
+8.96
+SVD-LLM
+40.06
+17.20
+3.82
+32.49
+15.89
+4.60
+19.01
+QSVD
+77.00
+62.77
+42.59
+64.80
+50.46
+36.24
+55.64
+WSVD
+76.30
+71.74
+60.93
+65.78
+63.29
+54.45
+65.42
+IO-SVD
+83.34
+82.65
+82.30
+68.36
+68.65
+68.15
+75.58
+Complete-
+SVD
+79.33
+76.55
+73.77
+66.67
+65.69
+64.63
+71.11
+Complete-
+SVDQ
+83.14
+83.59
+82.55
+68.64
+68.39
+68.02
+75.72
+SmolVLM
+2B
+FP16
+Accuracy: 84.53
+Accuracy: 68.47
+76.53
+23

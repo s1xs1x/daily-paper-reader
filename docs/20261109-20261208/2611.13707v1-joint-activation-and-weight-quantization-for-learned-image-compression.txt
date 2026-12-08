@@ -1,0 +1,203 @@
+Title: Joint Activation and Weight Quantization for Learned Image Compression
+
+URL Source: https://arxiv.org/pdf/2611.13707v1
+
+Published Time: Wed, 11 Nov 2026 02:21:04 GMT
+
+Number of Pages: 5
+
+Markdown Content:
+# Joint Activation and Weight Quantization for Learned Image Compression 
+
+Yile Tu 
+
+Yokohama National University, Japan 
+
+tu-yile-cm@ynu.jp 
+
+Heming Sun 
+
+Institute of Science Tokyo, Japan 
+
+hemingsun@ieee.org 
+
+Abstract —Learned image compression (LIC) models achieve competitive rate-distortion performance with increasingly large networks, making network quantization important for efficient deployment. Directly quantizing LIC models remains difficult in post-training quantization (PTQ) because compression perfor-mance is highly sensitive to quantization noise. Existing methods typically focus on optimizing either the weights or the activations, resulting in substantial rate-distortion degradation. To address this limitation, we introduce a two-stage pipeline that uses SmoothQuant to balance activation and weight ranges, followed by GPTQ to adapt the transformed weights. The proposed joint search framework optimizes the balancing transformation and adapted weights under the rate-distortion objective, accounting for the coupling between the two stages. Experiments across multiple LIC architectures and activation quantization config-urations show that the joint search strategy consistently reduces rate-distortion degradation after quantization. 
+
+Index Terms —Learned Image Compression, Post Training Quantization, Model Compression. 
+
+I. I NTRODUCTION 
+
+Learned image compression (LIC) has achieved rate-distortion (RD) performance competitive with traditional im-age codecs through increasingly expressive neural network architectures [1]–[5], and has been adopted into emerging JPEG AI standardization efforts [6], [7]. At the same time, the growing complexity of modern LIC models increases memory overhead and computational cost during inference, limiting efficient deployment on practical hardware platforms. Network quantization reduces these costs by converting floating-point weights and activations into low-bit integer representations suitable for fixed-point inference on hardware accelerators [8]–[10]. Quantization is usually performed through either quantization-aware training (QAT) or post-training quantiza-tion (PTQ). While QAT requires resource-intensive retraining, PTQ offers a highly efficient alternative by calibrating already trained models using a small representative dataset. Standard PTQ often maintains classification accuracy with minor degradation in models such as ResNet, whereas the same quantization setting can cause severe coding-efficiency loss when applied to LIC. The different behavior arises because image compression is a low-level task that jointly optimizes reconstruction distortion and bitrate, making LIC 
+
+Corresponding author: Heming Sun. This work was supported in part by JSPS KAKENHI Grant Number JP26K14754, and in part by JST, CRONOS, Japan Grant Number JP-MJCS25N2. 
+
+more sensitive to quantization than standard classification models [11]. Quantization errors can also be amplified through the encoder-decoder transform and affect both reconstruction distortion and estimated bitrate. Several PTQ methods have been developed for LIC and achieve promising rate-distortion performance [11]–[14]. However, they usually focus on optimizing either the activation side or the weight side, which may leave the other side insufficiently addressed. To address this limitation, our method first balances the activation and weight distributions and then applies adaptive weight quantization. The balancing step shifts part of the quantization burden from activations to weights, while the adaptive quantization step further reduces weight-side error. In this paper, we instantiate this pipeline using SmoothQuant [15] and GPTQ [16]. To better consider the coupling between the transformation and adaptation stages and optimize the rate-distortion objective, we propose a joint search framework. For each module, the framework evalu-ates candidate transformation parameters together with the corresponding adapted weights, selecting the candidate that minimizes the rate-distortion loss on calibration data. The main contributions of this work are summarized as follows:  
+
+> •
+
+We introduce a two-stage PTQ pipeline for LIC that performs a balancing transformation via SmoothQuant followed by adaptive weight quantization via GPTQ.  
+
+> •
+
+We propose a joint search framework that optimizes activation balancing and weight adaptation under the rate-distortion objective to address their coupling.  
+
+> •
+
+We evaluate the framework under diverse quantiza-tion configurations, consistently reducing rate-distortion degradation across multiple LIC models and datasets. II. R ELATED WORK 
+
+PTQ is widely studied to quantize neural networks at low cost. AdaRound [17] learns weight rounding decisions by min-imizing reconstruction error on calibration data. SmoothQuant [15] applies output-preserving channel scaling to balance acti-vation and weight ranges before quantization. GPTQ [16] uses second-order information to compensate weight quantization error. QuIP [18] further shows that equivalence transforma-tions can be combined with adaptive weight optimization to reduce quantization error. For LIC, prior work has studied quantization from sev-eral directions. Ball´ e et al. [19] studied integer networks to 
+
+> © 2026 IEEE. Personal use of this material is permitted. Permission from IEEE must be obtained for all other uses, in any current or future media, including reprinting/republishing this material for advertising or promotional purposes, creating new collective works, for resale or redistribution to servers or lists, or reuse of any copyrighted component of this work in other works. arXiv:2611.13707v1 [eess.IV] 10 Nov 2026
+
+support deterministic inference and entropy coding. Sun et al. [20], [21] explored fixed-point quantization and fine-tuning strategies for such models. Under the post-training setting, RDO-PTQ [12] extends adaptive rounding to LIC by opti-mizing quantization parameters with respect to rate-distortion loss, but requires iterative fine-tuning on calibration data. Q-LIC [13] mitigates quantization error by dynamically splitting sensitive channels to reduce their dynamic range and pruning low-energy channels according to the rate-distortion objec-tive. SSW [11] introduces a non-uniform weight quantization scheme by selecting layer-specific subsets from a universal point set. MP-PTQ [22] studies activation quantization mainly under a mixed-precision setting. AWDB-PTQ [14] migrates activation quantization difficulty to the weight side before quantization and reports fixed-precision W8A8 results, while also extending the framework to mixed-precision search. III. M ETHODOLOGY 
+
+A. Balancing and Adaptation Pipeline 1) Quantization Error Analysis: To preserve model perfor-mance after quantization, a common objective is to minimize the local reconstruction error of individual layers as a proxy for the global task loss [17]. Consider a linear layer or unfolded convolution with weight matrix W ∈ RCout ×Cin and input activation matrix X ∈ RCin ×N . Let ˆW and ˆX denote their quantized counterparts, and define the quantization noises as 
+
+∆W = ˆW − W and ∆X = ˆX − X. Assuming weight and activation quantization noises are independent and zero-mean, and neglecting the higher-order joint error term ∆W∆X, the local reconstruction MSE can be approximated as: 
+
+Llocal = E
+
+h
+
+∥ ˆW ˆ X − WX ∥2
+
+> F
+
+i
+
+≈ E ∥∆WX ∥2
+
+> F
+
+ + E ∥W∆X∥2
+
+> F
+
+ . (1) In several common LIC architectures, activations can exhibit greater sensitivity to quantization compared to weights [14]. Under these conditions, purely weight-adaptive PTQ meth-ods are limited, as they optimize only the weight-induced error term while leaving the dominant activation-induced term largely unaddressed. To balance these error components, an output-preserving balancing transformation matrix T ∈ RCin ×Cin is introduced following the joint quantization paradigm [23]. The trans-formed weights and activations are defined as 
+
+W′ = WT , X′ = T−1X, (2) which preserves the full-precision layer output, since W′X′ =
+
+WX . Rather than eliminating quantization error, the balancing transformation redistributes quantization difficulty between activations and weights. The inverse transformation T−1 sup-presses the activation range, while T rescales the weights. To account for the subsequent adaptive weight quantization, let A(·) denote an adaptive weight quantizer that quantizes the transformed weights using the transformed calibration activa-tions. We define the adaptively quantized transformed weights as ˆW′A = A(W′, X′), and the corresponding adaptive weight  
+
+> Fig. 1. Illustration of balancing activation and weight distributions before adaptive weight quantization. The balancing transformation suppresses acti-vation range while shifting the corresponding scale to the weights.
+
+quantization error as ∆W′A = ˆW′A −W′. Let ∆X′ = ˆX′ −X′
+
+denote the transformed activation quantization noise. Under the balancing transformation and adaptive weight quantization, the local reconstruction MSE can be approximated as 
+
+Llocal (T) ≈ E ∥∆W′AX′∥2
+
+> F
+
+ + E ∥W′∆X′∥2
+
+> F
+
+ . (3) 
+
+2) Instantiation with SmoothQuant and GPTQ: To instan-tiate the two-stage pipeline, we use SmoothQuant [15] as the balancing transformer and GPTQ [16] as the adaptive weight quantizer. Specifically, we restrict the transformation matrix to a diagonal scaling matrix T = diag( s), where 
+
+s ∈ RCin contains the channel-wise scaling factors. For each input channel j, the scaling coefficient sj is parameterized by a migration parameter α ∈ [0 , 1] :
+
+sj = max( |Xj, :|)α/ max( |W:,j |)1−α, (4) where max( |Xj, :|) and max( |W:,j |) denote the maximum absolute values of the activation channel and the corresponding weight column, respectively. The parameter α controls the quantization difficulty transferred from activations to weights, with a common SmoothQuant setting given by α = 0 .5.After applying the diagonal transformation, we instantiate the adaptive weight quantizer A with GPTQ. GPTQ quantizes the transformed weight matrix W′ using the transformed calibration features X′, and performs second-order error com-pensation by updating the remaining unquantized weights after each quantization step. Because both W′ and X′ are determined by the scaling parameter α, the final quantized weights produced by GPTQ are also functions of α, denoted as ˆW′A(α). Consequently, changing α alters not only the activation and weight ranges induced by SmoothQuant, but also the subsequent adaptive weight updates. 
+
+B. Joint Search Framework 1) Scaling Search and Objective Mismatch: SmoothQuant commonly adopts α = 0 .5, which evenly balances quantiza-tion difficulty between activations and weights under an ideal-ized range-balancing view, but this setting is insufficient under 0.2 0.4 0.6 0.8 0.2 0.4 0.6 0.8 0.2 0.4 0.6 0.8    
+
+> Alpha Normalized Loss Fig. 2. Rate-distortion loss versus migration parameter αfor representative module-wise search units under tensor-wise activation quantization. Each curve is min–max normalized.
+
+practical hardware quantization settings. The SmoothQuant scaling is applied per input channel, whereas weights are quantized per output channel. The structural mismatch makes the optimal scaling search equivalent to a makespan scheduling problem, which remains NP-hard [14]. Adaptive weight quan-tization departs from the independent uniform-noise model by coupling weight error with the transformed calibration acti-vations. Additionally, activation quantization error is strongly affected by non-linear noise propagated from upstream layers, which cannot be captured by standard static noise assumptions. As shown in Fig. 2, the minimizing migration parameter varies across representative search units. Since the weights adapted by GPTQ also depend on α,selecting α only from the SmoothQuant transformation stage may be mismatched with the final compression objective. The rate-distortion objective provides a global evaluation that in-cludes the influence of each candidate on subsequent modules and directly reflects the target optimized by the compression model, while remaining practical for calibration. We therefore jointly optimize α and the adapted weights using the rate-distortion loss: 
+
+LRD = D(x, ˆx) + λR (ˆ y) (5) where D represents the reconstruction distortion, R is the estimated bitrate of the quantized latents ˆy, and λ is the trade-off parameter. 
+
+2) Joint Search Implementation Details: Instead of optimiz-ing layers in isolation or using a single migration parameter for the entire network, we perform the joint search in a module-wise manner. We divide the network into five search units: the analysis transform ga, synthesis transform gs, hyper-analysis transform ha, hyper-synthesis transform hs, and the remaining entropy-related modules. Module-wise calibration avoids overly greedy layer-wise decisions while providing finer control than a single global parameter and remaining substantially more efficient than layer-wise calibration. For each search unit Uk, we assign a single migration parameter αk shared by all transformed layers inside that unit, and select it from a predefined uniform grid Gα =
+
+{0.1, 0.2, . . . , 0.9}. We adopt this simple grid search to show that the performance gain is attributable to the proposed joint search framework rather than the search strategy. During each candidate evaluation for Uk, previously calibrated units retain their committed quantization configurations. The rate-distortion evaluation therefore accounts for upstream quanti-zation noise accumulated from previously calibrated units.                                                                                             
+
+> Algorithm 1: Proposed Joint Search Framework Input: Pre-trained model M, calibration set X, search grid Gα
+> Output: Calibrated quantized model Mq
+> 1: Group layers into module-wise search units U
+> 2: for each module-wise search unit Uk∈ U do
+> 3: // Observation Phase
+> 4: Collect per-channel ranges max( |Xj, :|)and max( |W:,j |)
+> 5: Collect Hessian H=XX ⊤
+> 6: Apply GPTQ damping Hd←H+γmean(diag( H)) I
+> 7: Compute inverse Cholesky factor Ls.t. L⊤L≈H−1
+> d
+> 8: // Trial Search Phase
+> 9: for each candidate α∈ G αdo
+> 10: sj←max( |Xj, :|)α/max( |W:,j |)1−α
+> 11: X′←diag( s)−1X,W′←Wdiag( s)// SmoothQuant
+> 12: L′←Ldiag( s)// inverse-Hessian update
+> 13: ˆW′A←ApplyGPTQ (Uk,W′,L′)// adaptive quantization
+> 14: LRD (α)←EvaluateRD (M, α, ˆW′A)on X
+> 15: Reset Ukto floating-point state for next trial 16: end for
+> 17: α∗
+> k←arg min α∈G αLRD (α)
+> 18: // Commit Phase
+> 19: Apply optimal (α∗
+> k,ˆW′A∗)to the search unit Uk
+> 20: end for
+> 21: return Calibrated quantized model Mq
+
+Within the joint search framework, percentile clipping is used to reduce the influence of extreme activation outliers during activation-range calibration [24]. We set the clipping threshold to the 99.999-th percentile in our implementation. To integrate GPTQ with the SmoothQuant scaling, we first apply damping regularization to the raw activation Hessian, and then incorporate the SmoothQuant scaling into the inverse-Hessian factor by multiplying it with diag( s). This keeps the damping term tied to the original calibration activations while providing the scaled inverse-Hessian factor used by GPTQ under the transformed activations. The complete procedure of the joint search framework is summarized in Algorithm 1. IV. E XPERIMENTS 
+
+A. Experimental Setup 
+
+We evaluate our joint search framework on representative learned image compression models. We quantize the weights and inputs of all convolutional and linear layers, as well as the inputs of matrix multiplications in transformer-based blocks. Weights are quantized using channel-wise symmetric uniform quantization, while activations are quantized using either tensor-wise or channel-wise symmetric uniform quanti-zation. The input to the first layer is quantized using unsigned quantization because its values are nonnegative. Percentile clipping is applied for W8A8 and W9A9, and omitted for W10A10 due to the sufficient resolution of the larger bit-width. We use official pre-trained checkpoints from public reposi-tories. Results for prior LIC quantization methods are quoted from their original publications. To prevent overfitting, calibra-tion is performed using 32 ImageNet [25] images randomly cropped to 256 × 256 pixels. Experiments used an NVIDIA RTX PRO 6000 GPU. We measure rate-distortion performance 0.2 0.4 0.6 0.8 
+
+> Rate (bpp)
+> 28 30 32 34 36 38
+> PSNR (dB)
+> Cheng2020 [FP32] Cheng2020 [Ours W10A10] Cheng2020 [Ours W8A8] Liu2023 [FP32] Liu2023 [Ours W10A10] Liu2023 [Ours W8A8] HM (HEVC Intra) VTM (VVC Intra)
+
+Fig. 3. Rate-distortion curves on Kodak for Cheng2020 and Liu2023 under tensor-wise activation quantization, with HM and VTM anchor curves obtained from CompressAI [29]. TABLE I BD-RATE INCREASE (%) OVER FLOATING -POINT MODELS UNDER TENSOR -WISE ACTIVATION QUANTIZATION .
+
+Bit-width Method Ball´ e2018 Cheng2020 Liu2023 Kodak CLIC Kodak CLIC Kodak CLIC 
+
+W8A8 SmoothQuant [15] 155.56 259.07 12.01 20.37 34.66 55.32 AWDB-PTQ [14] 61.83 105.92 8.74 13.06 21.60 31.93 
+
+Ours 21.15 31.52 4.68 8.33 14.69 21.77 
+
+W9A9 SmoothQuant [15] 41.19 66.80 2.98 5.56 7.88 11.39 AWDB-PTQ [14] 16.92 27.04 2.85 3.77 6.79 7.31 
+
+Ours 6.84 9.52 1.39 3.11 3.95 6.28 
+
+W10A10 SmoothQuant [15] 10.63 16.05 0.64 1.40 1.95 2.90 AWDB-PTQ [14] 5.19 8.02 1.42 1.26 3.46 2.54 
+
+Ours 3.79 5.81 0.33 1.17 1.24 2.04 
+
+by BD-rate increase over the floating-point baseline on Ko-dak [26], Tecnick [27], and CLIC [28], depending on the baselines compared. 
+
+B. Comparison with Prior PTQ Methods 
+
+We evaluate our method under tensor-wise activation quan-tization, as this granularity represents the standard for com-modity hardware accelerators due to its high computational efficiency [30]. Under this setting, we compare our framework against SmoothQuant and AWDB-PTQ using Ball´ e2018 [1], Cheng2020 [2], and Liu2023 [4]. The BD-rate results on the Kodak and CLIC datasets across multiple bit-widths are summarized in Table I, and the rate-distortion curves are visualized in Fig. 3. The joint search framework consistently reduces rate-distortion degradation compared to the baseline methods across W8A8, W9A9, and W10A10 settings. We also conduct experiments under channel-wise activation quantization, which is occasionally implemented in specialized hardware such as FPGAs to preserve precision. Our unified pipeline supports both coarse and fine-grained activation struc-tures. Under this setting, we evaluate Cheng2020 [2] under W8A8 quantization for models optimized with both MSE and MS-SSIM objectives. As shown in Table II, the proposed joint search framework yields lower rate-distortion overhead than previous methods under channel-wise activation quantization. 
+
+TABLE II BD-RATE INCREASE (%) FOR CHENG 2020 UNDER W8A8 CHANNEL -WISE ACTIVATION QUANTIZATION . (‘–’ DENOTES UNREPORTED RESULTS ). 
+
+Method MSE MS-SSIM Kodak Tecnick Kodak Tecnick 
+
+RDO-PTQ [12] 4.88 6.86 4.65 5.22 Q-LIC [13] 10.50 – 4.40 –SSW [11] 4.05 – – –
+
+Ours 3.60 6.59 2.94 3.75 
+
+TABLE III BD-RATE INCREASE (%) OVER FLOATING -POINT MODELS ON KODAK UNDER W8A8 QUANTIZATION WITH DIFFERENT ACTIVATION QUANTIZATION GRANULARITIES .
+
+Variant Tensor-wise Channel-wise Cheng2020 Liu2023 Cheng2020 Liu2023 
+
+RTN 17.43 79.00 6.24 16.61 SmoothQuant [15] 7.87 21.92 4.69 12.88 GPTQ [16] 15.08 70.46 4.05 11.04 SmoothQuant+GPTQ 7.08 19.46 3.88 10.57 Ours w/ MSE Search 4.71 14.77 3.81 10.47 Ours w/o Percentile 5.46 20.42 3.92 11.53 
+
+Ours 4.68 14.69 3.60 10.44 
+
+The channel-wise advantage shows that the framework remains effective under fine-grained activation quantization. 
+
+C. Ablation Studies 
+
+In Table III, MSE Search selects the migration parameter using local reconstruction MSE rather than rate-distortion loss, while w/o Percentile disables percentile clipping for activation-range calibration. All component baselines use the same percentile-clipped activation ranges as our method. GPTQ alone remains close to round-to-nearest (RTN) under tensor-wise quantization but becomes much more effective under channel-wise quantization, showing that the allocation of quantization difficulty differs across activation granularities. The proposed framework remains robust under these different activation and weight sensitivity patterns. The gap between SmoothQuant+GPTQ and our method is especially clear under tensor-wise activation quantization, demonstrating the benefit of jointly selecting the balancing and adaptation configuration for improved rate-distortion recovery. V. C ONCLUSION 
+
+This paper introduced a joint search framework for PTQ of LIC models. The framework combines a balancing transfor-mation with adaptive weight quantization and optimizes both under the compression objective. Experiments under diverse quantization configurations and LIC architectures demonstrate that the proposed method effectively reduces rate-distortion degradation caused by quantization. Future work will explore quantization-aware training with balancing transformations between activation and weight distributions to further improve learned image compression. REFERENCES [1] J. Ball´ e, D. Minnen, S. Singh, S. J. Hwang, and N. Johnston, “Vari-ational image compression with a scale hyperprior,” arXiv preprint arXiv:1802.01436 , 2018. [2] Z. Cheng, H. Sun, M. Takeuchi, and J. Katto, “Learned image com-pression with discretized Gaussian mixture likelihoods and attention modules,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , 2020, pp. 7939–7948. [3] Y.-H. Ho, C.-C. Chan, W.-H. Peng, H.-M. Hang, and M. Doma´ nski, “ANFIC: Image compression using augmented normalizing flows,” IEEE Open Journal of Circuits and Systems , vol. 2, pp. 613–626, 2021. [4] J. Liu, H. Sun, and J. Katto, “Learned image compression with mixed transformer-CNN architectures,” in Proceedings of the IEEE/CVF con-ference on computer vision and pattern recognition , 2023, pp. 14 388– 14 397. [5] H. Li, S. Li, W. Dai, C. Li, J. Zou, and H. Xiong, “Frequency-aware transformer for learned image compression,” in International conference on learning representations , vol. 2024, 2024, pp. 30 447–30 465. [6] E. Alshina, J. Ascenso, and T. Ebrahimi, “JPEG AI: The first interna-tional standard for image coding based on an end-to-end learning-based approach,” IEEE MultiMedia , vol. 31, no. 4, pp. 60–69, 2024. [7] S. Esenlik, Y. Wu, Z. Zhang, Y.-K. Wang, K. Zhang, L. Zhang, J. Ascenso, and S. Liu, “An overview of the JPEG AI learning-based image coding standard,” IEEE Transactions on Circuits and Systems for Video Technology , 2025. [8] H. Sun, Q. Yi, F. Lin, L. Yu, J. Katto, and M. Fujita, “F-LIC: FPGA-based learned image compression with a fine-grained pipeline,” in 2022 IEEE Asian Solid-State Circuits Conference (A-SSCC) . IEEE, 2022, pp. 1–3. [9] H. Sun, Q. Yi, and M. Fujita, “FPGA codec system of learned image compression with algorithm-architecture co-optimization,” IEEE Journal on Emerging and Selected Topics in Circuits and Systems , vol. 14, no. 2, pp. 334–347, 2024. [10] C. Chen, H. Zhang, K. Guo, X. Yu, W. Qiu, Z. Qi, and H. Guan, “Exploring efficient hardware accelerator for learning-based image com-pression,” IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems , vol. 44, no. 6, pp. 2204–2217, 2025. [11] J. Yang, X. Wang, Q. Li, S. Qiao, and Y. Zhou, “Subset-selection weight post-training quantization method for learned image compression task,” 
+
+IEEE Access , vol. 13, pp. 5145–5153, 2025. [12] J. Shi, M. Lu, and Z. Ma, “Rate-distortion optimized post-training quantization for learned image compression,” IEEE Transactions on Circuits and Systems for Video Technology , vol. 34, no. 5, pp. 3082– 3095, 2024. [13] H. Sun, L. Yu, and J. Katto, “Q-LIC: Quantizing learned image compres-sion with channel splitting,” IEEE Transactions on Circuits and Systems for Video Technology , vol. 35, no. 4, pp. 3798–3811, 2025. [14] J. Yu, S. Mai, P. Zhang, Y. Jiang, and J. Cheng, “Activation and weight distribution balancing for optimal post-training quantization in learned image compression,” in Proceedings of the 33rd ACM International Conference on Multimedia , 2025, pp. 7959–7967. [15] G. Xiao, J. Lin, M. Seznec, H. Wu, J. Demouth, and S. Han, “SmoothQuant: Accurate and efficient post-training quantization for large language models,” in International conference on machine learn-ing . PMLR, 2023, pp. 38 087–38 099. [16] E. Frantar, S. Ashkboos, T. Hoefler, and D. Alistarh, “GPTQ: Accurate post-training quantization for generative pre-trained transformers,” arXiv preprint arXiv:2210.17323 , 2022. [17] M. Nagel, R. A. Amjad, M. Van Baalen, C. Louizos, and T. Blankevoort, “Up or down? adaptive rounding for post-training quantization,” in 
+
+International conference on machine learning . PMLR, 2020, pp. 7197– 7206. [18] J. Chee, Y. Cai, V. Kuleshov, and C. M. De Sa, “QuIP: 2-bit quanti-zation of large language models with guarantees,” Advances in neural information processing systems , vol. 36, pp. 4396–4429, 2023. [19] J. Ball´ e, N. Johnston, and D. Minnen, “Integer networks for data compression with latent-variable models,” in International Conference on Learning Representations , 2019. [20] H. Sun, Z. Cheng, M. Takeuchi, and J. Katto, “End-to-end learned image compression with fixed point weight quantization,” in 2020 IEEE International Conference on Image Processing (ICIP) . IEEE, 2020, pp. 3359–3363. [21] H. Sun, L. Yu, and J. Katto, “Learned image compression with fixed-point arithmetic,” in 2021 Picture Coding Symposium (PCS) . IEEE, 2021, pp. 1–5. [22] J. Yu, S. Mai, P. Zhang, Y. Jiang, and J. Cheng, “Mixed-precision post-training quantization for learned image compression,” IEEE Internet of Things Journal , 2025. [23] Y. Liu, C. Zhao, and G. Hu, “A comprehensive evaluation on quantization techniques for large language models,” arXiv preprint arXiv:2507.17417 , 2025. [24] R. Li, Y. Wang, F. Liang, H. Qin, J. Yan, and R. Fan, “Fully quantized network for object detection,” in Proceedings of the IEEE/CVF confer-ence on computer vision and pattern recognition , 2019, pp. 2810–2819. [25] J. Deng, W. Dong, R. Socher, L.-J. Li, K. Li, and L. Fei-Fei, “ImageNet: A large-scale hierarchical image database,” in 2009 IEEE conference on computer vision and pattern recognition . IEEE, 2009, pp. 248–255. [26] R. Franzen, “Kodak lossless true color image suite,” http://r0k.us/graphics/kodak/, 1999. [27] N. Asuni and A. Giachetti, “TESTIMAGES: a large-scale archive for testing visual devices and basic image processing algorithms,” in STAG ,2014, pp. 63–70. [28] G. Toderici, W. Shi, R. Timofte, L. Theis, J. Ball´ e, E. Agustsson, N. Johnston, and F. Mentzer, “Workshop and challenge on learned image compression (CLIC2020),” CVPR, 2020. [29] J. B´ egaint, F. Racap´ e, S. Feltman, and A. Pushparaja, “CompressAI: a PyTorch library and evaluation platform for end-to-end compression research,” arXiv preprint arXiv:2011.03029 , 2020. [30] M. Nagel, M. Fournarakis, R. A. Amjad, Y. Bondarenko, M. Van Baalen, and T. Blankevoort, “A white paper on neural network quantization,” 
+
+arXiv preprint arXiv:2106.08295 , 2021.

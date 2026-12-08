@@ -1,12 +1,711 @@
 {
-  "generated_at": "2026-12-08T06:42:15.841985+00:00",
-  "updated_date": "20261129-20261208",
+  "generated_at": "2026-12-08T06:52:45.248051+00:00",
+  "updated_date": "20261109-20261208",
   "carryover_days": 9,
   "tag_states": {
     "quant-prune": {
-      "updated_date": "20261129-20261208",
+      "updated_date": "20261109-20261208",
       "carryover_days": 9,
-      "items": []
+      "items": [
+        {
+          "id": "2611.22128v1",
+          "source": "arxiv",
+          "title": "TempQuant: Learning Adaptive Temperatures for Quantized Language Models",
+          "abstract": "Large language models are increasingly deployed at low precision, yet quantization can degrade their performance. We study how quantization interacts with decoding settings such as the sampling temperature and top-p by examining how it distorts the model's next-token probabilities. Measuring entropy during generation across deployed temperatures, we find that quantization warms the model on average, and that temperature matters much more for the performance of a quantized model than for its full-precision counterpart. Because quantization and temperature both shape the next-token distribution, we investigate how much the sampling settings can undo what quantization changes, through our method TempQuant, which learns the quantized model's temperature and top-p to bring its next-token probabilities closer to the full-precision model's. We learn these settings at two granularities. The first is a single global setting per requested temperature, which finds nearly the same temperatures that tuning on labeled answers would, without any labels. Model cards typically recommend sampling a quantized model with the same settings as its full-precision counterpart, while we find that different settings can substantially improve its accuracy. On 3-bit Qwen3-4B, for example, global TempQuant raises MATH accuracy from 34% under the configuration recommended for Qwen's quantized releases to 51%. The second sets the temperature and top-p for every token, motivated by our finding that tokens whose rankings flip under quantization tend to need warming, while tokens whose rankings are preserved tend to need cooling. When quantization degrades accuracy substantially, TempQuant recovers much of it, and when degradation is lighter, it still brings the quantized model's behavior closer to the full-precision model's.",
+          "authors": [
+            "Mukund Athmaram",
+            "Liang Ma",
+            "Manoj Rao"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG"
+          ],
+          "published": "2026-11-17T03:11:36+00:00",
+          "link": "https://arxiv.org/pdf/2611.22128v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "quantization degrades LLM quality; studies low-precision deployment and decoding",
+          "llm_evidence_cn": "量化降低大模型性能，研究低精度部署与解码",
+          "llm_evidence": "量化降低大模型性能，研究低精度部署与解码",
+          "canonical_evidence": "量化降低大模型性能，研究低精度部署与解码",
+          "llm_tldr_en": "Quantization degrades LLM generation quality. This paper analyzes how quantization distorts next-token probabilities and proposes TempQuant, which learns adaptive sampling temperatures for quantized models to recover performance.",
+          "llm_tldr_cn": "低精度量化虽能降低大语言模型推理成本，却会扭曲下一词概率分布并损害生成质量。作者从熵的角度分析量化与采样温度、top-p 等解码设置的交互，发现量化整体上使模型分布变暖，且温度对量化模型的影响远大于全精度模型。基于此提出 TempQuant，为量化模型学习自适应温度以补偿量化带来的分布偏移。实验表明该方法能有效恢复量化模型的生成性能，为大模型低精度部署提供了简单可行的推理侧修正手段。",
+          "llm_tldr": "低精度量化虽能降低大语言模型推理成本，却会扭曲下一词概率分布并损害生成质量。作者从熵的角度分析量化与采样温度、top-p 等解码设置的交互，发现量化整体上使模型分布变暖，且温度对量化模型的影响远大于全精度模型。基于此提出 TempQuant，为量化模型学习自适应温度以补偿量化带来的分布偏移。实验表明该方法能有效恢复量化模型的生成性能，为大模型低精度部署提供了简单可行的推理侧修正手段。",
+          "llm_title_zh": "TempQuant：为量化语言模型学习自适应温度",
+          "llm_motivation_cn": "量化会损害大语言模型性能，且量化与采样温度等解码设置的交互尚缺乏系统研究。",
+          "llm_method_cn": "通过测量生成过程中的熵分析量化对下一词分布的扭曲，并提出学习量化模型自适应温度的 TempQuant 方法。",
+          "llm_result_cn": "实验发现量化平均使模型分布变暖，温度对量化模型性能的影响远大于全精度模型，学习温度可部分抵消量化影响。",
+          "llm_conclusion_cn": "解码温度调优是低精度大模型部署中廉价而有效的补偿手段。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Find papers on quantizing deep neural networks for efficient inference and reduced memory usage.",
+          "matched_requirement_id": "req-7",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.22128v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.35760v1",
+          "source": "arxiv",
+          "title": "CommitQuant: Commitment-Aware Quantization for Multimodal Diffusion Language Models",
+          "abstract": "Multimodal diffusion language models (MDLMs) incur substantial inference costs from long visual contexts and iterative denoising. Low-bit quantization can reduce inference costs, but its errors can alter position--token decisions (i.e., commitments), thereby changing subsequent denoising states. Loss gradients used to estimate modality sensitivity in autoregressive multimodal quantization are insufficient to guarantee the stability of these commitments. Our analysis shows that, within the same MDLM, visual-token features exhibit smaller loss-gradient magnitudes but greater quantization-induced commitment discrepancy than textual-token features. This mismatch motivates CommitQuant, a two-stage post-training quantization framework that targets full-precision (FP) commitment preservation. Our proposed method first calibrates decoder blocks using reconstruction weighted by modality-specific commitment discrepancies. To further align the predictions that drive commitments, we then jointly refine quantization parameters across blocks by minimizing KL divergence between FP and quantized token distributions at masked response positions under identical inputs. Across three MDLMs and seven benchmarks, CommitQuant outperforms evaluated W4A4 baselines on average, improving MMMU by up to 1.33 percentage points over FlatQuant and achieving a $1.73\\times$ generation speedup over FP for LLaDA-V-8B on an NVIDIA A100 GPU.",
+          "authors": [
+            "Jaehyuk Yeon",
+            "Donghyun Lee",
+            "Zhuowei Li",
+            "Linghan Xu",
+            "Xi Xiao",
+            "Kyujin Shim",
+            "Taeho Hwang",
+            "Sungeun Hong",
+            "Youngeun Kim"
+          ],
+          "primary_category": "cs.AI",
+          "categories": [
+            "cs.AI"
+          ],
+          "published": "2026-11-26T08:36:10+00:00",
+          "link": "https://arxiv.org/pdf/2611.35760v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "two-stage post-training quantization for multimodal diffusion language models",
+          "llm_evidence_cn": "面向多模态扩散语言模型的两阶段训练后量化",
+          "llm_evidence": "面向多模态扩散语言模型的两阶段训练后量化",
+          "canonical_evidence": "面向多模态扩散语言模型的两阶段训练后量化",
+          "llm_tldr_en": "Low-bit quantization cuts inference cost of multimodal diffusion LMs but can flip position-token commitments. CommitQuant is a two-stage post-training quantization framework that targets commitment stability without retraining.",
+          "llm_tldr_cn": "多模态扩散语言模型因长视觉上下文和迭代去噪导致推理成本高昂，低比特量化虽可降本，却会改变位置-词元决策即承诺状态，进而扰乱后续去噪。作者发现视觉词元特征的损失梯度更小但量化引起的承诺偏差更大，说明自回归多模态量化的梯度敏感度估计不适用。为此提出 CommitQuant 两阶段训练后量化框架，针对承诺稳定性进行误差补偿。实验表明该框架在无需重训练的情况下显著改善量化模型质量，为多模态扩散模型高效部署提供了方案。",
+          "llm_tldr": "多模态扩散语言模型因长视觉上下文和迭代去噪导致推理成本高昂，低比特量化虽可降本，却会改变位置-词元决策即承诺状态，进而扰乱后续去噪。作者发现视觉词元特征的损失梯度更小但量化引起的承诺偏差更大，说明自回归多模态量化的梯度敏感度估计不适用。为此提出 CommitQuant 两阶段训练后量化框架，针对承诺稳定性进行误差补偿。实验表明该框架在无需重训练的情况下显著改善量化模型质量，为多模态扩散模型高效部署提供了方案。",
+          "llm_title_zh": "CommitQuant：面向多模态扩散语言模型的承诺感知量化",
+          "llm_motivation_cn": "低比特量化可降低多模态扩散语言模型推理成本，但其误差会改变位置-词元承诺并扰乱去噪过程。",
+          "llm_method_cn": "提出 CommitQuant 两阶段训练后量化框架，针对视觉与文本词元的承诺偏差差异进行误差补偿。",
+          "llm_result_cn": "分析显示视觉词元梯度更小但承诺偏差更大，所提方法在无需重训练下提升量化模型表现。",
+          "llm_conclusion_cn": "面向承诺稳定性的后训练量化是多模态扩散模型低比特部署的有效途径。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "methods for quantizing trained neural networks without full retraining",
+          "matched_requirement_id": "req-2",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.35760v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2612.03270v1",
+          "source": "arxiv",
+          "title": "Where Compression Hurts: Function-Space Sensitivity for Mixed-Precision Neural Network Quantization",
+          "abstract": "Selecting layer-wise precision in mixed-precision post-training quantization requires a surrogate for the damage induced by each candidate compression action. We study this problem in the function space of the pretrained network by propagating the \\emph{actual} quantization direction $ΔW_{l,a}$ through the logit Jacobian and measuring the first-order response $J_lΔW_{l,a}$ under Euclidean output geometry. This compression-direction sensitivity is label-independent once calibration inputs are fixed, and the retained tangent vectors support both additive scoring and explicit first-order interference analysis. Across three CNNs and a DeiT-Tiny transformer, the scores strongly rank realized compression damage, while the value of tangent interference is architecture-dependent. Exact isolated output-difference vectors show that preserving response direction is useful independently of JVPs, and controlled INT4/INT3/INT2 experiments expose a clear validity boundary: first-order fidelity is high at INT4, remains strong for viable INT3 substitutions, and deteriorates toward INT2. Exact-budget full-validation allocations further show that higher global rank correlation does not imply uniformly better constrained decisions. These results position first-order function-space sensitivity as a reusable diagnostic and allocation signal with an empirically characterized local regime, rather than as a universally dominant or computationally cheaper proxy.",
+          "authors": [
+            "Ravi Dhiman"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG"
+          ],
+          "published": "2026-12-02T06:48:52+00:00",
+          "link": "https://arxiv.org/pdf/2612.03270v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "layer-wise precision selection for mixed-precision post-training quantization",
+          "llm_evidence_cn": "混合精度训练后量化的逐层精度选择",
+          "llm_evidence": "混合精度训练后量化的逐层精度选择",
+          "canonical_evidence": "混合精度训练后量化的逐层精度选择",
+          "llm_tldr_en": "Mixed-precision post-training quantization needs a damage surrogate per layer. This work propagates actual quantization directions through the logit Jacobian to score compression sensitivity, ranking realized damage across CNNs and a transformer.",
+          "llm_tldr_cn": "混合精度训练后量化需要为每层选择精度，关键在于估计每种压缩操作造成的损害，但现有准则往往与真实损伤脱节。作者在预训练网络的函数空间中将实际量化方向经 logit 雅可比传播，以欧氏输出几何下的一阶响应作为压缩敏感度，该指标在固定校准输入后与标签无关，并支持加性打分与干扰分析。在三个 CNN 与 DeiT-Tiny 上的实验表明该分数能有效排序实际压缩损伤，为无需重训练的逐层比特分配提供了可靠依据。",
+          "llm_tldr": "混合精度训练后量化需要为每层选择精度，关键在于估计每种压缩操作造成的损害，但现有准则往往与真实损伤脱节。作者在预训练网络的函数空间中将实际量化方向经 logit 雅可比传播，以欧氏输出几何下的一阶响应作为压缩敏感度，该指标在固定校准输入后与标签无关，并支持加性打分与干扰分析。在三个 CNN 与 DeiT-Tiny 上的实验表明该分数能有效排序实际压缩损伤，为无需重训练的逐层比特分配提供了可靠依据。",
+          "llm_title_zh": "压缩何处有害：混合精度神经网络量化的函数空间敏感度",
+          "llm_motivation_cn": "混合精度训练后量化需为每层选择精度，但缺乏能准确反映实际压缩损伤的替代指标。",
+          "llm_method_cn": "将实际量化方向通过 logit 雅可比传播，在函数空间以一阶响应度量各层压缩敏感度。",
+          "llm_result_cn": "在三个 CNN 与 DeiT-Tiny 上，该敏感度分数能强有力地排序实际压缩损伤。",
+          "llm_conclusion_cn": "函数空间敏感度为免重训练的混合精度量化比特分配提供了有效准则。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "methods for quantizing trained neural networks without full retraining",
+          "matched_requirement_id": "req-2",
+          "selection_source": "carryover_cache",
+          "paper_id": "2612.03270v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.27561v1",
+          "source": "arxiv",
+          "title": "Exploring the Potential of Ultra-Low-Bit Inference on LLM Accelerators",
+          "abstract": "Vector quantization (VQ) enables ultra-low-bit compression of large language models (LLMs) by encoding groups of values as compact codebook indexes. However, reconstructing these values for computation requires frequent codebook lookups, which conflict with the dataflows of conventional LLM accelerators and limit the performance gains from VQ compression. Consequently, prior work has resorted to VQ-specific accelerator designs, which either incur substantial additional hardware overhead or support only a limited range of inference scenarios. In this work, we argue that existing systolic-array-based LLM accelerators already possess the essential hardware resources for efficient VQ inference, but lack the mechanisms to effectively exploit them. To bridge this gap, we present VQACC, an architectural enhancement that jointly redesigns the existing operand buffer's access logic and data mapping to reuse its storage and port resources for codebook lookups, seamlessly integrating dequantization into the normal operand-addressing dataflow. Evaluation shows that VQACC achieves a 2.63$\\times$ speedup over the EVA baseline, with additional hardware occupying only 0.17\\% of the compute array's area.",
+          "authors": [
+            "Hao Wang",
+            "Yang Shi",
+            "Jiageng Shi",
+            "Qiuran Li",
+            "Yaohua Wang"
+          ],
+          "primary_category": "cs.AR",
+          "categories": [
+            "cs.AR"
+          ],
+          "published": "2026-11-20T12:57:48+00:00",
+          "link": "https://arxiv.org/pdf/2611.27561v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "vector quantization for ultra-low-bit LLM inference on accelerators",
+          "llm_evidence_cn": "面向加速器的超低位LLM向量量化推理",
+          "llm_evidence": "面向加速器的超低位LLM向量量化推理",
+          "canonical_evidence": "面向加速器的超低位LLM向量量化推理",
+          "llm_tldr_en": "Vector quantization can compress LLMs to ultra-low bits but codebook lookups clash with accelerator dataflows. This work shows systolic-array accelerators already have the hardware needed, and proposes mechanisms to exploit it for efficient VQ inference.",
+          "llm_tldr_cn": "向量量化能将大模型压缩到超低位宽，但解码时的码本查找与常规加速器数据流冲突，限制了压缩收益。作者指出现有脉动阵列加速器已具备支持高效向量量化推理的硬件资源，只是缺少有效利用机制。本文提出相应机制以打通这一瓶颈，从而在无需专用硬件开销的前提下释放超低位压缩带来的推理性能提升。",
+          "llm_tldr": "向量量化能将大模型压缩到超低位宽，但解码时的码本查找与常规加速器数据流冲突，限制了压缩收益。作者指出现有脉动阵列加速器已具备支持高效向量量化推理的硬件资源，只是缺少有效利用机制。本文提出相应机制以打通这一瓶颈，从而在无需专用硬件开销的前提下释放超低位压缩带来的推理性能提升。",
+          "llm_title_zh": "探索大语言模型加速器上的超低位推理潜力",
+          "llm_motivation_cn": "向量量化可超低位压缩大模型，但码本查找与加速器数据流冲突，削弱了压缩带来的性能收益。",
+          "llm_method_cn": "作者论证脉动阵列加速器已具备向量量化推理所需硬件资源，并提出利用这些资源的机制设计。",
+          "llm_result_cn": "通过机制设计使现有加速器可高效执行向量量化推理，避免了专用硬件带来的额外开销。",
+          "llm_conclusion_cn": "研究表明无需定制加速器即可在通用LLM加速器上实现高效超低位量化推理。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "research on quantizing deep learning models to reduce precision and improve inference efficiency",
+          "matched_requirement_id": "req-1",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.27561v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.37501v1",
+          "source": "arxiv",
+          "title": "CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling",
+          "abstract": "Cooperative vehicle-to-everything (V2X) perception extends sensing coverage, but deploying its computationally demanding models on resource-constrained edge devices requires balancing accuracy, latency, and energy consumption. Model compression and backend scheduling are often optimized separately, even though pruning and quantization reshape operators and execution paths, while backend capabilities determine whether those changes yield deployment gains. We present CoptV2X, a coupling-aware bilevel optimization framework that coordinates hardware-aware compression search with candidate-specific execution-schedule optimization. Computation-graph dependencies and hardware capabilities jointly define a compact feasible search space. Within this space, an outer loop explores pruning and quantization configurations, an inner loop tunes backend execution, and multi-metric cost models prioritize promising candidates under a limited hardware-measurement budget. Measured results feed back into subsequent search rounds. We evaluate three representative cooperative-perception models on DAIR-V2X and OPV2V, using 1,789 and 2,170 evaluation samples, respectively, across NVIDIA H800 and Jetson AGX Orin platforms. Under an accuracy-loss budget of $Δ\\mathrm{AP}_{70}\\leq0.10$, CoptV2X reduces latency and energy consumption by 28.03\\% and 32.94\\% on average, respectively, over the strongest feasible decoupled baseline across the two H800 backend profiles, while achieving an average inference speedup of $12.94\\times$ over the original deployments on Jetson AGX Orin. These results demonstrate the value of jointly optimizing model compression and backend execution for efficient V2X perception deployment.",
+          "authors": [
+            "Chengzhi Ji",
+            "Yuming Ge",
+            "ChengZhong Xu",
+            "Ziyuan Pu"
+          ],
+          "primary_category": "cs.AI",
+          "categories": [
+            "cs.AI"
+          ],
+          "published": "2026-11-27T14:12:35+00:00",
+          "link": "https://arxiv.org/pdf/2611.37501v1",
+          "tags": [
+            "keyword:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "hardware-aware pruning and quantization compression for V2X perception",
+          "llm_evidence_cn": "面向V2X感知的硬件感知剪枝量化压缩",
+          "llm_evidence": "面向V2X感知的硬件感知剪枝量化压缩",
+          "canonical_evidence": "面向V2X感知的硬件感知剪枝量化压缩",
+          "llm_tldr_en": "Deploying V2X perception models on edge devices needs accuracy-latency-energy balance. CoptV2X couples hardware-aware compression search (pruning and quantization) with backend scheduling via bilevel optimization.",
+          "llm_tldr_cn": "车路协同感知模型计算量大，部署到资源受限边缘设备时需在精度、延迟和能耗间权衡。现有方法常将模型压缩与后端调度分开优化，忽视了剪枝与量化会改变算子与执行路径。本文提出耦合感知的双层优化框架CoptV2X，将硬件感知的压缩搜索与候选相关的执行调度优化协同进行。该工作把剪枝与量化纳入统一的压缩部署流程，为边缘端高效推理提供了系统化方案。",
+          "llm_tldr": "车路协同感知模型计算量大，部署到资源受限边缘设备时需在精度、延迟和能耗间权衡。现有方法常将模型压缩与后端调度分开优化，忽视了剪枝与量化会改变算子与执行路径。本文提出耦合感知的双层优化框架CoptV2X，将硬件感知的压缩搜索与候选相关的执行调度优化协同进行。该工作把剪枝与量化纳入统一的压缩部署流程，为边缘端高效推理提供了系统化方案。",
+          "llm_title_zh": "CoptV2X：面向V2X感知模型压缩与后端调度的耦合感知双层优化",
+          "llm_motivation_cn": "V2X感知模型部署到边缘设备需权衡精度、延迟与能耗，压缩与调度分开优化会损失收益。",
+          "llm_method_cn": "提出耦合感知双层优化框架，联合硬件感知的剪枝量化压缩搜索与执行调度优化。",
+          "llm_result_cn": "在计算图依赖与硬件能力约束下形成紧凑可行搜索空间，协同优化压缩与调度。",
+          "llm_conclusion_cn": "将剪枝量化与后端调度统一优化可提升边缘端部署的精度、延迟与能耗表现。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Look for papers combining quantization, pruning, and distillation for efficient model deployment.",
+          "matched_requirement_id": "req-10",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.37501v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.28964v1",
+          "source": "arxiv",
+          "title": "PruneNAS: Constraint Aware Neural Architecture Search based Pruning",
+          "abstract": "Neural Architecture Search (NAS) has achieved state-of-the-art performance across diverse tasks, but its high computational cost remains a major barrier. We introduce PruneNAS, a novel framework that integrates structured pruning into NAS to efficiently explore high-performing architectures while leveraging pretrained models. Unlike conventional NAS methods that train each candidate from scratch, PruneNAS generates a candidate pool by pruning pretrained networks at multiple granularity levels and formulates the selection as a global optimization problem using training-free importance metrics. This approach enables rapid evaluation of candidate architectures under strict resource constraints, dramatically reducing search time from hundreds of GPU hours to mere minutes. Experiments on standard benchmarks demonstrate that PruneNAS discovers compact, high-accuracy architectures that nearly halve the computational cost (MACs) of prior methods on ResNet-50, while also showing strong generalization on object detection tasks with YOLO. Our method bridges structured pruning and NAS, offering a practical solution for resource-constrained model deployment.",
+          "authors": [
+            "Sudhakar Sah",
+            "Nikhil Chhabra",
+            "Honnesh Rohmetra",
+            "Andy Li"
+          ],
+          "primary_category": "cs.AI",
+          "categories": [
+            "cs.AI"
+          ],
+          "published": "2026-11-21T17:58:42+00:00",
+          "link": "https://arxiv.org/pdf/2611.28964v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "structured pruning of pretrained networks for efficient architecture search",
+          "llm_evidence_cn": "对预训练网络做结构化剪枝以高效搜索架构",
+          "llm_evidence": "对预训练网络做结构化剪枝以高效搜索架构",
+          "canonical_evidence": "对预训练网络做结构化剪枝以高效搜索架构",
+          "llm_tldr_en": "PruneNAS integrates structured pruning into NAS, generating candidates by pruning pretrained networks at multiple granularities and selecting them with training-free importance metrics, cutting search cost drastically.",
+          "llm_tldr_cn": "神经架构搜索性能优异但计算代价高昂，是部署的主要障碍。作者提出PruneNAS，将结构化剪枝融入架构搜索，通过在多个粒度上剪枝预训练网络生成候选池，并用免训练的重要性指标把候选选择建模为全局优化问题。该方法能在严格资源约束下快速评估架构，把搜索时间从数百GPU小时大幅降低。这为结构化稀疏与模型压缩提供了新的自动化途径。",
+          "llm_tldr": "神经架构搜索性能优异但计算代价高昂，是部署的主要障碍。作者提出PruneNAS，将结构化剪枝融入架构搜索，通过在多个粒度上剪枝预训练网络生成候选池，并用免训练的重要性指标把候选选择建模为全局优化问题。该方法能在严格资源约束下快速评估架构，把搜索时间从数百GPU小时大幅降低。这为结构化稀疏与模型压缩提供了新的自动化途径。",
+          "llm_title_zh": "PruneNAS：约束感知的基于神经架构搜索的剪枝",
+          "llm_motivation_cn": "神经架构搜索需从零训练大量候选，计算成本高昂，难以在资源约束下快速部署。",
+          "llm_method_cn": "将结构化剪枝融入NAS，对预训练网络多粒度剪枝构建候选池，用免训练重要性指标做全局优化选择。",
+          "llm_result_cn": "在严格资源约束下快速评估候选架构，将搜索时间从数百GPU小时显著降低。",
+          "llm_conclusion_cn": "剪枝与架构搜索结合可高效获得满足约束的紧凑模型，服务于模型压缩目标。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Search for research on pruning neural network parameters and structured sparsity for model compression.",
+          "matched_requirement_id": "req-8",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.28964v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.24166v1",
+          "source": "arxiv",
+          "title": "SoU-RHS: Bayesian Structured Sparsity for Compact Architecture Recovery in CNNs",
+          "abstract": "Highly parameterized convolutional neural networks often achieve strong predictive performance, but their memory, computation, and deployment costs motivate the search for methods that recover compact architectures from large reference models. We propose SoU-RHS, a Bayesian structured-sparsity procedure that augments Regularized Horseshoe Shrinkage (RHS) with the so-called Sources of Uncertainty Sparse Global-Local mechanism (SoU-SGL). The resulting model sharpens the separation between active and inactive filters, providing an effective mechanism for architecture recovery. A key property of SoU-RHS is stability: across different overparameterized starting widths and under a reasonable range of pruning thresholds, it recovers compact architectures with similar total size and layer-wise allocation. This supports the interpretation that the procedure is identifying a compact structure adapted to the data, rather than merely compressing each initial model separately. Across standard image-classification benchmarks, SoU-RHS recovers substantially smaller architectures than deterministic structured-sparsity baselines, while maintaining competitive accuracy, achieving lower negative log-likelihood in every evaluated configuration and generally lower expected calibration error.",
+          "authors": [
+            "Rafael Mouallem Rosa",
+            "Julyan Arbel"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG",
+            "stat.ML"
+          ],
+          "published": "2026-11-18T10:08:31+00:00",
+          "link": "https://arxiv.org/pdf/2611.24166v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "Bayesian structured sparsity pruning for compact CNN architecture recovery",
+          "llm_evidence_cn": "贝叶斯结构化稀疏剪枝恢复紧凑CNN架构",
+          "llm_evidence": "贝叶斯结构化稀疏剪枝恢复紧凑CNN架构",
+          "canonical_evidence": "贝叶斯结构化稀疏剪枝恢复紧凑CNN架构",
+          "llm_tldr_en": "Over-parameterized CNNs are costly to deploy, motivating recovery of compact architectures. SoU-RHS augments Regularized Horseshoe Shrinkage with an uncertainty-aware sparse global-local mechanism, sharpening separation of active and inactive filters and stably pruning CNNs.",
+          "llm_tldr_cn": "高参数化卷积网络性能强但内存与计算开销大，亟需从大型参考模型中恢复紧凑架构。SoU-RHS提出贝叶斯结构化稀疏方法，在正则化马蹄收缩先验上引入不确定性稀疏全局-局部机制，使活跃与失活滤波器更易区分。实验表明该方法在不同过参数化起始宽度和较宽剪枝阈值范围内都能稳定恢复紧凑架构。该工作为结构化剪枝与模型压缩提供了具有稳定性的贝叶斯方案。",
+          "llm_tldr": "高参数化卷积网络性能强但内存与计算开销大，亟需从大型参考模型中恢复紧凑架构。SoU-RHS提出贝叶斯结构化稀疏方法，在正则化马蹄收缩先验上引入不确定性稀疏全局-局部机制，使活跃与失活滤波器更易区分。实验表明该方法在不同过参数化起始宽度和较宽剪枝阈值范围内都能稳定恢复紧凑架构。该工作为结构化剪枝与模型压缩提供了具有稳定性的贝叶斯方案。",
+          "llm_title_zh": "SoU-RHS：面向CNN紧凑架构恢复的贝叶斯结构化稀疏",
+          "llm_motivation_cn": "高参数化CNN虽性能强，但内存、计算与部署成本高，需要恢复紧凑架构。",
+          "llm_method_cn": "在正则化马蹄收缩先验中加入不确定性稀疏全局-局部机制，实现结构化滤波器剪枝。",
+          "llm_result_cn": "方法能更清晰区分活跃与失活滤波器，在不同初始宽度和剪枝阈值下稳定恢复紧凑架构。",
+          "llm_conclusion_cn": "为CNN结构化稀疏剪枝与模型压缩提供了稳定且有效的贝叶斯框架。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Search for research on pruning neural network parameters and structured sparsity for model compression.",
+          "matched_requirement_id": "req-8",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.24166v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.38968v1",
+          "source": "arxiv",
+          "title": "Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs",
+          "abstract": "Hybrid language models that interleave linear-attention layers with softmax attention keep two inference memories: a KV cache that grows with the context and a fixed-size recurrent state. Post-training quantization has studied each in isolation, but a serving engine must split one budget between them. We present the first joint study of post-training, calibration-free quantization of both memories in Gated DeltaNet hybrids (Qwen3.5, 0.8B to 9B), with a Mamba-2 hybrid (Falcon-H1) as control. The asymmetry is large: 4-bit KV costs at most 0.03 nats, whereas a 4-bit state costs about one nat; in the Mamba-2 hybrid the same 4-bit state costs nothing, pointing to the delta rule. The two errors are only weakly super-additive, so the memories can be allocated almost independently. A noise-matched control shows that round-to-nearest is idempotent, which keeps state error far below a worst-case bound, while per-layer sensitivity is concentrated in the first layer rather than following the decay half-life. The limiting memory is task dependent: retrieval is bounded by the KV cache and reasoning by the state, where an 8-bit state lowers GSM8K accuracy from 0.600 to 0.345 unless error feedback is used. On Qwen3.5-4B, 4-bit KV with a 6-bit state and error feedback uses 32% of the bf16 cache for 0.04 nats and GSM8K 0.555, and 4-bit KV with an 8-bit state and error feedback is lossless at 40%.",
+          "authors": [
+            "Minseok Shin"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG",
+            "cs.CL"
+          ],
+          "published": "2026-11-28T16:46:08+00:00",
+          "link": "https://arxiv.org/pdf/2611.38968v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "Calibration-free post-training quantization of KV cache and recurrent state for efficient inference",
+          "llm_evidence_cn": "免校准训练后量化KV缓存与循环状态以提升推理效率",
+          "llm_evidence": "免校准训练后量化KV缓存与循环状态以提升推理效率",
+          "canonical_evidence": "免校准训练后量化KV缓存与循环状态以提升推理效率",
+          "llm_tldr_en": "Hybrid linear-attention LLMs hold both a growing KV cache and a fixed recurrent state, but quantization studies treat them separately. This work jointly quantizes both memories calibration-free, finding 4-bit KV nearly free while 4-bit state costs about one nat.",
+          "llm_tldr_cn": "混合线性注意力模型同时维护随上下文增长的KV缓存与固定大小的循环状态，而现有训练后量化研究只单独考察其一，服务引擎却需在两者间分配预算。本文首次联合研究门控DeltaNet混合模型两种记忆的免校准训练后量化，并以Mamba-2混合模型作对照。结果显示4比特KV最多损失0.03 nat，而4比特状态约损失1 nat，两类误差仅弱超可加。该工作为混合架构的低精度推理内存分配提供了实证依据。",
+          "llm_tldr": "混合线性注意力模型同时维护随上下文增长的KV缓存与固定大小的循环状态，而现有训练后量化研究只单独考察其一，服务引擎却需在两者间分配预算。本文首次联合研究门控DeltaNet混合模型两种记忆的免校准训练后量化，并以Mamba-2混合模型作对照。结果显示4比特KV最多损失0.03 nat，而4比特状态约损失1 nat，两类误差仅弱超可加。该工作为混合架构的低精度推理内存分配提供了实证依据。",
+          "llm_title_zh": "混合线性注意力大语言模型中KV缓存与循环状态的联合量化",
+          "llm_motivation_cn": "混合线性注意力模型需在KV缓存与循环状态间分配量化预算，但已有研究只单独考察其一。",
+          "llm_method_cn": "对门控DeltaNet混合模型的两类推理记忆做免校准训练后联合量化，并以Mamba-2混合模型对照。",
+          "llm_result_cn": "4比特KV损失至多0.03 nat，4比特状态约损失1 nat，两类量化误差仅弱超可加。",
+          "llm_conclusion_cn": "为混合架构低精度推理的内存预算分配与量化策略提供实证指导。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Find papers on quantizing deep neural networks for efficient inference and reduced memory usage.",
+          "matched_requirement_id": "req-7",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.38968v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.26657v1",
+          "source": "arxiv",
+          "title": "BitPrefill: W1.58A4 Tensor-Core Acceleration for Compute-Bound LLM Prefill",
+          "abstract": "Low-bit quantization reduces large language model (LLM) inference cost, yet implementations optimized for memory-bound decode can leave compute-bound prefill on BF16 tensor cores. This gap matters for input-heavy workloads, including long-context and multimodal applications, where prefill can account for a substantial fraction of inference latency. We propose a W1.58A4 operator that quantizes weights to ternary values and activations to 4-bit, while executing the linear projection on native INT4 general matrix multiply (GEMM) tensor cores, turning prefill from a full-precision matrix multiply into a low-bit one. We deploy the operator for BitNet-b1.58 on a single RTX 4090 and a Jetson Orin Nano edge device, and report GEMM-kernel latency, end-to-end LLMs prefill latency, and task accuracy against bf16 and BitNet/BitBLAS baselines. Our proposed kernel achieves ~1.42x acceleration compared to the original BF16 prefill phase, with negligible reduction on model accuracy.",
+          "authors": [
+            "Fang Chen",
+            "Xuming Chen",
+            "Sanmukh Kuppannagari",
+            "Gourav Datta"
+          ],
+          "primary_category": "cs.AR",
+          "categories": [
+            "cs.AR"
+          ],
+          "published": "2026-11-18T18:10:39+00:00",
+          "link": "https://arxiv.org/pdf/2611.26657v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "low-bit quantization accelerating compute-bound LLM prefill",
+          "llm_evidence_cn": "低比特量化加速计算受限的预填充",
+          "llm_evidence": "低比特量化加速计算受限的预填充",
+          "canonical_evidence": "低比特量化加速计算受限的预填充",
+          "llm_tldr_en": "Low-bit quantization speeds LLM inference but memory-bound decode optimizations miss compute-bound prefill; BitPrefill proposes a W1.58A4 operator running ternary weights and 4-bit activations on INT4 tensor cores to accelerate prefill.",
+          "llm_tldr_cn": "低比特量化可降低大模型推理成本，但针对访存受限解码的优化难以加速计算受限的预填充阶段。作者提出W1.58A4算子，将权重量化为三值、激活量化为4比特，并在原生INT4张量核上执行线性投影，使预填充转为低比特矩阵乘。他们在RTX 4090与Jetson边缘设备上部署并报告延迟与吞吐。该工作为输入密集场景的高效推理提供了加速方案。",
+          "llm_tldr": "低比特量化可降低大模型推理成本，但针对访存受限解码的优化难以加速计算受限的预填充阶段。作者提出W1.58A4算子，将权重量化为三值、激活量化为4比特，并在原生INT4张量核上执行线性投影，使预填充转为低比特矩阵乘。他们在RTX 4090与Jetson边缘设备上部署并报告延迟与吞吐。该工作为输入密集场景的高效推理提供了加速方案。",
+          "llm_title_zh": "BitPrefill：面向计算受限预填充的W1.58A4张量核加速",
+          "llm_motivation_cn": "现有低比特优化多针对访存受限解码，难以加速计算受限的预填充阶段。",
+          "llm_method_cn": "提出W1.58A4算子，将权重三值化、激活4比特化并在INT4张量核上执行矩阵乘。",
+          "llm_result_cn": "该算子在消费级GPU与边缘设备上部署，显著加速预填充阶段的矩阵乘与端到端推理。",
+          "llm_conclusion_cn": "BitPrefill为长上下文与多模态等输入密集场景提供了高效量化加速方案。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "approaches for speeding up neural network inference and deployment",
+          "matched_requirement_id": "req-6",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.26657v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.37751v1",
+          "source": "arxiv",
+          "title": "RTAQ: Reasoning Termination Aware Quantization for Mixture of Experts Architectures",
+          "abstract": "Extreme low-bit post-training quantization is key to serving large-scale mixture-of-experts (MoE) language models, yet reasoning models quantized to around two bits often collapse on long-horizon reasoning tasks. We show that a major source of this collapse is not a loss of knowledge but a failure to stop reasoning. When a near-2-bit reasoning model emits the end-of-thinking token (\\texttt{</think>}), it almost always completes its answer, and for most methods the accuracy of such responses stays close to full precision; a large share of the remaining errors (up to 47\\% for GPTQ) come from reasoning traces that never close. We trace this termination decision to a small subset of routed experts (approximately 2\\% of all routed experts) that are consistently selected at the end-of-thinking position but are largely overlooked by standard sensitivity metrics. Building on this finding, we propose RTAQ (Reasoning-Termination-Aware Quantization), a weight-only quantization pipeline with three stages: (1) constructing a bank of activation-weighted, DP-optimal scalar codebooks for every expert and bit-width; (2) performing termination-aware bit allocation, which fixes termination experts at higher precision within the bit budget and assigns the remaining bits through knapsack optimization; and (3) applying grid-preserving recalibration, which reassigns codes using GPTQ-style error compensation and rescales expert outputs in under one second per expert. At an average bit-width of 2.0 for routed experts, RTAQ preserves over 94\\textasciitilde 98\\% of the full-precision performance on long-reasoning benchmarks such as AIME. On a single GPU, \\ouralg{} also shrinks routed-expert memory by 6.3$\\times$ and roughly doubles decoding throughput over BF16.",
+          "authors": [
+            "Minjae Choi",
+            "Seung-gyeom Kim",
+            "Sukmin Yun",
+            "Insu Han"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG"
+          ],
+          "published": "2026-11-27T16:55:49+00:00",
+          "link": "https://arxiv.org/pdf/2611.37751v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "extreme low-bit post-training quantization for MoE models to enable efficient serving",
+          "llm_evidence_cn": "面向MoE模型的极低比特训练后量化以支持高效部署",
+          "llm_evidence": "面向MoE模型的极低比特训练后量化以支持高效部署",
+          "canonical_evidence": "面向MoE模型的极低比特训练后量化以支持高效部署",
+          "llm_tldr_en": "Extreme low-bit PTQ collapses long-horizon reasoning in MoE models; the authors trace this to failure to emit the end-of-thinking token, localized in about 2% of routed experts, and propose a termination-aware quantization fix.",
+          "llm_tldr_cn": "极低比特训练后量化虽能降低MoE大模型推理开销，却会让推理模型在长程任务上崩溃。作者发现崩溃主因并非知识丢失，而是模型无法输出结束思考标记，并将该终止决策定位到约2%的路由专家上。基于此提出推理终止感知的量化方法，使近2比特模型的答案完成率接近全精度。该工作揭示了量化与推理终止行为之间的耦合关系，为低比特推理模型部署提供了新思路。",
+          "llm_tldr": "极低比特训练后量化虽能降低MoE大模型推理开销，却会让推理模型在长程任务上崩溃。作者发现崩溃主因并非知识丢失，而是模型无法输出结束思考标记，并将该终止决策定位到约2%的路由专家上。基于此提出推理终止感知的量化方法，使近2比特模型的答案完成率接近全精度。该工作揭示了量化与推理终止行为之间的耦合关系，为低比特推理模型部署提供了新思路。",
+          "llm_title_zh": "RTAQ：面向混合专家架构的推理终止感知量化",
+          "llm_motivation_cn": "近2比特量化的推理型MoE模型在长程推理任务上严重崩溃，亟需定位其失败机理。",
+          "llm_method_cn": "作者分析结束思考标记的发射行为，将终止决策归因于约2%的路由专家，并提出终止感知的量化方法。",
+          "llm_result_cn": "实验表明多数误差来自未闭合的推理轨迹，GPTQ最高达47%，修正后近2比特模型答案准确率接近全精度。",
+          "llm_conclusion_cn": "量化崩溃源于推理终止失败而非知识损失，针对少数专家的干预可显著恢复低比特推理性能。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "research on quantizing deep learning models to reduce precision and improve inference efficiency",
+          "matched_requirement_id": "req-1",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.37751v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.28603v1",
+          "source": "arxiv",
+          "title": "Bridging Teacher-Student Capability Gaps with Recurrent Computation",
+          "abstract": "Knowledge distillation transfers capabilities from large language models to smaller students, yet stronger teachers do not always yield better students. Recent studies report diminishing or even negative returns from teacher scaling. We hypothesize that these limitations arise in part from insufficient student capacity to absorb the teacher's knowledge. We therefore investigate loop and recurrent computation as a way to expand the student's effective capacity by modifying its computation graph while keeping the backbone parameter count fixed. Under teacher-forced KD during pretraining, weight-shared looping improves performance but retains teacher-size saturation, whereas cross-token recurrence avoids the observed reversal with larger teachers. In mathematical post-training under both teacher-forced KD and on-policy distillation (OPD), recurrent students scale better with increasing teacher size than looped and vanilla LLMs do. Crucially, we show that a pretrained LLM can be readily fine-tuned into a looped or recurrent architecture jointly with OPD, without repeating pretraining. Our recurrent Qwen model improves with larger teachers and consistently outperforms looped and vanilla LLMs. This suggests a new post-training paradigm that integrates architectural conversion into distillation, avoiding a separate conversion stage while substantially improving student performance and maintaining near-vanilla inference latency.",
+          "authors": [
+            "Zeyi Huang",
+            "Jiuxiang Gu",
+            "Eli Shechtman",
+            "Yong Jae Lee",
+            "Zongze Wu"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG",
+            "cs.AI"
+          ],
+          "published": "2026-11-21T06:28:23+00:00",
+          "link": "https://arxiv.org/pdf/2611.28603v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "knowledge distillation from large teachers to compact students via recurrent computation",
+          "llm_evidence_cn": "通过循环计算实现从大教师到小学生的知识蒸馏",
+          "llm_evidence": "通过循环计算实现从大教师到小学生的知识蒸馏",
+          "canonical_evidence": "通过循环计算实现从大教师到小学生的知识蒸馏",
+          "llm_tldr_en": "Stronger teachers do not always yield better students in knowledge distillation; the authors use loop and recurrent computation to expand student effective capacity, finding cross-token recurrence avoids the reversal with larger teachers.",
+          "llm_tldr_cn": "知识蒸馏中更强的教师并不总能带来更好的学生，教师规模扩大甚至出现收益递减或反转。作者假设根源在于学生容量不足以吸收教师知识，于是通过循环与重复计算在不增加骨干参数量的前提下扩展学生有效容量。实验发现权重共享循环可提升性能但仍受教师规模饱和限制，而跨词元循环能避免教师变大时的性能反转。该工作为突破蒸馏中学生容量瓶颈提供了结构层面的新思路。",
+          "llm_tldr": "知识蒸馏中更强的教师并不总能带来更好的学生，教师规模扩大甚至出现收益递减或反转。作者假设根源在于学生容量不足以吸收教师知识，于是通过循环与重复计算在不增加骨干参数量的前提下扩展学生有效容量。实验发现权重共享循环可提升性能但仍受教师规模饱和限制，而跨词元循环能避免教师变大时的性能反转。该工作为突破蒸馏中学生容量瓶颈提供了结构层面的新思路。",
+          "llm_title_zh": "用循环计算弥合师生能力差距",
+          "llm_motivation_cn": "知识蒸馏中教师规模增大未必带来更好学生，甚至出现收益递减或反转。",
+          "llm_method_cn": "通过循环与重复计算修改学生计算图，在不增加骨干参数的前提下扩展其有效容量。",
+          "llm_result_cn": "权重共享循环可提升性能但仍饱和，跨词元循环则避免了教师变大时的性能反转。",
+          "llm_conclusion_cn": "扩展学生有效容量是突破教师规模饱和的关键，循环计算为此提供了可行结构方案。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Find studies about knowledge distillation from large teacher models to compact student models.",
+          "matched_requirement_id": "req-9",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.28603v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.30587v1",
+          "source": "arxiv",
+          "title": "Quantizing Diffusion LLMs under Parallel Decoding: Commitment Risk and the Parallelism Tax",
+          "abstract": "Diffusion large language models (dLLMs) are served with accelerated decoders that cache context and commit, in one step, every masked position whose confidence clears a threshold. Yet post-training quantization of dLLMs has so far been calibrated and evaluated under fixed-step samplers without caching. We study W4A4 quantization under the deployed decoder and find that the decoder determines both where quantization harms accuracy and what it costs. Irreversible errors enter chiefly through forced commitments, made when no position clears the threshold: they are a minority of commitments but carry most quantization-induced flips. Quantization also levies a parallelism tax, extra forward passes per response: by compressing top logit gaps, it pushes positions below the threshold while leaving predictions largely intact. We propose DECAL, which reweights layer-wise calibration by a commitment-risk prior measured on the deployed decoder, and an argmax-preserving commit temperature that recovers the tax. On LLaDA and Dream, DECAL attains the best average accuracy among W4A4 methods, with lower run-to-run variance than the closest existing calibration method.",
+          "authors": [
+            "Huan Xu",
+            "Maosen Zhao",
+            "Pengtao Chen",
+            "Tao Chen"
+          ],
+          "primary_category": "cs.CL",
+          "categories": [
+            "cs.CL"
+          ],
+          "published": "2026-11-23T12:27:42+00:00",
+          "link": "https://arxiv.org/pdf/2611.30587v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "W4A4 post-training quantization of diffusion LLMs under deployed parallel decoding",
+          "llm_evidence_cn": "在并行解码部署下对扩散大模型进行W4A4训练后量化",
+          "llm_evidence": "在并行解码部署下对扩散大模型进行W4A4训练后量化",
+          "canonical_evidence": "在并行解码部署下对扩散大模型进行W4A4训练后量化",
+          "llm_tldr_en": "Post-training quantization of diffusion LLMs has been evaluated under fixed-step samplers, not deployed cached decoders; this work shows the decoder shapes where W4A4 harms accuracy and imposes a parallelism tax in extra forward passes.",
+          "llm_tldr_cn": "扩散大模型通常配合缓存与阈值提交的加速解码器部署，但以往量化校准与评估都在无缓存的固定步采样器下进行，与实际部署脱节。作者在实际解码器下研究W4A4量化，发现不可逆误差主要来自无位置过阈值时的强制提交，这类少数提交却承载了大部分量化翻转。量化还会带来并行税，即每次响应需要额外前向次数。该工作揭示了部署解码器与量化误差之间的耦合，为扩散模型低比特部署提供指导。",
+          "llm_tldr": "扩散大模型通常配合缓存与阈值提交的加速解码器部署，但以往量化校准与评估都在无缓存的固定步采样器下进行，与实际部署脱节。作者在实际解码器下研究W4A4量化，发现不可逆误差主要来自无位置过阈值时的强制提交，这类少数提交却承载了大部分量化翻转。量化还会带来并行税，即每次响应需要额外前向次数。该工作揭示了部署解码器与量化误差之间的耦合，为扩散模型低比特部署提供指导。",
+          "llm_title_zh": "并行解码下的扩散大模型量化：提交风险与并行税",
+          "llm_motivation_cn": "扩散大模型的训练后量化多在无缓存的固定步采样器下评估，与实际部署解码器不符。",
+          "llm_method_cn": "在实际带缓存与阈值提交的并行解码器下研究W4A4量化，分析误差来源与前向开销。",
+          "llm_result_cn": "不可逆误差主要来自强制提交，少数提交却承载多数量化翻转，量化还引入额外前向的并行税。",
+          "llm_conclusion_cn": "部署解码器决定量化损害的位置与代价，量化评估须在真实解码设置下进行。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "research on quantizing deep learning models to reduce precision and improve inference efficiency",
+          "matched_requirement_id": "req-1",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.30587v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.38224v1",
+          "source": "arxiv",
+          "title": "Multiplier-less Neural Network Inference for Low-Power Embedded LSTMs",
+          "abstract": "Constrained-Hamming Quantization is a fixed-point quantization framework designed to reduce energy consumption in power-constrained edge devices, particularly for neural networks dominated by multiply-accumulate operations. Constrained-Hamming Quantization bounds the number of active bits within the fixed-point representation of neural network weights to a predefined maximum, while retaining the original word width and fixed-point scaling, preserving numerical granularity near zero and preventing small-magnitude coefficients from collapsing to zero. This active-bit bound enables a positional encoding strategy in which the locations of the active bits are stored explicitly. To exploit the resulting representation efficiently in hardware, this work introduces a dedicated arithmetic architecture that replaces conventional multipliers with a shift-and-add arithmetic structure, lowering switching activity and dynamic power dissipation. To facilitate deployment, we also introduce an automated RTL design flow that trains, quantizes, and maps Constrained-Hamming Quantization models directly onto FPGAs. While the methodology is applicable across diverse network architectures, the proposed approach is evaluated on embedded LSTM models through both hardware-level and system-level experiments, including comparisons against a conventional hardware implementation and a representative mobile edge device. Experimental results show that the proposed arithmetic architecture achieves a 25% energy reduction compared with the baseline hardware implementation, maintaining this efficiency advantage across varying model complexities while ensuring the quantization error satisfies the target requirements.",
+          "authors": [
+            "Félix Tena",
+            "Oscar Garnica",
+            "Juan Lanchares",
+            "J. Ignacio Hidalgo"
+          ],
+          "primary_category": "cs.AR",
+          "categories": [
+            "cs.AR"
+          ],
+          "published": "2026-11-27T19:41:12+00:00",
+          "link": "https://arxiv.org/pdf/2611.38224v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "fixed-point quantization reducing energy for edge inference",
+          "llm_evidence_cn": "面向边缘推理节能的定点量化",
+          "llm_evidence": "面向边缘推理节能的定点量化",
+          "canonical_evidence": "面向边缘推理节能的定点量化",
+          "llm_tldr_en": "Constrained-Hamming Quantization bounds the number of active bits in fixed-point weights while keeping word width and scaling, enabling explicit positional encoding of active bits and multiplier-less inference for low-power embedded LSTM accelerators.",
+          "llm_tldr_cn": "边缘设备上乘加运算主导能耗，常规定点量化难以在保持数值精度的同时显著降低功耗。作者提出约束汉明量化，限制权重定点表示中活跃比特数的上限，保留原字宽与定点缩放以免小幅系数坍缩为零，并利用位置编码显式存储活跃比特位置。据此设计无乘法器的硬件推理单元，用于低功耗嵌入式LSTM。该工作为能量受限场景提供了量化与硬件协同的能效优化方案。",
+          "llm_tldr": "边缘设备上乘加运算主导能耗，常规定点量化难以在保持数值精度的同时显著降低功耗。作者提出约束汉明量化，限制权重定点表示中活跃比特数的上限，保留原字宽与定点缩放以免小幅系数坍缩为零，并利用位置编码显式存储活跃比特位置。据此设计无乘法器的硬件推理单元，用于低功耗嵌入式LSTM。该工作为能量受限场景提供了量化与硬件协同的能效优化方案。",
+          "llm_title_zh": "面向低功耗嵌入式LSTM的无乘法器神经网络推理",
+          "llm_motivation_cn": "边缘设备上乘加运算主导能耗，常规定点量化难以在保持数值精度的同时显著降低功耗。",
+          "llm_method_cn": "提出约束汉明量化，限制权重定点表示中活跃比特数上限，并用位置编码显式存储活跃比特位置。",
+          "llm_result_cn": "该表示在保持原字宽与定点缩放的同时支持无乘法器硬件推理。",
+          "llm_conclusion_cn": "为低功耗嵌入式LSTM提供了兼顾精度与能效的量化与硬件协同方案。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "research on quantizing deep learning models to reduce precision and improve inference efficiency",
+          "matched_requirement_id": "req-1",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.38224v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2611.22334v1",
+          "source": "arxiv",
+          "title": "BQ-LoRA: Binary-Quantized Low-Rank Adapters as Implicit Regularizers for Parameter-Efficient Fine-Tuning",
+          "abstract": "Parameter-efficient fine-tuning of quantized large language models is dominated by QLoRA, which combines 4-bit weight quantization with FP16 low-rank adapters. We ask whether the FP16 adapter precision is necessary. Replacing it with a single binary bit per adapter parameter, combined with a learned per-layer scale $s$ and a Scaled Straight-Through Estimator, reduces adapter storage by 13-16x. We introduce two variants -- NormScale, which binarizes under a norm-preserving scale with a clipped STE, and LearnThresh, which makes the binarization threshold learnable -- unified under a framework we call BQ-LoRA. Our main theoretical contribution is a tight characterization of the BQ-LoRA hypothesis class: it has bounded entrywise norm, a typical-set spectral norm bound that is $Θ(r)$ times sharper than the worst case, a full-rank, near-isotropic update, and consequently a Rademacher complexity that yields an explicit $\\tilde{O}(s_{\\max}α\\sqrt{d_{out}/(rn)})$ generalization bound. FP16 LoRA has no comparable a priori norm or isotropy control. On Qwen2.5 (1.5B-72B), BQ-LoRA exceeds QLoRA's benchmark averages at every scale by 0.8-3.5 points; on LLaMA-2 (7B/70B) it remains competitive at the same storage reduction but does not uniformly lead the strongest FP16-adapter baselines (LoftQ at 7B, QLoRA at 70B). On Qwen2.5-7B the binary adapter preserves the 4-bit base WikiText-2 PPL within 0.06 (9.86 vs. 9.80) while QLoRA worsens it by 0.59. The reduction applies to inference-time adapter storage and serving; training memory matches QLoRA and step time rises by under 4%. We translate the storage saving into a deployment study, BQ-SGMV, by extending Punica's SGMV kernel with a binary inner-product primitive: the same A100-80GB holds 15.6x more adapters in HBM, and our research prototype eliminates cache misses under a skewed synthetic workload.",
+          "authors": [
+            "Juyoung Park",
+            "Heejun Lee"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG"
+          ],
+          "published": "2026-11-17T07:33:56+00:00",
+          "link": "https://arxiv.org/pdf/2611.22334v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "binary quantization of adapters for storage reduction",
+          "llm_evidence_cn": "以二值量化压缩适配器存储",
+          "llm_evidence": "以二值量化压缩适配器存储",
+          "canonical_evidence": "以二值量化压缩适配器存储",
+          "llm_tldr_en": "BQ-LoRA replaces FP16 low-rank adapters with one binary bit per parameter plus a learned per-layer scale and a scaled straight-through estimator, cutting adapter storage 13-16x and giving a tight characterization of the adapter hypothesis class.",
+          "llm_tldr_cn": "QLoRA仍为低秩适配器保留FP16精度，带来额外存储开销，而适配器是否需要该精度此前并不清楚。作者提出BQ-LoRA，用每个参数一比特的二值适配器配合可学习逐层缩放与缩放直通估计器，并给出NormScale与LearnThresh两种变体。结果显示适配器存储降低13至16倍，并从理论上刻画了二值适配器假设类的容量。该工作表明低比特适配器可充当隐式正则，实现更省存储的参数高效微调。",
+          "llm_tldr": "QLoRA仍为低秩适配器保留FP16精度，带来额外存储开销，而适配器是否需要该精度此前并不清楚。作者提出BQ-LoRA，用每个参数一比特的二值适配器配合可学习逐层缩放与缩放直通估计器，并给出NormScale与LearnThresh两种变体。结果显示适配器存储降低13至16倍，并从理论上刻画了二值适配器假设类的容量。该工作表明低比特适配器可充当隐式正则，实现更省存储的参数高效微调。",
+          "llm_title_zh": "BQ-LoRA：作为隐式正则的二值量化低秩适配器参数高效微调",
+          "llm_motivation_cn": "QLoRA仍为适配器保留FP16精度，带来额外存储开销，适配器精度是否必要尚不清楚。",
+          "llm_method_cn": "提出BQ-LoRA，用每参数一比特的二值适配器配合可学习逐层缩放与直通估计器，并给出NormScale与LearnThresh两种变体。",
+          "llm_result_cn": "适配器存储降低13至16倍，并从理论上刻画了二值适配器的假设类容量。",
+          "llm_conclusion_cn": "说明低比特适配器可作为隐式正则，实现更省存储的参数高效微调。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "research on quantizing deep learning models to reduce precision and improve inference efficiency",
+          "matched_requirement_id": "req-1",
+          "selection_source": "carryover_cache",
+          "paper_id": "2611.22334v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2612.03236v1",
+          "source": "arxiv",
+          "title": "Geometry-Screened Refit-Aware Compression of ReLU Networks",
+          "abstract": "Width reduction of pretrained ReLU networks can remove functionally important activation boundaries, while repeated reconstruction makes structure-aware compression expensive. We propose geometry-screened refit-aware merging: same-sign neurons are replaced by synthesized ReLU boundaries, candidates are shortlisted using activation-disagreement distortion, and merges are chosen through efficient post-refitting scores. A geometry-only variant provides faster compression. We derive exact local distortion and an overlap-dependent bound for simultaneous merges. On 30 synthetic two-dimensional teachers at two width budgets, our main method GSRM attains mean RMSE 0.01603, outperforming five matched baselines including greedy feature selection (0.01757), with comparable measured compression time.",
+          "authors": [
+            "Ravi Dhiman"
+          ],
+          "primary_category": "cs.LG",
+          "categories": [
+            "cs.LG"
+          ],
+          "published": "2026-12-02T06:13:25+00:00",
+          "link": "https://arxiv.org/pdf/2612.03236v1",
+          "tags": [
+            "keyword:quant-prune",
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "neuron merging to remove redundant units in ReLU networks",
+          "llm_evidence_cn": "通过神经元合并去除ReLU网络冗余单元",
+          "llm_evidence": "通过神经元合并去除ReLU网络冗余单元",
+          "canonical_evidence": "通过神经元合并去除ReLU网络冗余单元",
+          "llm_tldr_en": "GSRM compresses pretrained ReLU networks by merging same-sign neurons into synthesized ReLU boundaries, shortlisting candidates via activation-disagreement distortion and choosing merges by refitting scores, reaching lower RMSE than five baselines at matched width budgets.",
+          "llm_tldr_cn": "预训练ReLU网络的宽度约简可能破坏关键激活边界，而反复重构又使结构感知压缩代价高昂。作者提出几何筛选的重拟合感知合并方法，将同号神经元替换为合成的ReLU边界，用激活不一致失真筛选候选，并以高效重拟合打分决定合并，同时推导了精确局部失真与重叠依赖界。在30个二维教师网络、两个宽度预算下，主方法平均RMSE为0.01603，优于包括贪心特征选择在内的五个基线。该工作为ReLU网络提供了兼顾失真控制与压缩效率的结构化约简方法。",
+          "llm_tldr": "预训练ReLU网络的宽度约简可能破坏关键激活边界，而反复重构又使结构感知压缩代价高昂。作者提出几何筛选的重拟合感知合并方法，将同号神经元替换为合成的ReLU边界，用激活不一致失真筛选候选，并以高效重拟合打分决定合并，同时推导了精确局部失真与重叠依赖界。在30个二维教师网络、两个宽度预算下，主方法平均RMSE为0.01603，优于包括贪心特征选择在内的五个基线。该工作为ReLU网络提供了兼顾失真控制与压缩效率的结构化约简方法。",
+          "llm_title_zh": "几何筛选的重拟合感知ReLU网络压缩",
+          "llm_motivation_cn": "预训练ReLU网络的宽度约简可能破坏关键激活边界，而反复重构使结构感知压缩代价高昂。",
+          "llm_method_cn": "提出几何筛选的重拟合感知合并，将同号神经元替换为合成ReLU边界，用激活不一致失真筛选候选并以重拟合打分选择合并。",
+          "llm_result_cn": "在30个二维教师网络上平均RMSE为0.01603，优于包括贪心特征选择在内的五个基线。",
+          "llm_conclusion_cn": "为ReLU网络提供了兼顾失真控制与效率的结构化压缩方法。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "approaches for removing redundant parameters or connections from neural networks",
+          "matched_requirement_id": "req-4",
+          "selection_source": "carryover_cache",
+          "paper_id": "2612.03236v1",
+          "carry_days": 1
+        },
+        {
+          "id": "2612.00676v1",
+          "source": "arxiv",
+          "title": "Acquire, Preserve, or Abstain: Student-Aware Factual Knowledge Distillation",
+          "abstract": "Knowledge distillation transfers capabilities from large teachers to smaller students, but its impact on retained student knowledge remains underexplored. We formulate factual distillation as a joint acquisition--preservation problem and distinguish acquisition and preservation hallucination. A controlled study shows that correct targets absent from the initial student are harder to acquire and more disruptive, while conflicting incorrect targets induce interference and overwrite. We propose ApaKD, a gold-free framework that routes examples to acquisition, preservation, or abstention using teacher consistency, student stability, and disagreement. Across two teacher--student pairs and four factual QA benchmarks, ApaKD improves preservation while retaining selective acquisition.",
+          "authors": [
+            "Hayeong Ryu",
+            "Sunhee Jo",
+            "Youngbin Kim"
+          ],
+          "primary_category": "cs.AI",
+          "categories": [
+            "cs.AI",
+            "cs.CL"
+          ],
+          "published": "2026-12-01T01:27:13+00:00",
+          "link": "https://arxiv.org/pdf/2612.00676v1",
+          "tags": [
+            "query:quant-prune"
+          ],
+          "llm_score": 8.0,
+          "llm_evidence_en": "knowledge distillation from large teachers to smaller students with knowledge preservation",
+          "llm_evidence_cn": "从大教师到小学生模型并注重知识保持的知识蒸馏",
+          "llm_evidence": "从大教师到小学生模型并注重知识保持的知识蒸馏",
+          "canonical_evidence": "从大教师到小学生模型并注重知识保持的知识蒸馏",
+          "llm_tldr_en": "ApaKD frames factual distillation as joint acquisition and preservation, routing examples to acquisition, preservation or abstention using teacher consistency and student stability, improving retained student knowledge across QA benchmarks.",
+          "llm_tldr_cn": "知识蒸馏可将大模型能力迁移到小模型，但其对学生已有知识的影响长期被忽视。本文将事实蒸馏建模为获取与保持的联合问题，区分获取型与保持型幻觉，并提出无需标准答案的ApaKD框架，依据教师一致性、学生稳定性与双方分歧把样本路由到获取、保持或弃答。在两组师生模型与四个事实问答基准上，该方法在提升新知识获取的同时显著改善了已有知识的保持。",
+          "llm_tldr": "知识蒸馏可将大模型能力迁移到小模型，但其对学生已有知识的影响长期被忽视。本文将事实蒸馏建模为获取与保持的联合问题，区分获取型与保持型幻觉，并提出无需标准答案的ApaKD框架，依据教师一致性、学生稳定性与双方分歧把样本路由到获取、保持或弃答。在两组师生模型与四个事实问答基准上，该方法在提升新知识获取的同时显著改善了已有知识的保持。",
+          "llm_title_zh": "获取、保持还是弃答：学生感知的事实知识蒸馏",
+          "llm_motivation_cn": "知识蒸馏研究多关注能力迁移，却忽视蒸馏对学生原有知识的破坏。",
+          "llm_method_cn": "提出无金标ApaKD框架，按教师一致性、学生稳定性与分歧路由样本。",
+          "llm_result_cn": "在两组师生模型与四个事实问答基准上提升了知识保持效果。",
+          "llm_conclusion_cn": "将蒸馏重构为获取与保持的联合优化，有助于构建更可靠的紧凑学生模型。",
+          "llm_tags": [
+            "query:quant-prune"
+          ],
+          "matched_query_tag": "query:quant-prune",
+          "matched_query_text": "Find studies about knowledge distillation from large teacher models to compact student models.",
+          "matched_requirement_id": "req-9",
+          "selection_source": "carryover_cache",
+          "paper_id": "2612.00676v1",
+          "carry_days": 1
+        }
+      ]
     }
   }
 }

@@ -1,0 +1,1119 @@
+Title: OMNIS+: Semantic RAN Slicing and Quantization for Dynamic Split Neural Networks
+
+URL Source: https://arxiv.org/pdf/2611.23977v1
+
+Published Time: Thu, 19 Nov 2026 02:13:09 GMT
+
+Number of Pages: 17
+
+Markdown Content:
+> 1
+
+# OMNIS+: Semantic RAN Slicing and Quantization for Dynamic Split Neural Networks 
+
+Langtian Qin, Graduate Student Member, IEEE, Avishkar Dnyaneshwar Kawadgave, Ian Andrew Harshbarger, Le¨ ıla Nasraoui, Senior Member, IEEE, Carla Fabiana Chiasserini, Fellow, IEEE , and Marco Levorato, Senior Member, IEEE 
+
+Abstract —Edge computing enables resource-constrained de-vices to execute machine learning (ML) applications via task offloading, with radio access network (RAN) slicing playing a cru-cial role in provisioning joint communication and computing re-sources. However, existing RAN slicing frameworks rely on static computing models, limiting their ability to exploit dynamic se-mantic data representations enabled by modern neural architec-tures. To address this limitation, we propose OMNIS+, a semantic RAN slicing framework for multi-cell edge computing built upon a new generation of dynamic split neural models. OMNIS+ incorporates dynamic neural compression paired with adaptive quantization for task offloading, providing a versatile decision space across communication payload and compute dimensions. Unlike prior work, we explicitly investigate the interplay between neural compression and information quantization in computer vision tasks. To this end, we design a novel “box” quantization scheme that markedly enhances resilience to transmission bit errors across diverse compression rates. Considering partial sys-tem observability and distinct node objectives, we formulate two interdependent optimization problems: (i) mobile devices (MDs) maximize inference accuracy under quality-of-service (QoS) and queue-stability constraints by jointly adapting dynamic split deep neural network (DNN) branches and cell association; and (ii) each edge server (ES) allocates bandwidth, graphics processing unit (GPU) frequency, and modulation and coding scheme (MCS) to maximize the max–min inference accuracy among associated MDs under cell capacity limits. We solve these problems using a multi-agent distributed optimization framework, where MDs act as causal contextual multi-armed bandit (MAB) agents under backlog-aware Lyapunov control, while each ES executes resource allocation via block coordinate descent (BCD). Com-pared with state-of-the-art baselines, OMNIS+ reduces the QoS violation probability by up to 1.75 × while achieving a better accuracy–violation trade-off. The evaluation code is available at https://github.com/qlt315/OMNIS/tree/journal. 
+
+Index Terms —Edge computing, neural networks, network slicing, semantic communications. 
+
+I. I NTRODUCTION 
+
+The rapid proliferation of machine learning (ML)-driven applications–such as real-time video analytics, autonomous driving, and augmented reality–has introduced computation-ally intensive, latency-critical workloads that involve complex 
+
+L. Qin, A. D. Kawadgave, I. A. Harshbarger, and M. Levorato are with the Donald Bren School of Information and Computer Sciences, University of California, Irvine, USA. L. Nasraoui is with the National School of Computer Science (ENSI), University of Manouba, Tunisia. C. F. Chiasserini is with Politecnico di Torino, Italy. C. F. Chiasserini is also with CNIT, Parma, Italy, and Chalmers University of Technology, Sweden. This work was supported in part by the U.S. National Science Foundation under grant CCF 2140154. A preliminary version of this work was presented at the IEEE International Conference on Computer Communications (INFOCOM), 2026 [1]. 
+
+Fig. 1. Comparison of existing RAN slicing frameworks for edge computing and OMNIS+: (a) Offloading with neural network partitioning [3], (b) Of-floading with static data compression [8], [9], and (c) OMNIS+. 
+
+neural models and high-volume sensor data [2]. Resource-constrained mobile devices (MDs) often struggle to meet these stringent quality-of-service (QoS) demands. To allevi-ate this bottleneck, mobile edge computing (MEC) offloads computation-heavy ML tasks to edge servers (ESs), signifi-cantly reducing execution latency [3]. In this context, radio access network (RAN) slicing plays a pivotal role by flexibly provisioning joint communication and computing resources. However, conventional RAN slicing frameworks for edge computing transmit raw sensor data directly to ESs [4], [5], requiring impractically high data rates (e.g., hundreds of kilobits per frame for joint photographic experts group (JPEG) images on the common objects in context (COCO) dataset [6]). Although recent split-computing schemes [3] (Fig. 1(a)) parti-tion deep neural networks (DNNs) and transmit intermediate feature tensors from MDs, raw tensors remain bandwidth-prohibitive; for instance, ResNet-50’s “conv3” feature map requires 3.1 MB in 32-bit floating-point (FP32) format [7]. Alternatively, semantic communication frameworks (Fig. 1(b)) compress data into compact latent representations. Specifically, [8] relies on static autoencoders that lack adaptability under fluctuating bit error rates (BERs), whereas [9] introduces an adjustable compression factor for dynamic semantic control. Nevertheless, these schemes fail to specify concrete, deploy-able implementations of flexible compression under realistic wireless channel corruptions. To address these limitations, we propose OMNIS+, a novel semantic RAN slicing framework tailored for multi-cell edge computing. OMNIS+ connects semantic slicing with dynamic arXiv:2611.23977v1 [cs.LG] 18 Nov 2026 221 30 40 50 60 68         
+
+> Payload Size (KB)
+> 00.1 0.2 0.29
+> Accuracy
+> 22 30 40 50 60 68
+> Payload Size (KB)
+> 0.25 0.27 0.3
+> STD-3 STD-6 STD-12
+> Fig. 2. Accuracy vs. payload size under STD quantization at SNR equal to 3 dB (left) and 10 dB (right).
+
+neural networks – specifically, multi-branch architectures that flexibly map input data into a compact latent space with adap-tive quantization. Throughout this paper, neural compression 
+
+refers to the neural-encoder mapping from the input to the latent space, while compression denotes the combined neural-compression and quantization process determining the uplink payload size; radio channel coding follows 5G New Radio (5G NR) modulation and coding scheme (MCS) link adapta-tion. On the MD side, our dynamic model features branches corresponding to supervised neural encoder–decoder struc-tures chained with multiple quantization schemes (Fig. 1(c)). These branches offer a fine-grained trade-off between payload compression and error resilience. Upon uplink reception, the ES reconstructs features via the matching neural decoder to perform final inference, forming a flexible, highly efficient semantic execution pipeline when coupled with RAN slicing. To highlight the impact of feature compression on inference under noisy transmission, we conduct a preliminary study. Fig. 2 shows instance-segmentation accuracy on the COCO dataset [6] versus payload size for different signal-to-noise ratio (SNR) levels under standard (STD) quantization. Model details and parameters are given in Secs. IV and VI. We use a split DNN [10] with an encoder–decoder for latent neural compression, followed by STD 8-bit integer quantization [11]. The parameters 3, 6, and 12 denote the output feature channels of the encoder, where larger values yield lower compression ratios. The compressed tensors are then channel-coded using 5G NR MCS indices, making the air payload a function of the selected branch (β, λ ) and MCS rate. This experiment reveals that accuracy scales with payload size up to a saturation plateau, beyond which adding pay-load bits yields negligible accuracy gains while unnecessar-ily exacerbating channel overhead–a phenomenon particularly pronounced at high SNR. Conversely, under poor channel conditions, elevated BER corrupts incoming features, severely degrading ES inference accuracy. These insights demonstrate that adaptive semantic compression is essential for building efficient communication–computation pipelines. Our main contributions are therefore as follows: 
+
+• We introduce OMNIS+, a semantic RAN slicing frame-work for multi-cell edge computing that leverages a dynamic split DNN architecture to generate flexible, compressed latent data representations optimized for downstream inference. 
+
+• We design a novel quantization method that improves the trade-off between compression ratio, bit-error resilience, and task performance in channel regimes where existing quantization techniques fail. To our knowledge, this is the first work to incorporate error resilience into dynamic split DNNs for semantic communications. 
+
+• To balance transmission efficiency, inference accuracy, and queue stability, we formulate two interdependent opti-mization sub-problems for MDs and ESs. MDs maximize a backlog-aware Lyapunov objective by jointly optimizing DNN branch selection and cell association via a causal contextual multi-armed bandit (MAB), while ESs allocate bandwidth, graphics processing unit (GPU) frequency, and MCS via block coordinate descent (BCD) under capacity constraints. 
+
+• We perform extensive evaluations using NVIDIA Sionna. Compared with state-of-the-art baselines, OMNIS+ reduces the QoS violation probability by up to 1.75 × while achieving a better accuracy–violation trade-off. The rest of the paper is organized as follows. Sec. II reviews related work. Sec. III presents the multi-cell system model, and Sec. IV details the dynamic split DNN and quantization methods. Sec. V formulates the MD and ES problems and de-velops the causal contextual MAB and BCD solvers, including regret and complexity analysis in Sec. V-E. Sec. VI reports the evaluation, and Sec. VII concludes the paper. II. R ELATED WORK 
+
+We review existing work closely related to OMNIS+, cate-gorized into mobile edge computing, RAN slicing, and seman-tic communications. We also analyze the limitations of prior art and highlight how OMNIS+ overcomes these challenges to achieve highly efficient and adaptive edge intelligence. 
+
+Mobile edge computing. Recent research focuses on opti-mizing task offloading from MDs to ESs via either binary or partial offloading paradigms. In binary offloading, tasks are atomic, requiring full local execution or complete offloading to the edge [12]. Partial offloading (or split computing) par-titions inference tasks, executing initial model layers locally while offloading subsequent layers to the edge [13]. While some studies jointly optimize task offloading and resource slicing [14], they typically adopt binary offloading models, thereby restricting execution flexibility across communica-tion and computing dimensions. Conversely, existing partial offloading approaches often assume rigid, non-adaptive task partitioning strategies. Online control under long-term queue constraints has also been investigated via Lyapunov optimiza-tion [15] and stochastic programming in air–ground edge systems [16]; yet, such schemes typically treat model archi-tectures and inference pipelines as static. OMNIS+ explicitly links dynamic split neural-network selection, neural compres-sion, and quantization directly to offloading decisions, thereby dynamically tailoring the communication–computing trade-off online rather than relying on binary or static partitioning. 
+
+RAN slicing. It virtualizes physical spectrum and compute resources into isolated network partitions tailored to hetero-geneous service demands. Representative slicing strategies in-clude deep reinforcement learning (DRL) for dynamic caching and mode selection in vehicular networks [17]; congestion-game formulations with unique Nash equilibrium (NE) prop-erties for distributed, privacy-preserving slicing [18]; and joint slice association and bandwidth allocation under strict QoS constraints [19]. Other frameworks consider 0-1 quadratic pro-gramming for 5G micro-cells [20], intent-aware RL for SLA-driven radio scheduling [21], hierarchical multi-timescale DRL 3  
+
+> Fig. 3. System model of OMNIS+. Randomly arriving tasks are queued at each MD. When a task is admitted, the MD selects a dynamic split-DNN branch and a Top-Lserving cell and keeps that association until the task fully completes. Concurrent edge-stage tasks share the cell GPU-frequency pool at the co-located BS/ES. Per-cell RAN control allocates bandwidth, GPU frequency, and MCS.
+
+architectures [22], and uplink/downlink-decoupled vehicular slicing [23]. However, existing frameworks assume fixed, non-adaptive neural network architectures, failing to exploit key synergies between dynamic model adaptation and resource slicing. OMNIS+, instead, integrates dynamic neural networks and jointly optimizes multi-cell resource allocation alongside DNN branch control, enabling personalized provisioning and task-specific customization rather than slicing around a static computing pipeline. 
+
+Semantic communications. They leverage ML-driven data compression to extract and transmit task-relevant information rather than raw bitstreams. Notably, VQ-DeepSC [24] com-bines vector quantization with adversarial learning for resilient image transmission; [25] applies RL-based adaptive semantic coding to preserve critical task content; and [26] models a rate-distortion trade-off using dynamic feature-length encoding suited for fluctuating channels. Closest to our work, SEM-O-RAN [9] introduces semantic RAN slicing for edge task offloading, employing a greedy heuristic to allocate radio, compute, and compression resources. Nevertheless, SEM-O-RAN lacks an explicit feature-compression model and neglects the impact of physical-layer transmission errors and block error rate (BLER) on inference accuracy. While other semantic designs leave compression unspecified or rely on static ar-chitectures, OMNIS+ employs dynamic neural branches with explicit neural compression and quantization while incorpo-rating physical-layer error models into accuracy estimation, significantly enhancing resource utilization over unreliable wireless channels. III. S YSTEM MODEL 
+
+This section presents the OMNIS+ system model. We first describe the multi-cell RAN and the overall task offloading workflow of OMNIS+. We then detail the local computing, wireless transmission, edge computing, and queueing models. 
+
+A. System overview 
+
+As shown in Fig. 3, OMNIS+ includes an edge computing-enabled multi-cell RAN, consisting of C multi-antenna base stations (BSs) each integrated with an ES and a set M =
+
+{1, . . ., M } of multi-antenna MDs distributed across the cov-erage area. Let C={1, . . ., C } denote the set of cells. Each MD and each BS are equipped with ρm and ρb antennas, respectively. The system operates in time slots indexed by 
+
+t = 1 , . . ., T , each of duration δ. Over this horizon, each MD processes a computer vision job consisting of multiple ML inference tasks. Let Nm denote the number of tasks generated by MD m over t=1 , . . ., T , and index these tasks by n = 1 , . . ., N m. Due to limited computing capacity, MD 
+
+m offloads each task to an ES for processing. Every task is an end-to-end request that may span multiple slots. For instance, in a smart-city video surveillance application, the inference job of each MD is to process a camera stream, with each task corresponding to analyzing a single frame to label people, vehicles, and roadside objects [1]. Task n of MD m is associated with QoS requirements {τ hm,n , E hm,n , ω dm,n , ω pm,n },where τ hm,n and Ehm,n are the target delay and energy budgets. The preference weights ωdm,n and ωpm,n capture the relative priority of delay versus energy and satisfy ωdm,n +ωpm,n =1 .For example, a delay-critical MD such as a drone may raise 
+
+ωdm,n , whereas an energy-constrained IoT sensor may raise 
+
+ωpm,n . As tasks and radio conditions vary, a task that misses its delay or energy budget is still completed, and the miss is accounted for in the online utility of Sec. V. OMNIS+ uses a dynamic split DNN with multiple branches, and a gate unit activates one branch per task. Each branch is a split sub-model with a neural-encoder–decoder design. As detailed in Sec. IV, different branches trade off compression ratio against resilience to bit errors and inference accuracy. Each branch consists of two parts: the head model, i.e., the neural encoder on the MD side, and the tail model, i.e., the neural decoder on the ES side. The head model that runs on the MD extracts semantic features from the raw input, performs neural compression and quantization, and forms an uplink bitstream via 5G NR channel coding and modulation. The serving ES recovers the features with the corresponding tail model and produces the inference result, which is then returned to the MD. In OMNIS+, an optimization engine controls the gate unit and selects a serving cell for each MD from a Top-L candidate set, based on the task context and uplink radio quality. This choice sets the quantization method and the feature-channel width of the active branch. Both the branch and the serving cell are decided once when the task is admitted, and they remain fixed until that task fully completes to avoid frequent cell handover and model switching overhead. At each ES, a RAN controller (i) allocates bandwidth and selects the 4
+
+MCS for MDs that still have unfinished uplink payloads, and (ii) shares the GPU-frequency pool among concurrent edge-stage tasks in the cell. Unlike the MD decisions, the RAN slicing strategy is updated every slot as channels, unfinished uplink data, and queues evolve. Thus, as detailed in Sec. V, OMNIS+ couples two-timescale gate control, cell association, and resource slicing in a distributed and context-aware manner. 
+
+B. Local computing model 
+
+When MD m admits its n-th inference task in slot tam,n ,it forms a Top-L candidate set Cm(tam,n ) of nearby cells from the forecast uplink signal-to-interference-plus-noise ra-tios (SINRs) in dB ˆΓm,c (tam,n ) (Sec. III-C). To avoid over-crowded cells, the ranking also uses a coarse load indicator: each ES broadcasts its computing-queue length Qec (t), which will be detailed in Sec. III-E. Let B be the set of quantization methods and W the set of feature-channel widths. Guided by the optimization engine in Sec. V-C, the gate unit selects a branch (βm,n , λ m,n ) ∈ B×W and a serving cell cm,n ∈Cm(tam,n ). The raw input is then fed into the head model of the chosen branch, where it undergoes neural compression and quantization by a specific neural network module in Sec. IV. The local computing delay of the selected head model is 
+
+τ lm,n = φlm,n 
+
+ψlm,n 
+
+f lmνlmχlm
+
+, (1) where ψlm,n is the floating-point operations (FLOPs) of the head model, and f lm, νlm, and χlm are the MD’s GPU fre-quency, number of GPU cores, and FLOPs per cycle per core, respectively. The i.i.d. multiplier φlm,n > 0 is a mean-one lognormal jitter ( E[φlm,n ] = 1 ) that abstracts mild per-inference hardware variability on the MD including dynamic voltage and frequency scaling (DVFS) micro-adjustments, cache and memory contention, etc. Given the GPU-dependent power coefficient ζlm, the local energy consumption is 
+
+Elm,n = ζlm
+
+ f lm
+
+3τ lm,n = φlm,n 
+
+ζlm
+
+ f lm
+
+2ψlm,n 
+
+νlmχlm
+
+. (2) The resulting uplink bitstream subsequently undergoes channel coding and modulation, as detailed later. The up-link information payload in bits is dm,n and depends on 
+
+(βm,n , λ m,n ); the MCS sets the spectral efficiency that drains this payload. 
+
+C. Transmission model 
+
+After local computing, the compressed bitstream is channel-coded and modulated for multiple-input multiple-output (MIMO) uplink transmission. In every slot where MD m
+
+still has unfinished uplink data, the serving ES assigns a discrete MCS index κm(t) ∈ K and a bandwidth share 
+
+bm(t). In this paper, we adopt the transmission model that aligns with the 5G NR MIMO uplink standard [27]. Uplink transmission starts at slot tum,n once the head model finishes all processing. Let drm(t) denote the remaining uplink bits in slot t, with drm(tum,n ) = dm,n . Within a cell, orthogonal frequency-division multiple access (OFDMA) assigns orthog-onal subchannels to associated MDs, so there is no inter-ference from intra-cell MDs, while co-channel interference comes from MDs transmitting to other cells on the same spectrum. Let pm denote the uplink transmit power of MD 
+
+m, Hm,c (t) ∈ Cρb×ρm
+
+the MIMO channel from MD m to cell c in slot t, N z the noise power spectral density, and B
+
+the per-cell bandwidth pool. For the link from MD m to cell c,let Im,c (t) be the set of active interferers, i.e., all MDs j̸ = m
+
+that upload in slot t to a cell other than c. Each interferer 
+
+j ∈ I m,c (t) uses the same fixed-power model with transmit power pj and channel Hj,c (t) toward cell c. Let Muc (t) be the set of MDs uploading to cell c in slot t. The interference-plus-noise covariance at cell c (absolute power over the allocated band bm(t)) is then 
+
+Rm,c (t)= N z bm(t) I+ X
+
+> j∈I m,c (t)
+
+pj bm(t)
+
+B Hj,c (t)Hj,c (t)H . (3) For association forecasts before bm(t) is known, bm(t)
+
+is replaced with an equal share B/ |M uc (t)|. Whitening 
+
+R−1/2 
+
+> m,c
+
+Hm,c and taking its singular values ςℓ yields N s =rank  R−1/2 
+
+> m,c
+
+Hm,c 
+
+ ≤ min {ρb, ρ m} spatial layers. With equal power split across the N s streams, the per-layer SINR of MD 
+
+m at cell c on layer ℓ is 
+
+γm,c,ℓ (t) = pm
+
+N s ς2 
+
+> ℓ
+
+(t), ℓ = 1 , . . . , N s. (4) An exponential effective-SINR mapping (EESM) with param-eter θ > 0 compresses the layers into a scalar linear effective SINR 
+
+γm,c (t) = −θ log 1
+
+N sN s
+
+X
+
+> ℓ=1
+
+exp  −γm,c,ℓ (t)/θ !
+
+, (5) whose value in dB is Γm,c (t)=10 log 10 γm,c (t). Decision-time association uses a forecast ˆγm,c (t) of (5) under the previous slot’s transmitter set, with ˆΓm,c (t)=10 log 10 ˆγm,c (t);the environment realizes (3)–(5) with the current radio grants. Given the serving-cell SINR γm,c m,n (t) and MCS κm(t),the link produces a spectral efficiency (SE) ηm(t) and a BLER 
+
+εm(t) ∈ [0 , 1] . The useful spectral efficiency, or goodput, is 
+
+ηum(t) =  1 − εm(t) ηm(t). (6) Uploading MDs share the cell bandwidth under P  
+
+> m∈M uc(t)
+
+bm(t) ≤ B. In each slot the residual payload is drained at rate bm(t) ηum(t):
+
+drm(t+1) = drm(t) − bm(t) ηum(t) δ+. (7) The realized uplink delay τ um,n is the accumulated airtime from 
+
+tum,n until drm = 0 , and the uplink energy is Eum,n = pmτ um,n 
+
+with the uplink power pm.
+
+D. Edge computing model 
+
+At the ES, the received signal is demodulated and channel-decoded, yielding a recovered bitstream. Edge computing starts only after the uplink tensor has been fully delivered, so that drm = 0 . The recovered task then joins the cell computing set defined in Sec. III-E, while the MD keeps its serving-cell 5
+
+choice until the task finishes. Let Mec (t) be the set of MDs that have finished uplink to cell c and still have unfinished edge-stage work at that ES in slot t. For MD m ∈ M ec (t) with active edge task n, let f em,n (t) ≥ 0 be the GPU frequency allocated to that task in slot t. The ES shares the pool F ec subject to P  
+
+> m∈M ec(t)
+
+f em,n (t) ≤ F ec . Given this allocation, the bitstream is processed by the dequantization module and the neural decoder of the selected tail model to reconstruct features, after which the analysis layers produce the final inference result. Let 
+
+ψem,n be the FLOPs of the matching tail model, and let νec ,
+
+χec , and ζec be the number of GPU cores, FLOPs per cycle per core, and power coefficient of the ES in cell c. As on the MD, φem,n is an independent mean-one lognormal factor for mild ES-side runtime jitter. With residual FLOPs W em,n (t)
+
+and W em,n (tem,n ) = φem,n ψem,n at the first edge slot tem,n , the residual drains as 
+
+W em,n (t+1) = W em,n (t) − f em,n (t) νecm,n χecm,n δ+. (8) The edge delay τ em,n is the time from tem,n until W em,n = 0 ,and the edge energy is 
+
+Eem,n = X  
+
+> t:Wem,n (t)>0
+
+ζecm,n 
+
+ f em,n (t)3δ. (9) The inference result is then returned to MD m; we denote by 
+
+ξm,n the obtained inference accuracy. Because the downlink payload is much smaller than the uplink feature bitstream, downlink transmission delay is neglected in the total delay. 
+
+E. Queueing model 
+
+To capture congestion under random task arrivals and shared edge resources, we maintain a transmission queue at each MD and a computing queue at each ES. All physical queue lengths are counted in the number of tasks. Let Am(t) be the number of new tasks that arrive and join the transmission queue of MD m in slot t, with mean arrival rate αm. Also, let Qum(t)
+
+be the number of tasks that have arrived at MD m but whose uplink payloads have not yet been fully delivered to a serving ES. This count therefore includes tasks waiting in the buffer and the task under local computing or uplink transmission, if any. Tasks that have already entered the edge stage leave Qum.When the MD is idle and the transmission buffer is nonempty, it admits the first waiting task, selects a branch and a serving cell, and keeps that choice fixed until the task finishes. On the ES side, multiple edge-stage tasks run concurrently by sharing the GPU-frequency pool (see Sec. III-D). After local computing completes, the uplink payload is transmitted to the serving cell. Upon successful delivery, the task leaves Qum and enters the computing queue of the serving cell. Let Qec (t) denote the number of tasks that are waiting for or receiving edge computing at the ES of cell c. When MD m
+
+has an unfinished task in slot t, let nm(t) index that task and write cm(t) = cm,n m(t) for its locked serving cell. We also define the aggregate congestion indicator 
+
+˜Qm(t) = Qum(t) + Qecm(t)(t). (10) Thus, the queue updates are 
+
+Qum(t+1) = Qum(t) − Cum(t)+ + Am(t), (11) 
+
+Qec (t+1) = Qec (t) − Cec (t)+ + Aec (t), (12) with [x]+ = max {x, 0}. Here Cum(t) ∈ {0, 1} indicates whether MD m finishes uplink delivery in slot t, Aec (t) = P 
+
+> m
+
+Cum(t)I{cm(t) = c} aggregates such deliveries into cell 
+
+c, and Cec (t) is the number of tasks that complete edge computing at cell c in the slot. IV. D YNAMIC SPLIT DNN MODEL 
+
+A. Dynamic split DNN architecture 
+
+The architecture of the proposed dynamic split DNN is shown in Fig. 3. It is a gated network: a gate routes each task through one of several sections called “branches”. The gate selection is controlled by the OMNIS+ optimization engine in Sec. V. Individually, each branch is a split DNN sub-model with J layers and a bottleneck at a fixed split point. This separates the sub-model into a head H with l layers and a tail 
+
+T with (J − l) layers. The head performs neural compression and quantization, mapping the input into a compact bitstream and thereby trading off task accuracy against uplink payload size. We next describe the head, the tail, and the gate unit. 
+
+Head model. The head model at the MD side includes the set of l initial layers functioning as the neural encoder H(x),with x being an input sample, for semantic feature extraction. The neural encoder follows the structure in [11] and maps x
+
+to an intermediate latent tensor X. We do not train X with an explicit latent loss; it is shaped by gradient flow from the reconstruction objective in the tail. A quantization module then follows the encoder to produce a compact bit representation of X. As shown in Fig. 2 and later in the results, the choice of quantization strongly affects the trade-off among payload size, resilience to bit errors, and inference accuracy. 
+
+Tail model. The tail on the ES inverts the head in two stages. First, an algorithmic dequantizer recovers a tensor representation from the received bitstream. Second, a neural decoder D(·), trained with teacher–student knowledge distilla-tion [11], maps the recovered features to a target intermediate representation hj corresponding to the j-th layer of a larger, non-split teacher model. The remaining tail layers after this point are copied from the teacher and produce the final inference output. 
+
+Gate unit. It activates one split-DNN branch per task and thereby determines energy, delay, and accuracy. Concretely, it selects the quantization method βm,n and the feature-channel width λm,n from the sets B and W defined in Sec. III. In OMNIS+, that choice is scored jointly with Top-L cell associ-ation under a single Lyapunov objective, so compression and serving cell are co-optimized. Beyond standard and entropy quantization, we also use our resilient scheme called box quantization , detailed next. 
+
+B. Box quantization 
+
+The quantization module enables dynamic reduction of the transmitted tensor size after the neural encoder. We consider 6
+
+three quantization methods— standard (STD), entropy (ENT), and the proposed box —and detail each below. 
+
+Standard quantization follows the integer-arithmetic pipeline of [28], which converts floating-point activations into low-precision integers (INT8) that are efficiently executed on widely available integer-only hardware. Let X denote the tensor output of the neural encoder. A min-max normalization 
+
+maps all floating values in X proportionally into a fixed range so that extreme values do not dominate the representation; the normalized tensor has values between 0 and 1. To retain the dynamic range of the original floating-point values, a scaling factor of (2 8 − 1) multiplies the normalized tensor. Finally, a rounding operation maps the scaled floating values 
+
+fX to their nearest discrete integers and yields the quantized tensor Xq =
+
+jfX
+
+m
+
+. As we manipulate data at byte level, we fix the bit depth to 8. Standard quantization achieves only a moderate compression rate, so the resulting payload remains comparatively large and increases uplink overhead. 
+
+Entropy quantization (e.g., Huffman- or arithmetic-based pipelines, and the rANS backends of [29], [30]) can shrink the tensor further by assigning shorter codes to frequent symbols. However, because these codes are variable-length, losing even one bit can drastically change the interpretation of the sequence by shifting the reading frame. This makes entropy quantization unsuitable for distributed edge inference over wireless channels that introduce bit errors. To achieve a better trade-off between compression rate and bit-error tolerance, we develop a lightweight and resilient third method that we name box quantization. Box quantization first applies the standard pipeline above, and then further compresses Xq
+
+with an embedding stage that combines run-length embedding (RLE) and index embedding (IE). Prior to embedding, the extremes min( X) and max( X) are prepended as two 32 -bit floating-point values to facilitate de-normalization at the ES. The embedding then proceeds in two stages which are introduced below. 
+
+Run-length embedding. The quantized tensor Xq is first flattened into a vector xq to facilitate sequential processing. RLE then reduces redundancy by storing each run as a (value, frequency) pair in a byte stream, where the first byte is the unique value and the second byte encodes the number of consecutive occurrences. With bit depth 8, the length of each pair is constrained to 255 , which ensures efficient encoding without exceeding standard byte-size limits. Reshaping xq
+
+into value–frequency pairs disrupts the gradient flow in the head model. To help the network learn more compressible representations—and to help the tail decoder correctly recover 
+
+xq —we apply the compression loss 
+
+Lq (xq ) = υ 1
+
+|xq | 
+
+> |xq|− 1
+
+X
+
+> i=1
+
+ xqi+1 − xqi
+
+2 . (13) The parameter υ is a compression scaling factor: larger values favor compressibility at the cost of accuracy, while smaller values prioritize reconstruction fidelity. The loss Lq (·) penal-izes squared consecutive differences in xq , promoting runs of identical values that shrink the RLE bitstream. Excessive 0 20 40 60 80 00.1 0.2             
+
+> Accuracy
+> 020 40 60 80 00.1 0.2 020 40 60 80
+> Payload Size (KB)
+> 00.1 0.2
+> Accuracy
+> 020 40 60 80
+> Payload Size (KB)
+> 00.1 0.2
+> STD-12 BOX-12 STD-6 BOX-6 STD-3 BOX-3 ENT-12 ENT-6 ENT-3
+> Fig. 4. Accuracy vs. payload size for different quantization methods at various SNRs: 3 dB top-left, 5 dB top-right, 7 dB bottom-left, 10 dB bottom-right.
+
+compression, however, can drive xq toward nearly constant values and hurt reconstruction at the tail. 
+
+Index embedding. IE inserts periodic index markers into the encoded sequence to protect tensor structure under bit errors. Let xc be the RLE output. On the MD, ιx-bit indices are inserted at fixed ιg -bit gaps in the byte stream, mapping the subsequent 8-bit symbols to positions in xc. This adds about 100 ιx/ι g percent overhead. At the ES, the markers allow localized resynchronization after an error, so a corrupted run does not shift the reading frame of the entire payload—a key distinction from entropy quantization. For the air interface, we use 5G NR MCS coding without upper-layer retransmission of the feature bitstream: residual BLER still reduces goodput in (6) and (7), while residual bit flips that pass channel decoding enter the decoder and are handled by IE. 
+
+Dynamic split DNN training. We train the head–tail pair by the two-stage knowledge-distillation procedure of [11]. Stage one freezes the layers after the neural decoder and trains the head plus decoder to match the teacher’s j-th layer via MSE on hj and intermediate activations; box branches additionally use (13). Gradients do not pass through RLE/IE or injected bit flips; error resilience at inference relies on IE markers and 5G NR MCS. Stage two freezes the encoder/decoder and fine-tunes the remaining teacher-initialized tail on the task loss. 
+
+C. Quantization performance evaluation 
+
+To highlight the impact of different quantization methods on the inference performance, we conduct an evaluation ex-periment, and depict the accuracy versus payload size under varying SNR values in Fig. 4. In training for our box quan-tization, we use υ ∈ { 0.15 , 0.075 , 0.0375 } for the bottleneck channel sizes of 12, 6, and 3 respectively. We also include entropy quantization (“ENT”), which uses the same neural architecture as the standard branches but replaces the quantizer with a more advanced, partially differentiable entropy backend such as range asymmetric numeral systems (rANS) [29]. Fig. 4 provides several key insights. On the one hand, entropy quantization is highly sensitive to bit errors, and even a strong MCS cannot fully protect it. Any presence of bit errors leads to a drastic degradation in accuracy, often driving it close to zero. On the other hand, standard quantization strategies require the largest payload to attain the same accuracy. Box quantization falls in between, achieving a better trade-off between payload size and accuracy. Overall, no quantization scheme guarantees optimal performance under all conditions. 7 
+
+> Fig. 5. Two-timescale OMNIS+ control flow.
+
+This motivates us to formulate an optimization problem to dynamically control the whole pipeline jointly with resource allocation. This is also amplified by multi-cell association and queueing: a branch that is optimal for a lightly loaded strong cell may be infeasible under backlog pressure or a weaker Top-L candidate, so online control must jointly adapt (β, λ, c )
+
+rather than treating quantization as an isolated design choice. V. OMNIS+ OPTIMIZATION FRAMEWORK 
+
+To achieve optimal system performance, gate unit control, cell association, and RAN slicing should be jointly optimized based on task contexts and MD channel conditions. Traditional centralized optimization algorithms adopted by other RAN slicing frameworks suffer from significant drawbacks, includ-ing a large solution space which leads to high computational complexity and a high risk of single points of failure. Also, the optimization objectives of MDs and ESs are inherently different. MDs act selfishly, viewing other MDs as competitors for limited resources and focusing on maximizing their own benefits. In contrast, each ES must consider overall fairness within its cell, ensuring a balanced allocation of bandwidth, GPU frequency, and MCS across associated MDs. Due to these factors, formulating a single global optimization problem is impractical. We thus formulate a branch and cell associ-ation problem for each MD, and establish a per-cell RAN resource slicing problem for each ES. Decisions follow dual timescales: the quantization method, feature-channel width, and serving cell are chosen only at task admission, while 
+
+(bm(t), κ m(t), f em,n m(t)(t)) are chosen every slot. Fig. 5 provides a roadmap for the OMNIS+ optimization framework. We first cast the MD and ES goals as long-term problems P1 and P2 . Because these long-term problems are combinatorial and intractable, we decompose them into instantaneous surrogates P1 ′ and P2 ′. At task admission, each MD solves P1 ′ by Gaussian process upper-confidence-bound (GP-UCB) to determine the branch–cell triple (β, λ, c ). Every slot, each ES solves the per-slot RAN slicing problem P2 ′
+
+by BCD over three blocks: P2 .1′ allocates uplink bandwidth, 
+
+P2 .2′ shares GPU frequency among edge-stage tasks, and 
+
+P2 .3′ selects MCS. A shared accuracy Gaussian process (GP) links MD admission scoring to ES MCS selection, and both sides refresh the GP together with exponentially weighted moving average (EWMA) predictors when a task completes. Below we present these formulations and controllers in detail. 
+
+A. Problem formulation: P1 and P2 
+
+We first define the delay, energy, and accuracy metrics used in the optimization problem. For task n of MD m, the to-tal end-to-end delay is τ fm,n =τ bm,n +τ lm,n +τ wm,n +τ um,n +τ em,n ,where τ bm,n is the queueing delay from arrival till local computing starts, τ lm,n is the local computing delay, τ wm,n is the wait from the end of local computing till the next slot boundary, τ um,n is the uplink transmission delay, and τ em,n is the edge computing delay. Under concurrent GPU sharing, edge execution starts as soon as uplink delivery completes, so ES congestion lengthens τ em,n through a smaller share of F ec
+
+rather than adding a separate wait before the tail starts. The total energy is Efm,n =Elm,n +Eum,n +Eem,n , where Elm,n is the MD’s local computing energy, Eum,n is the uplink transmit energy, and Eem,n is the edge computing energy on the ES, as given in Secs. III-B–III-D. The accuracy ξm,n is obtained when the selected branch is run on the bitstream recovered at the ES upon task completion, under the realized channel trajectory and the MCS that is active when the task finishes. In the MD problem, each MD aims to maximize the long-term average inference accuracy of completed tasks subject to per-task delay and energy QoS requirements and long-term stability of the MD backlog ˜Qm in Sec. III-E. Let Km(T ) be the number of tasks completed by MD m by slot T . Then 
+
+P1 : max  
+
+> {βm,n ,λ m,n ,c m,n }
+
+lim  
+
+> T→∞
+
+1
+
+Km(T ) 
+
+> Km(T)
+
+X
+
+> n=1
+
+ξm,n (14a) 
+
+s.t. τ fm,n ≤ τ hm,n , Efm,n ≤ Ehm,n , ∀n, (14b) 
+
+lim  
+
+> T→∞
+
+1
+
+T
+
+> T
+
+X
+
+> t=1
+
+E ˜Qm(t) < ∞, (14c) 
+
+(βm,n , λ m,n , c m,n ) ∈ B×W×C m(tam,n ). (14d) Constraint (14b) imposes the end-to-end delay and energy budgets of each ML task. Constraint (14c) requires strong sta-bility of ˜Qm (bounded time-average backlog). Constraint (14d) restricts each admission decision to a feasible triple. In the online controller of Sec. V-C, (14b) is folded into the erf utility of P1 ′ so that every admitted task still completes when a budget is missed. In the RAN slicing problem, given cell associations, each cell allocates bandwidth and MCS to MDs that are still uploading, and shares its GPU frequency pool among MDs whose tasks are already being decoded/inferred at the ES. Each ES maximizes the long-term average of a max–min accuracy score, subject to per-cell capacity. Then, 
+
+P2 : max   
+
+> κ,b,fe
+
+lim  
+
+> T→∞
+
+1
+
+T
+
+> T
+
+X
+
+> t=1
+
+min  
+
+> m∈M c(t)
+
+ξm,n m(t) (15a) 
+
+s.t. X 
+
+> m∈M uc(t)
+
+bm(t) ≤ B, t = 1 , . . ., T, (15b) 
+
+X 
+
+> m∈M ec(t)
+
+f em,n m(t)(t) ≤ F ec , t = 1 , . . ., T, (15c) 
+
+κm(t) ∈ K , bm(t), f em,n m(t)(t) ≥ 0. (15d) Here Mc(t)= {m : cm(t) = c} collects the MDs that currently have an unfinished task at cell c, with unfinished-task index 8
+
+nm(t) as in Sec. III-E. The long-term objective is the time average of the per-slot max–min value, where each active task contributes its eventual completion accuracy ξm,n m(t).As in Sec. III-C, Muc (t) is the subset of these MDs that still have residual uplink bits in slot t. As in Sec. III-D, Mec (t)
+
+is the subset whose uplink has already finished and whose edge-stage work is still unfinished in that slot, with GPU frequency f em,n m(t)(t) for each such MD. Constraint (15b) limits the sum of bandwidth shares of uploading MDs to the cell pool B. Constraint (15c) limits the sum of GPU frequencies of MDs computing at the ES to the cell GPU pool 
+
+F ec . Constraint (15d) restricts MCS indices to the feasible set 
+
+K and keeps bandwidth and GPU allocations nonnegative. It can be seen that P1 is a nonlinear integer program while P2 
+
+is a mixed-integer nonlinear program (MINLP). 
+
+Theorem 1. The per-slot ES problem P2 is NP-hard. More-over, the one-shot joint branch assignment of all MDs that share a cell under a capacity budget underlying P1 is NP-hard. Proof. Both claims follow by reduction from the generalized assignment problem (GAP), which is NP-hard. For P2 , restrict bm(t) and f em,n m(t)(t) to finite grids in a single slot. Together with discrete MCS, each active MD selects one resource bundle. Mapping MDs to jobs, bundles to agents, a sum-of-accuracies surrogate of the max–min score to profits, and (15b)–(15c) to capacities yields a GAP instance, so P2 is NP-hard. For the joint admission underlying P1 , fix one slot and cell with association already locked, and let each MD admit one task. Choosing a branch (β, λ )∈B×W for every MD under a shared bandwidth or GPU budget that meets (14b) is again a GAP (jobs=MDs, agents=branches, profit=accuracy, capac-ity=cell pool). The distributed per-MD controller inherits this coupling by forecasts of the shared pools at admission. Beyond combinatorial complexity, several structural chal-lenges render problems P1 and P2 particularly intractable in practice. (1) Inference accuracy ξm,n depends on the chosen branch, wireless channel trajectory, and final MCS, lacking a closed-form expression under imperfect channel state infor-mation (CSI) and non-zero BLER; the ES has no accuracy lookup table, so both MDs and ESs must estimate ξ from a shared GP updated by completion reports. (2) Neither the MD nor the ES possesses exact delay or energy models at decision time, because end-to-end delay and energy closely couple local computing, multi-slot uplink goodput, concur-rent GPU sharing, and the hardware architectures and DNN parameters. (3) Each MD observes only local queues, QoS requirements, and Top-L forecast SINRs, forcing it to forecast downstream ES bandwidth, MCS, and GPU allocations that remain unrevealed at admission. Thus, how MDs and ESs share accuracy learning and exchange the information needed to score delay and energy is as vital as the optimization algorithms themselves. To tackle these issues, we instantiate the two-timescale pipeline of Fig. 5. First, we reformulate the long-term MD objective, the budgets in (14b), and the queue-stability con-straint into a per-admission problem P1 ′ (Sec. V-C), solved by a causal contextual MAB that learns accuracy while scor-ing delay, energy, and backlog online. In parallel, each ES solves a per-slot problem P2 ′ via BCD over bandwidth, GPU frequency, and MCS (Sec. V-D), using a shared accuracy GP together with delay/energy forecasts. 
+
+B. Problem transformation: P1 ′ and P2 ′
+
+P1 maximizes a long-term average of inference accuracy subject to the delay and energy budgets in (14b) and to stability of the composite backlog ˜Qm. To obtain a tractable per-admission controller, we fold (14b) into a bounded utility and add a backlog-aware score that favors faster service when ˜Qm
+
+is large. We encode delay and energy with the error function 
+
+erf , which is odd, strictly increasing, and bounded. When 
+
+τ fm,n or Efm,n lies inside the corresponding budget the error-function term is positive; when it exceeds the budget the term is negative. The utility of task n on MD m is 
+
+um,n = ωa ξm,n + ωq 
+
+ωdm,n erf  τ hm,n − τ fm,n 
+
+
+
++ ωpm,n erf  Ehm,n − Efm,n 
+
+
+
+,
+
+(16) where ωa, ωq weight accuracy vs. the QoS score, and ωdm,n ,
+
+ωpm,n keep the delay-versus-energy preference of Sec. III. The backlog-aware score used at admission is 
+
+∆m(t) = tanh   ˜Qm(t)/Q 0  ˜Um(t) − ˜Nm(t), (17) where Q0>0 is a reference backlog counted in tasks, 
+
+˜Nm(t)= αm/Q 0 is the mean arrival rate in units of Q0,
+
+τ svc 
+
+> m,n
+
+=τ lm,n +τ wm,n +τ um,n +τ em,n is the service delay after ad-mission, and ˜Um(t)= δ/ (Q0τ svc 
+
+> m,n
+
+) is the corresponding service rate. The factor tanh( ˜Qm(t)/Q 0) is small when the composite queue holds far fewer than Q0 tasks and saturates near one once ˜Qm reaches a few times Q0, so ∆m(t) stays on a similar numerical scale to um,n . With weights V > 0 and gd>0, the per-admission problem is 
+
+P1 ′ : max  
+
+> {βm,n ,λ m,n ,c m,n }
+
+V u m,n + gd∆m(t) (18a) 
+
+s.t. (βm,n , λ m,n , c m,n ) ∈ B×W×C m(tam,n ). (18b) For the ES, the per-slot problem P2 ′ keeps the max–min accuracy structure of P2 and adds a soft delay/energy score built from the sign-flipped erf relative to (16), 
+
+Φm(t) = ωdm,n m(t) erf  ˆτ fm(t) − τ hm,n m(t)
+
+
+
++ ωpm,n m(t) erf   ˆEfm(t) − Ehm,n m(t)
+
+, (19) with the delay and energy forecasts of Sec. V-D. Accuracy uses the shared GP of Sec. V-C: for locked branch (βm,n m(t), λ m,n m(t)) and MCS κ,
+
+zm(t, κ ) =  Γm,c (t), β m,n m(t), λ m,n m(t), r κ
+
+ and 
+
+ˆξm(t, κ ) = μN ξ
+
+ zm(t, κ ) (posterior mean). For m ∈ M ec (t),
+
+ˆξm is held fixed because the uplink is already complete. The ES solves 
+
+P2 ′ : max   
+
+> κ,b,fe
+
+min 
+
+> m∈M c(t)
+
+ˆξm(t, κ m(t)) − X
+
+> m∈M c(t)
+
+Φm(t) (20a) 
+
+s.t. (15b) , (15c) , (15d) . (20b) 9
+
+C. Branch and cell association control on MDs 
+
+Once the MD selects action am,n = ( βm,n , λ m,n , i ), which maps to the i-th cell in the Top-L set, its decision remains fixed until the task completes. Since the objective value of P1 ′ is observed only after task completion, future task admissions can learn from this outcome. Therefore, we formulate P1 ′ as a contextual MAB problem: at each admission, based on its current observation, i.e., the context, the MD selects an action from A = B×W×{ 1, . . . , L }, with the corresponding reward defined by the Lyapunov score V u m,n + gd∆m(t). Then the MD will know the quality of the selected action and update its policy accordingly. In OMNIS+, we propose a multi-agent causal contextual MAB framework to solve P1 ′. Choosing a branch and cell is a causal intervention do (β, λ, c ) given the observed uplink SINR. The MD cannot lock MCS: a trial index ˆκ is probed from ˆγ by the same inner-loop link adaptation that the ES uses. Accuracy is learned by a shared GP as a function of 
+
+P  ξ | do (β, λ, c ), Γ, r , where r is an MCS coding rate; delay and energy are scored by expert models from payload size, predicted goodput, bandwidth, and GPU share. Using the GP only for accuracy keeps its input low-dimensional. Next we define the context, the arms, and the reward of this causal bandit, and then describe how the policy is learned. 
+
+Context . Before MD m selects a branch and a cell for a task admitted at slot t = tam,n , it constructs a context from all currently available observations: the delay budget 
+
+τ hm,n , energy budget Ehm,n , preference weights ωdm,n and ωpm,n ,the composite backlog ˜Qm(t), the broadcast computing-queue lengths Qec (t), forecast uplink SINRs ˆΓm,c (t), and elapsed buffer waiting time τ bm,n . The composite backlog follows (10), except that at admission the serving cell is not yet locked: the MD uses Qum(t) + Qec (t) for each candidate cell c when that cell is scored. The Top-L set uses two ranking indicators, the forecast SINR ˆΓm,c (t) and the broadcast queue Qec (t) in tasks. Because these quantities have different units, the MD converts each of them to a standardized score across the nearby cells it can hear (a zero standard deviation is replaced by one) and sums the standardized score of ˆΓm,c (t) with that of −Qec (t). It then keeps the L cells with the largest sums as 
+
+Cm(t) = {cm, 1, . . . , c m,L } in that order. Delay and energy use measurement-driven EWMA predic-tors with smoothing ϕ ∈ (0 , 1) , maintained per branch (β, λ ).On completion of branch (β, λ ), let ¯f e be the time-average GPU frequency granted to that task over its edge slots. The MD updates ˆτ lβ,λ ←(1 −ϕ)ˆ τ lβ,λ + ϕτ lm,n , ˆElβ,λ ←(1 −ϕ) ˆElβ,λ +
+
+ϕE lm,n , the edge EWMA coefficients ˆΩeβ,λ ←(1 −ϕ) ˆΩeβ,λ +
+
+ϕτ e ¯f e and ˆπeβ,λ ←(1 −ϕ)ˆ πeβ,λ + ϕE e/( ¯f e)2 (distinct from residual FLOPs W e and power coefficients ζe in (8)–(9)), and a provisional bandwidth ˆbβ,λ ←(1 −ϕ)ˆbβ,λ + ϕb from grants, capped by an equal share of B. Under a forecast GPU share 
+
+ˆf e, the predictors recover ˆτ e = ˆΩeβ,λ / ˆf e and ˆEe = ˆ πeβ,λ ( ˆf e)2.For each candidate (c, β, λ ), a trial MCS ˆκ is probed by 5G NR link adaptation under ˆγm,c (t) [27] (BLER target εt;highest spectral efficiency among feasible indices). With the table BLER ˆε and spectral efficiency ηˆκ at (ˆ γm,c (t), ˆκ), the predicted goodput is ˆηu = (1 − ˆε)ηˆκ from (6). With equal-share GPU ˆf e = F ec / max {1, Q ec (t) + 1 }, the forecasts are 
+
+ˆτ u = dm,n /(ˆbβ,λ ˆηu), ˆEu = pm ˆτ u, ˆτ e = ˆΩeβ,λ / ˆf e, ˆEe =ˆπeβ,λ ( ˆf e)2, then ˆτ svc = ˆ τ lβ,λ + ˆ τ w + ˆ τ u + ˆ τ e, ˆτ f = τ bm,n + ˆ τ svc ,and ˆEf = ˆElβ,λ + ˆEu + ˆEe, where ˆτ w is the residual wait to the next slot boundary. Substituting ˆτ svc into (17) gives the drift forecast ˆ∆( a), and the erf terms of (16) give q(a) in (24); accuracy is filled by the GP below. 
+
+Arms . An arm represents a candidate triple am,n =(βm,n , λ m,n , i ) ∈ A , where A = B×W×{ 1, . . . , L } with cardinality |A| = |B|·|W|· L. The third coordinate i is only the rank in Cm(tam,n ); the serving cell is the mapped identity 
+
+cm,n = cm,i . The causal intervention is therefore do (β, λ, c )
+
+on the locked branch and cell, not on the rank i, and the trial MCS is not part of the intervention. Following the two-timescale design in Sec. III, am,n is fixed upon admission and remains unchanged during task execution. 
+
+Rewards . Upon completion, the MD observes ξm,n , τ fm,n ,
+
+Efm,n , and the component measurements used above to refresh the EWMA predictors and the shared GP. These also form the realized Lyapunov score of P1 ′. At admission the estimated reward is V  ωa ˆξ(a) + ωq q(a) + gd ˆ∆( a), with q(a), ˆ∆( a)
+
+from the expert models and ˆξ(a) from the GP. 
+
+Policy learning . The estimated reward in P1 ′ depends nonlinearly on the branch–cell selection, while nearby feature vectors yield correlated accuracy because nearby (β, λ ) and nearby trial coding rates induce gradual shifts in payload size and BLER. This correlation allows the MD to infer the performance of unobserved arms from observed ones, thereby expediting exploration. Because the MD must make admission decisions prior to ES resource allocation, we employ the GP-UCB algorithm [31], [32] to learn P  ξ | do (β, λ, c ), Γ, r ,rather than modeling the full Lyapunov score directly. Accuracy features have the common form z = (Γ , β, λ, r ):uplink SINR in dB, quantization method, feature-channel width, and MCS coding rate. Queue backlogs and QoS bud-gets are excluded. At admission the MD evaluates z(a) = (ˆΓ, β, λ, r ˆκ) under the candidate-cell forecast and the trial coding rate; the ES MCS block evaluates zm(t, κ ) =(Γ m,c (t), β, λ, r κ) at the current SINR and each candidate rate; each completion appends the admission feature z(am,n )
+
+used when the arm was chosen. Let GP  μ(z), k (z, z′) be the shared accuracy estimator, initialized with a zero-mean prior of bounded variance. After N ξ completions, let ξ1: N ξ be the realized accuracies as noisy GP samples with variance (σξ )2.The posterior mean and covariance kernel are updated as 
+
+μN ξ (z) = kN ξ (z)⊤ ×  KN ξ + ( σξ )2I−1ξ1: N ξ , (21) 
+
+kN ξ (z, z′) = k(z, z′) − kN ξ (z)⊤
+
+×  KN ξ + ( σξ )2I−1kN ξ (z′), (22) where kN ξ (z) = k(z, z1), . . . , k (z, zN ξ )⊤ and KN ξ =
+
+k(zi, zj )N ξ
+
+> i,j =1
+
+. Using this posterior distribution, the MD can evaluate untried arms under the current SINR. Following [31], we use a stationary, anisotropic kernel. Let y be the length-scale vector and Y = diag( y). The Mahalanobis-like distance between feature vectors is defined 10 
+
+as 
+
+q
+
+(z − z′)⊤Y −2(z − z′). We adopt the anisotropic Mat´ ern kernel [32], with σk>0 controlling the kernel amplitude: 
+
+k(z, z′) = ( σk)2
+
+1 + 
+
+q
+
+3( z − z′)⊤Y −2(z − z′)
+
+
+
+× exp 
+
+
+
+−
+
+q
+
+3( z − z′)⊤Y −2(z − z′)
+
+
+
+.
+
+(23) Given the context and action set, MD m uses UCB as the acquisition function. It sets the accuracy forecast to 
+
+ˆξ=μN ξ (z) + ϑσ N ξ (z), where σN ξ (z) = pkN ξ (z, z) is the posterior standard deviation and ϑ > 0 is a confidence multiplier balancing exploration and exploitation. Let ϖ > 0
+
+be a feasibility margin and Avm,n the viable subset of arms with 
+
+ˆτ f (a) ≤ ϖτ hm,n and ˆEf (a) ≤ ϖE hm,n ; if this set is empty, it is replaced by the arm of smallest predicted violation under the erf scores of P1 ′. Substituting the UCB forecast together with the context scores q(a) and ˆ∆( a) into P1 ′, the MD selects 
+
+am,n = arg max 
+
+> a∈A vm,n
+
+h
+
+V  ωa ˆξ(a)+ ωq q(a)+gd ˆ∆( a)
+
+i
+
+, (24) where q(a) = ωdm,n erf  τ hm,n − ˆτ f (a) + ωpm,n erf  Ehm,n −
+
+ˆEf (a) is the weighted QoS score in (16). The hyperpa-rameter ϑ can be dynamically scheduled using RKHS-norm bounds and cumulative information gain [31]. During initial admissions, under-explored feasible branches are prioritized until sufficient observations are collected. The GP is updated only at completion: the MD reports 
+
+ξm,n , and the serving ES appends the feature–label pair above. Intermediate slots do not update the GP. 
+
+D. RAN resource slicing on the ES 
+
+Before MD m starts the uplink, it reports to the serv-ing ES the local quantities that the ES cannot observe: the delay and energy budgets and preference weights 
+
+{τ hm,n , E hm,n , ω dm,n , ω pm,n }, the chosen branch and cell am,n ,the local delay and energy (τ lm,n , E lm,n ), the waiting times 
+
+(τ bm,n , τ wm,n ), and the remaining uplink bits drm. In each later slot t, the ES of cell c measures the current SINRs, updates the remaining bits drm(t), and tracks the computing-queue length Qec (t), the uploading set Muc (t), the edge-computing set Mec (t), and the composite backlog ˜Qm(t) in (10). With these inputs, the ES solves P2 ′ in that slot. The local values reported by the MD stay fixed until the task ends. The ES also keeps a copy of the shared accuracy GP from Sec. V-C and updates it when a completion report (z, ξ ) arrives. When the ES tests (b, κ, f e), it forecasts remaining de-lay and energy with the same structure as at admission (Sec. V-C), but using measured SINR, remaining bits drm(t),and the EWMA coefficients ( ˆΩeβ,λ , ˆπeβ,λ ) of the locked branch 
+
+(β, λ ) = (βm,n m(t), λ m,n m(t)) (shared with the MD via completion reports). The remaining uplink terms are ˆτ um =
+
+drm(t)/(b η um) and ˆEum = pm ˆτ um with ηum from (6). For edge computing, if m / ∈ M ec (t) the ES uses the full-task EWMA values ˆΩem(t) = ˆΩeβ,λ and ˆπem(t) = ˆ πeβ,λ ; if m ∈ M ec (t),it sets the residual work coefficient to the unfinished FLOPs mapped into the same units, ˆΩem(t) = W em,n (t)/(νec χec ), and scales ˆπem(t) = ˆπeβ,λ ˆΩem(t)/ ˆΩeβ,λ . Then ˆτ em = ˆΩem(t)/f e
+
+and ˆEem = ˆ πem(t)( f e)2. Adding the already elapsed uplink and edge time/energy since admission together with the MD-reported local terms yields ˆτ fm and ˆEfm for Φm in (19). If the edge stage has not started, Φm uses the equal-share GPU 
+
+F ec / max {1, Q ec (t) + 1 }.Problem P2 ′ mixes continuous bandwidth and GPU vari-ables with a discrete MCS, and these three choices affect each other through goodput and the GP accuracy prediction. We therefore apply a BCD-style alternating heuristic in three steps: update bandwidth, update GPU frequency, and update MCS. In each outer round the ES holds two blocks fixed, updates the third, and repeats until (b, f e, κ) stop changing or a maximum number of rounds is reached. The allocation from the previous slot is used as the starting point. We do not claim monotonic descent of a single joint objective across the three blocks. We first update bandwidth while MCS and GPU stay fixed. During this step, we keep the goodput ηum unchanged, since goodput depends on SINR and MCS, which are both fixed here. After obtaining the new bandwidths, we refresh SINR and goodput, since a new bm changes the noise and inter-ference terms. With ηum held fixed, a larger bm shortens the predicted uplink delay and lowers the predicted uplink energy. We write the backlog-weighted uplink delay and energy of all uploading MDs under the cell bandwidth limit B as 
+
+P2 .1′ : min 
+
+> b(t)
+
+X 
+
+> m∈M uc(t)
+
+wum(t)
+
+bm(t) (25a) 
+
+s.t. X 
+
+> m∈M uc(t)
+
+bm(t) ≤ B, bm(t) ≥ 0. (25b) The uplink bandwidth weight of MD m is 
+
+wum(t) = 
+
+
+
+1 + ˜Qm(t)
+
+Q0
+
+ drm(t) ωdm,n m(t) + pmωpm,n m(t)
+
+
+
+ηum(t) .
+
+(26) The factor (1 + ˜Qm/Q 0) grows when the backlog is high, so busy MDs get higher priority. The remaining bits drm give more weight to a larger payload. The mix (ωd + pmωp)
+
+reflects whether the MD cares more about delay or energy, and dividing by ηum turns bits into time. From the uplink delay and energy predictions above, we also have 
+
+wum(t)
+
+bm(t) =
+
+
+
+1 + ˜Qm(t)
+
+Q0
+
+ 
+
+ωdm,n m(t) ˆτ um + ωpm,n m(t) ˆEum
+
+
+
+, (27) so P2 .1′ minimizes a backlog-weighted sum of the predicted uplink delay and energy. To solve it, we form the Lagrangian with multiplier μb ≥ 0 for the bandwidth limit, 
+
+J (b, μ b) = X 
+
+> m∈M uc(t)
+
+wum(t)
+
+bm(t) +μb X 
+
+> m∈M uc(t)
+
+bm(t)−B
+
+
+
+. (28) Setting ∂J /∂b m = 0 gives bm = pwum/μ b. Then using P 
+
+> m
+
+bm = B to remove μb yields the closed-form shares 
+
+bom(t) = B
+
+pwum(t)
+
+P 
+
+> i∈M uc(t)
+
+pwui (t) . (29) 11 
+
+So each MD gets a share of B that grows with √wum. After this step, the ES updates SINR and goodput with (3)–(6) under the new bandwidths. We next update GPU frequencies while MCS and bandwidth stay fixed. The ES divides the GPU pool F ec among the unfinished edge-stage MDs. A higher frequency shortens edge delay, which falls as 1/f e, but raises energy, which grows as 
+
+(f e)2. This trade-off under the pool limit is 
+
+P2 .2′ : min  
+
+> fe(t)
+
+X 
+
+> m∈M ec(t)
+
+ωdm,n m(t) ˆΩem(t)
+
+f em,n m(t)(t)+ ωpm,n m(t) ˆπem(t) f em,n m(t)(t)2
+
+!
+
+(30a) 
+
+s.t. X 
+
+> m∈M ec(t)
+
+f em,n m(t)(t)≤F ec , f em,n m(t)(t)≥0. (30b) The first term is the delay cost (ratio of remaining work coefficient to frequency and weighted by ωd); the second one is the energy cost weighted by ωp. We first ignore the pool limit and minimize each MD’s own cost. If ωpm,n m(t)=0 , the MD only cares about delay, and we set its closed-form request to f om=F ec . If ωpm,n m(t)>0, the frequency that best balances delay and energy is 
+
+f om = ωdm,n m(t) ˆΩem(t)2ωpm,n m(t) ˆπem(t)
+
+!1/3
+
+. (31) More remaining work or a larger delay weight raises f om, and a larger energy weight lowers it. Let M+ 
+
+> c
+
+(t) = {m ∈ M ec (t) : 
+
+ωpm,n m(t) > 0} be the edge MDs with a positive energy weight. If every edge MD belongs to this set and the sum of closed-form requests does not exceed F ec , we keep f em,n m(t)(t) = f om.Otherwise we scale the requests to fit the pool, 
+
+f em,n m(t)(t) = F ec
+
+f om
+
+P  
+
+> i∈M ec(t)
+
+f oi
+
+. (32) Finally, we update MCS while bandwidth and GPU stay fixed. MDs that have already finished the uplink no longer need MCS for accuracy, so they are skipped in this step. For each uploading MD m, we choose κm while keeping the MCS of all other MDs fixed. Under that choice, the max– min accuracy part of P2 ′ compares MD m’s own accuracy prediction with the lowest predicted accuracy among the other MDs in the cell, ˇξm(t) = min j∈M c(t)\{ m} ˆξj
+
+ t, κ j (t). If m
+
+is the only active MD, we set ˇξm(t) = + ∞. For each MCS 
+
+κ ∈ K , the ES updates ηum with (6), then uses the delay and energy formulas above to get new ˆτ fm, ˆEfm, and Φm, and reads the GP mean ˆξm(t, κ ) = μN ξ
+
+ zm(t, κ ). It then solves 
+
+P2 .3′ : max 
+
+> κm(t)∈K
+
+min 
+
+n ˆξm
+
+ t, κ m(t), ˇξm(t)
+
+o
+
+−Φm
+
+ t; κm(t).
+
+(33a) The first term favors a higher predicted accuracy that does not fall below the other MDs, and −Φm lowers the score when delay or energy becomes worse. If two MCS values give the same score, the one with higher spectral efficiency is kept. The ES uses only the GP mean here; UCB exploration stays at admission on the MD side. After every uploading MD has been assigned an MCS once, the ES starts the next outer BCD round with the updated MCS and goodput, and repeats the three steps until the allocation stabilizes. 
+
+E. Performance analysis 
+
+In this subsection, we analyze three aspects of the proposed OMNIS+ optimization framework: (i) the learning regret of the multi-agent causal MAB at admission, (ii) the MD–ES control-plane interaction that keeps the shared accuracy GP and compute predictors synchronized, and (iii) the overall computing complexity of GP-UCB admission together with per-slot BCD, including ES-side GP mean queries for MCS. We first examine OMNIS+ learning regret at task admis-sion, showing that it grows sublinearly with the number of completed tasks. As detailed in Sec. V-C, both the QoS score 
+
+q(a) and the drift term ˆ∆( a) are scored by expert models and treated as known at decision time. The unknown term in (24) is the expected accuracy ξ(z) of the admission feature 
+
+z(a) = ( ˆΓ, β, λ, r ˆκ). The admission-time Lyapunov score is 
+
+Sm(t, a) = V
+
+
+
+ωa ξ z(a) + ωq q(a)
+
+
+
++ gd ˆ∆( a). (34) Let Km be the number of completed tasks of MD m, each closing one admission decision, and let tam,s be the admission slot of its s-th completed task. With the feasible set Avm,n of Sec. V-C written Avm,s at that admission, and with am,s the arm chosen then, the instantaneous and cumulative regrets are 
+
+Rm,s = max 
+
+> a∈A vm,s
+
+Sm(tam,s , a) − Sm
+
+ tam,s , am,s 
+
+, (35) 
+
+˜Rm = PKm 
+
+> s=1
+
+Rm,s , and ˜R = P 
+
+> m∈M
+
+˜Rm.
+
+Theorem 2. Assume a Mat´ ern-3/2 accuracy GP with obser-vation noise variance (σξ )2 and UCB multiplier ϑKt (ϱ)>0 for failure probability ϱ∈(0 , 1) . Accuracy observations are pooled across MDs into one shared GP. Let Kt= P 
+
+> m∈M
+
+Km be the total number of completed tasks. Then, for every Km≥1,
+
+P ˜Rm ≤ V ω a
+
+s
+
+8KmϑKt (ϱ)Ψ Kt
+
+log  1 + ( σξ )−2 + 2 
+
+!
+
+≥ 1 − ϱ, (36) 
+
+where ΨKt is the maximum information gain of the shared GP after Kt observations. For feature dimension dim( z) [31], [32], 
+
+ΨKt = O
+
+
+
+(Kt) dim( z)(dim( z)+1) 3+dim( z)(dim( z)+1) log Kt
+
+. (37) 
+
+By a union bound, (36) holds for all m ∈ M at once with probability at least 1 − M ϱ , so ˜R is at most the sum of the 
+
+M right-hand sides. Proof. Under the shared GP posterior, standard GP-UCB analysis bounds the cumulative accuracy estimation error on 
+
+z after Km decisions of MD m [31], [32]. Treating the expert scores q and ˆ∆ as given at decision time, the Lyapunov-score regret (35) is at most that accuracy regret scaled by V ω a.Next, we model the MD–ES control-plane interaction over-head, corresponding to the Interaction latency component in Fig. 6. Let τ z denote the control-plane round-trip time and 
+
+ri denote the control channel transmission rate. OMNIS+ 12 
+
+executes N i = 2 signaling rounds per time slot, comprising a status reporting phase and a resource allocation phase. Denoting the aggregate uplink and downlink control signaling payload sizes by su and sd bytes, respectively, the interaction latency is expressed as τ i = N i τ z + 8( su + sd)/r i.Under a distributed deployment, each MD uploads its se-lected decision arm ( sa bytes), realized accuracy feedback ( sr
+
+bytes) used to append (z, ξ ) to the shared GP at the serving ES, and a local status report ( sl bytes). The serving ES returns a resource grant allocation ( sg bytes) and an edge completion notification ( se bytes); when the GP replica is not co-located with every MD, the ES may also push a compact GP-update digest ( sy bytes) so that MDs refresh their local UCB posterior. Each cell broadcasts a compute-state message ( sc bytes) to facilitate the next Top-L ranking. Thus, the aggregate uplink and downlink signaling sizes are su = M (sa + sr + sl)
+
+and sd = M (sg + se + sy ) + Cs c, respectively. Under a centralized deployment of OMNIS+, each MD instead uploads 
+
+N x raw floating-point observation metrics ( sx bytes each), and the central controller—which hosts the single shared GP— returns both the arm decision and resource grant, yielding 
+
+su = M (N xsx +sl) and sd = M (sa +sg +se)+ Cs c. Conse-quently, distributed OMNIS+ exchanges compact arm reports and accuracy feedback to keep ES/MD GP replicas aligned, whereas the centralized counterpart uploads full observation vectors and hosts one GP at the controller. Finally, we analyze the complexity of the OMNIS+ opti-mization framework, which coordinates GP-UCB admission at MDs with per-slot BCD at ESs, where the MCS block scores each grant candidate by a shared-GP posterior mean query. 
+
+Theorem 3. Assume that the per-cell BCD procedure requires at most Ib outer iterations per slot. Let Kt = P 
+
+> m∈M
+
+Km
+
+be the total number of completed tasks and N ξ ≤ Kt the shared accuracy-GP size. Over T time slots, the overall com-putational complexity of OMNIS+ is O (N ξ )3 + Kt|A| N ξ +
+
+CT I b  ¯M u(1 + |K| N ξ ) + ¯M e , where |A| = |B|·|W|· L, and 
+
+¯M u and ¯M e are the maximum numbers of radio-active and concurrent edge-stage MDs in a cell. Proof. The shared GP is updated once per completion. An incremental posterior update after the sample n costs O(n2),so N ξ completions cost PN ξ 
+
+> n=1
+
+O(n2) = O(( N ξ )3). With a cached factorization of KN ξ + ( σξ )2I, each mean query is 
+
+O(N ξ ); a variance query is O(( N ξ )2) in general, and we count the dominant mean-query cost for admission scoring, giving O(Kt|A| N ξ ). Per cell and slot, (30) costs O( ¯M e).Within each BCD outer iteration, (25) costs O( ¯M u) and (33) evaluates |K| candidates per radio-active MD with one GP mean and one Φ forecast, for O( ¯M u|K| N ξ ). Over Ib iterates, 
+
+C cells, and T slots, we get the last term. Overall, the complexity is polynomial in the shared-GP size, the admission volume, and the per-slot radio/edge workloads. VI. P ERFORMANCE EVALUATION 
+
+A. Parameter settings 
+
+We use NVIDIA Sionna [33] to simulate the multi-cell RAN. The wireless channel follows the 3GPP TR 38.901 Urban Micro model at 3.5 GHz, and includes large-scale path loss and shadow fading. The simulated deployment has C=7 
+
+omnidirectional cells at the centers of a hexagonal grid with inter-site distance 200 m. Each BS uses a 2×4 array with 8
+
+receive antennas and an omnidirectional element pattern, while each MD has 2 transmit antennas. We adopt the random walk model to characterize the mobility, and set the moving speed as 
+
+0.8 m/s [34]. The slot duration δ is 1 s. Thermal noise density is −174 dBm/Hz with an 8 dB noise figure, over the MD’s allocated bandwidth. MCS indices take values in {0, . . ., 28 }.The BLER target is 0.1. Each cell offers a bandwidth pool of 
+
+B=650 kHz. Every MD selects a serving cell from a Top-L=3 
+
+candidate set ranked by forecast uplink SINR in dB and the broadcast computing-queue length Qec .Each MD uses GPU frequency 1.6 GHz, 768 cores, 12 
+
+FLOPs per cycle, power coefficient 0.35 , and transmit power 
+
+0.1 W. Each ES has GPU pool F ec =4 .0 GHz, 12288 cores, 
+
+24 FLOPs per cycle, and power coefficient 0.75 . Realized local/edge FLOPs are further scaled by independent mean-one lognormal jitter with scale 0.1 (about 10% CV), ab-stracting mild DVFS/runtime variability as in (1)–(9). Per-task delay and energy thresholds are drawn from U(1 .60 , 2.50) sand U(0 .11 , 0.26) J. The energy preference weight satisfies 
+
+ωpm,n ∼U (0 .25 , 0.45) , and ωdm,n = 1 − ωpm,n . Task arrivals are Poisson with mean rate αm=0 .07 tasks per slot. We set the Lyapunov weight to V =10 , the accuracy weight to ωa=24 ,and the QoS coefficient to ωq =20 . The drift term is scaled by gd=1 .5. OMNIS+ and C-OMNIS+ use the admission feasibility margin ϖ=0 .88 on predicted delay and energy; GDO defaults to ϖ=1 .0 (the Acc–vio Pareto in Fig. 11 sweeps 
+
+ϖ for both schemes). The drift terms are normalized by the task-count scale Q0=3 . Per-cell BCD stops at tolerance 10 −4
+
+or after at most 30 iterations. The learning task is instance segmentation on the COCO dataset [6] with 80 categories, reported by mAP@[0.5:0.95]. The dynamic split DNN is built on Mask R-CNN with a ResNet-50 backbone. The neural encoder has three convo-lutional stages: the first follows the initial ResNet-50 block with batch normalization, a rectified linear unit (ReLU), and max-pooling; the next two stages use stride-2 convolutions for downsampling. The tail aligns hj with the output of ResNet-50’s first block under the stage-one mean squared error (MSE) reconstruction of Sec. IV, while the remaining three ResNet blocks stay in the teacher-initialized tail; box branches additionally use (13) during that stage. The decoder has two deconvolutional and two convolutional layers, and box quantization uses a standard bottleneck. Online control selects among the 6 branches {Box , STD }×{ 3, 6, 12 } and a Top-L=3 
+
+cell, so |A| = 18 arms. Entropy quantization is not used online because of its extreme BER sensitivity. Finally, we distill from a Mask R-CNN teacher (mAP 41.80%) and train the head/tail models using the two-stage procedure in Sec. IV and [11]. 
+
+B. Benchmarks 
+
+We compare OMNIS+ against the following benchmarks, modified or extended from state-of-the-art RAN slicing or edge computing frameworks. We label the proposed scheme 13 
+
+as “OMNIS+” and retain the ablation “OMNIS” from our previous work [1]. OMNIS fits a contextual GP to the scalar utility ˆum and selects arms by V  μ(a) + ϑσ (a) + gd∆
+
+with UCB acquisition, where μ and σ are the posterior mean and standard deviation of that utility GP. Unlike OMNIS+, which estimates accuracy through a causal mechanism P  ξ |
+
+do (β, λ, c ), Γ, r ˆκ
+
+ and evaluates soft QoS with the wireless model and measurement-driven compute predictors before composing with Lyapunov drift, OMNIS learns ˆum end-to-end, so accuracy and QoS effects remain entangled in the GP while drift stays an additive online term. Other benchmarks are introduced as follows. 
+
+• Greedy-based optimization (GDO) [3], [9]: GDO employs a heuristic for joint branch and Top-L cell selection. For each candidate arm it predicts delay and energy with the same 
+
+measurement-driven compute predictors and wireless model as OMNIS+. An arm is QoS feasible if those predictions meet the task delay and energy limits. Accuracy is estimated separately. For each branch, GDO maintains a running average of realized accuracy from completed tasks, and adds a small exploration bonus when that branch has been tried few times. Among QoS feasible arms it selects the one with the largest accuracy estimate. Thus GDO differs from OMNIS+ not only in the objective, but also in how accuracy is learned. The ES then solves the same BCD problem as OMNIS+. 
+
+• Centralized OMNIS+ (C-OMNIS+) [1], [32] : C-OMNIS+ is the centralized counterpart of OMNIS+. A central controller hosts the shared accuracy GP and scores each MD with the same causal objective, measurement-driven QoS predictors, drift, and grant-EWMA bandwidth forecast. Scoring and GP updates run sequentially, and MDs upload observations to the controller instead of deciding locally. Each ES still solves the same BCD problem as OMNIS+. 
+
+• Deep Q-network (DQN) [35], [36]: A centralized value-based DRL baseline that approximates joint action values with a neural network. One learner observes the concatenated global state of all MDs and selects a joint action a=( a1, . . ., a M ),where each local action encodes a (branch, Top-L cell-rank) pair. The reward is the mean Lyapunov objective V u + gd∆.When training the model, an online network selects the greedy next action, while a periodically synced target network evaluates that action to reduce overestimation, together with experience replay and epsilon-greedy exploration. The ES solves the same BCD problem as OMNIS+. 
+
+• Proximal policy optimization (PPO) [37], [38] : A cen-tralized DRL baseline that uses an actor–critic structure to learn the arm selection strategy. A shared-trunk actor factors as Q 
+
+> i
+
+πi(ai|s), and a critic estimates the return V u + gd∆.Training follows on-policy clipped PPO with generalized advantage estimation (GAE) and entropy regularization. The ES solves the same BCD problem as OMNIS+. 
+
+• Multi-agent PPO (MAPPO) [34], [39] : MAPPO extends PPO under centralized training with decentralized execution (CTDE). Each MD runs a parameter-shared local actor on its own observation and selects a local action that encodes a branch and a Top-L cell rank. A centralized critic is trained on the concatenated global state of all MDs, with the team reward equal to the mean Lyapunov objective V u + gd∆. The OMNIS+ C-OMNIS+ OMNIS GDO DQN PPO MAPPO 0510 15 20 25 30  
+
+> Runtime [ms/slot] Action Selection Model Update Interaction Resource Allocation
+> Fig. 6. Convergence and running time performance of different schemes. The top panel shows the Lyapunov reward per slot averaged over MDs over 500
+> slots. The bottom panel shows control plane running time.
+
+ES solves the same BCD problem as OMNIS+. 
+
+C. Results and analysis 
+
+We evaluate all schemes under different parameter settings in terms of the Lyapunov reward, delay, energy consumption, inference accuracy, task backlog, and QoS constraint violation probability. 
+
+Convergence performance. The top panel of Fig. 6 reports the Lyapunov reward under the default setting with M =25 ,averaged over 5 random seeds. The plotted horizon is T =500 
+
+slots. Curves are running averages over a trailing window of 60 
+
+slots of the per-slot MD-mean objective, and the shaded bands are mean ± one standard deviation across seeds. OMNIS+ rises quickly and stays near a late-horizon mean of about 8.4,the best among distributed schemes. It learns only accuracy with a Gaussian process, and evaluates delay, energy, and queue backlog with the shared measurement-driven predictors, so each MD can raise V u + gd∆ once accuracy estimates become reliable. OMNIS stays near 6.9 because it learns one scalar utility and mixes accuracy with QoS penalties. Relative to OMNIS, OMNIS+ improves this per-slot reward by about 22% . C-OMNIS+ follows OMNIS+ closely and ends near 8.5, about 1% above OMNIS+. The small gap arises because C-OMNIS+ rescores MDs that pick the same cell under a shared bandwidth forecast, while OMNIS+ lets each MD decide locally in parallel. GDO stays near 6.7. Among arms that meet the delay and energy limits, it simply picks the one with the highest predicted accuracy and never accounts for queue backlog in its objective. DQN, PPO, and MAPPO remain in the 6.1–6.4 range, because a scalar return is hard to learn when accuracy feedback is delayed and the channel across cells keeps changing. The bottom panel of Fig. 6 reports per-slot control plane running time on a workstation with dual Intel Xeon Plat-inum 8470Q CPUs, 750 GB RAM, and an NVIDIA GeForce RTX 5090 GPU. Each bar stacks four parts. Action selection 
+
+is the time to score candidate arms and pick the branch–cell action. Model update is the time to refresh the accuracy GP or the DRL policy from completed-task feedback. Interaction is 14 0 2 4 6 8 10 6810                
+
+> Reward
+> 0246810 1.4 1.6 1.8
+> Latency [s]
+> 0246810 0.03 0.04 0.05 0.06
+> Energy [J]
+> 0246810
+
+SNR [dB]      
+
+> 15 20 25
+> Acc. [%]
+> 0246810
+
+SNR [dB]      
+
+> 0.1 0.15 0.2
+> Violation Prob.
+> 0246810
+
+SNR [dB]                        
+
+> 0.08 0.085 0.09 0.095
+> Backlog [tasks]
+> OMNIS+ C-OMNIS+ OMNIS GDO DQN PPO MAPPO
+> Fig. 7. Performance of different schemes under varying SNR. The top row shows reward, average delay, and energy from left to right. The bottom row shows accuracy, violation probability, and backlog from left to right. 510 15 20 25 6810
+> Reward
+> 510 15 20 25 1.4 1.6 1.8
+> Latency [s]
+> 510 15 20 25 0.04 0.05 0.06
+> Energy [J]
+> 510 15 20 25
+
+Number of MDs     
+
+> 16 18 20 22
+> Acc. [%]
+> 510 15 20 25
+
+Number of MDs     
+
+> 0.1 0.2 0.3
+> Violation Prob.
+> 510 15 20 25
+
+Number of MDs        
+
+> 0.08 0.09 0.1
+> Backlog [tasks]
+> OMNIS+ C-OMNIS+ OMNIS GDO DQN PPO MAPPO
+> Fig. 8. Performance of different schemes under varying numbers of MDs. The top row shows reward, average delay, and energy from left to right. The bottom row shows accuracy, violation probability, and backlog from left to right.
+
+the modeled MD–ES exchange of local delay/energy reports and edge completion reports that all schemes use to keep the shared compute predictors updated. Resource allocation 
+
+is the per-cell BCD that assigns bandwidth, GPU frequency, and MCS. The main insight is that distributed control is much cheaper than centralized control. OMNIS+ costs 13 .3 ms/slot, which is far below the 1 s slot length δ, because each MD scores arms and runs the accuracy GP in parallel and only reports its chosen action. C-OMNIS+ uses the same score but is centralized. One controller scores MDs one by one, rescores collisions on the same cell, and each MD uploads a full observation instead of an action. C-OMNIS+ therefore costs 20 .6 ms/slot, about 1.55 × that of OMNIS+, for only about a 1% reward gain on the same causal score. Centralized DQN and PPO spend even more time on online model updates. MAPPO is lighter with local actors, but its reward still lags OMNIS+. Therefore, OMNIS+ almost matches C-OMNIS+ in reward while saving much running time, which is suitable for online RAN control. 
+
+Average performance under different SNRs. Fig. 7 reports average performance for target best cell SNR from 0 to 10 dB, averaged over 3 independent runs. A higher SNR raises the instantaneous SINR of each link between an MD and a cell, which increases the feasible MCS and spectral efficiency and lowers the block error rate. Consequently, uplink transmissions need fewer time slots: delay and energy go down while accuracy rises and QoS violations fall. OMNIS+ achieves the highest reward and the most stable accuracy gains. With better channels and moderate queues, its accuracy GP predicts higher expected accuracy from wider branches, while the online delay, energy, and backlog scores continue to reject overloaded cells. Selections therefore move toward wider models such as Standard-12 and Box-6 and toward stronger Top-L associ-ations. Relative to the conference-style scalar-utility learner OMNIS, OMNIS+ improves inference accuracy by up to 
+
+42 .5% over this SNR sweep (peak gains near 10 dB). OMNIS improves more slowly because its single utility GP mixes accuracy with soft QoS penalties. C-OMNIS+ closely follows OMNIS+ under the same score. GDO selects the arm with the highest predicted accuracy among QoS feasible candidates but has no backlog trade-off. DRL baselines improve with SNR but remain far below OMNIS+. 
+
+Average performance under different MD numbers. Fig. 8 shows system performance across varying numbers of MDs 
+
+M from 5 to 25 , averaged over 3 independent runs. Increasing 
+
+M raises cell contention and reduces per-MD bandwidth and 15 0.05 0.1 0.18 0.28 0.4 -20 020 
+
+> Reward
+
+0.05 0.1 0.18 0.28 0.4 0510 15 
+
+> Latency [s]
+
+0.05 0.1 0.18 0.28 0.4 0.04 0.06 0.08 
+
+> Energy [J]
+
+0.05 0.1 0.18 0.28 0.4 
+
+Arrival Rate [tasks/slot] 
+
+10 15 20 
+
+> Acc. [%]
+
+0.05 0.1 0.18 0.28 0.4 
+
+Arrival Rate [tasks/slot] 
+
+00.5 1
+
+> Violation Prob.
+
+0.05 0.1 0.18 0.28 0.4 
+
+Arrival Rate [tasks/slot] 
+
+0246
+
+> Backlog [tasks]
+
+OMNIS+ C-OMNIS+ OMNIS GDO DQN PPO MAPPO 
+
+Fig. 9. Performance of different schemes under varying task arrival rates. The top row shows reward, average delay, and energy from left to right. The bottom row shows accuracy, violation probability, and backlog from left to right. 0 0.2 0.4 0.6 0.8 1OMNIS+ C-OMNIS+ OMNIS GDO DQN PPO MAPPO SNR=2                                                                                                              
+
+> S-3 S-12 B-3 S-3 S-12 B-3 B-3 S-12 S-3 S-12 S-6 B-3 B-3 S-12 B-6 B-3 S-12 S-3 S-3 B-3 B-6
+> 00.2 0.4 0.6 0.8 1SNR=4
+> S-3 S-6 S-12 S-3 S-12 S-6 B-3 S-3 S-12 S-12 S-6 B-3 S-12 B-12 B-3 B-3 S-12 S-3 S-3 B-3 B-6
+> 00.2 0.4 0.6 0.8 1SNR=6
+> S-6 S-12 S-3 S-12 S-6 S-3 B-3 B-6 S-12 S-12 S-6 B-3 B-6 B-3 S-6 B-3 S-3 S-12 S-3 B-3 B-6
+> 00.2 0.4 0.6 0.8 1Action Pick Probability OMNIS+ C-OMNIS+ OMNIS GDO DQN PPO MAPPO MDs=10
+> S-12 S-6 S-3 S-12 S-6 S-3 B-3 B-6 S-12 S-12 S-6 B-3 B-3 S-12 S-6 B-3 S-12 S-3 S-3 B-3 B-6
+> 00.2 0.4 0.6 0.8 1Action Pick Probability MDs=15
+> S-12 S-6 S-3 S-12 S-3 S-6 B-3 S-3 B-12 S-12 S-6 B-3 B-12 S-3 B-6 B-6 B-12 S-12 S-3 B-6 B-3
+> 00.2 0.4 0.6 0.8 1Action Pick Probability MDs=20
+> S-3 S-12 S-6 S-3 S-12 S-6 B-3 S-3 B-6 S-12 S-6 B-3 B-12 S-12 S-3 B-12 S-12 S-6 S-3 B-6 B-12
+
+Fig. 10. Action pick probabilities of different schemes under varying parameters. The top row corresponds to SNR = 2 , 4, 6 dB from left to right. The bottom row corresponds to M = 10 , 15 , 20 from left to right. 
+
+GPU allocations. At light load, the mean Lyapunov reward can first rise near M =10 as more MDs finish tasks; beyond that point, delays grow, QoS penalties grow, and reward falls. Uplink energy rises due to longer transmission under contention, while computing energy per task falls as ES GPU resources are shared among more tasks. As delay and energy budgets become harder to meet, violation rates and backlogs rise. Queue-aware controllers then move toward compressed branches: OMNIS+ accuracy first improves with more learning samples, then levels off or slightly decreases once compression dominates. OMNIS+ keeps the best reward and violation trade-off across all M because it scores accuracy separately from online backlog drift. As M grows, each MD can switch to a compressed branch or a less loaded Top-L cell without treating congestion as utility noise. In contrast, OMNIS suffers greater reward loss and higher violations because its scalar GP model treats contention penalties as low utility for wider branches, which leads to overly conservative decisions. C-OMNIS+ follows OMNIS+ closely under the same objective and resolves cell conflicts by local shared-pool rescoring rather than cell reassignment. GDO maximizes predicted accuracy only among predicted QoS-feasible arms and reacts weakly to backlog growth. DRL baselines degrade further as M increases because credit assignment is hard under coupled queues and interference. At M =25 , OMNIS+ reduces the QoS violation probability by 1.75 × relative to GDO, while keeping a better accuracy–violation trade-off. 
+
+Performance under different task arrival rates. Fig. 9 eval-uates system performance across Poisson arrival rates α (with 
+
+αm=α for all m), averaged over 3 independent runs. As 
+
+α increases, tasks arrive faster than they are processed, so the composite backlog ˜Qm(t) builds up, delay and energy violations rise, and the backlog score ∆m weighs more heavily in V u + gd∆. Mean reward therefore first rises with more completions at moderate α, then falls sharply once backlog and QoS penalties dominate, and turns negative at the highest 
+
+α. Consequently, all schemes move toward smaller payloads, though their mechanisms differ. Under default V =10 , OM-NIS+ keeps higher mean rewards than distributed baselines at moderate arrivals. When backlogs rise, its explicit drift score favors compressed branches and safer cells and gives up some accuracy to limit queue growth; this compression also yields an energy curve that first rises and then falls for OMNIS+, C-OMNIS+, and GDO, whereas DRL energy 16 
+
+keeps climbing. OMNIS yields lower rewards with higher backlogs because it must estimate this trade-off from noisy scalar samples. C-OMNIS+ inherits this drift-aware score. When admitted tasks compete for the same cell, its capped bandwidth forecast further favors smaller payloads. In contrast, GDO maximizes predicted accuracy subject only to delay and energy feasibility gates: without an explicit backlog term, it has lower peak rewards and higher violations under arrival surges, even though those gates still limit its backlog relative to DRL. Likewise, DRL baselines optimize scalar team returns without a drift term, so their backlogs grow much larger than those of OMNIS+ at high α.
+
+Action selection probabilities under varying parameters. 
+
+Fig. 10 shows the measured branch selection frequencies under different SNRs and MD counts, averaged over 3 independent runs, which explains the metric trends above. When SNR in-creases or M decreases, OMNIS+ assigns higher probability to Standard-12 and Box-6. Better spectral efficiency and lighter contention shorten transmission time for a given payload, so the online QoS and drift scores leave room for higher-accuracy branches. When SNR is poor or M is large, OMNIS+ moves mass to compressed models such as Box-3, which reduces airtime, decoding failures, and bit-queue growth at the cost of lower clean accuracy. This switch with channel and load explains why reward and accuracy improve with SNR, and why violation growth stays moderate as M increases. OMNIS shows a similar compression bias but stays more focused on Box-3 at moderate SNR, which matches its slower return to wide branches after early backlog penalties. GDO places more mass on heavier branches whenever they remain QoS feasible, reflecting accuracy maximization without a backlog term. DQN, PPO, and MAPPO spread probability more evenly across branches, which shows weaker focus under delayed scalar rewards. C-OMNIS+ closely matches the OMNIS+ histogram, with only local branch changes when multiple MDs collide on a cell. Overall, these results show that OMNIS+ adapts its branch selection strategy as the radio and load context changes, and keeps a clearer accuracy–QoS trade-off than scalar-utility or greedy baselines. 
+
+Accuracy and violation trade-off. GDO can reach higher raw accuracy than OMNIS+ under a loose feasibility gate, but its violation probability is also higher. To show that OMNIS+ offers a better accuracy–violation trade-off, Fig. 11 compares OMNIS+ and GDO under fixed shared parameter settings, averaged over 3 independent runs. We sweep the feasibility margin ϖ on predicted delay and energy, with 
+
+ˆτ f ≤ϖτ hm,n and ˆEf ≤ϖE hm,n , so that the realized violation ranges overlap. Under a loose gate, GDO reaches higher raw accuracy by freely admitting heavy branches, but the realized violation rate is also much higher. Tightening the gate reduces both accuracy and violation and moves GDO into the same accuracy and violation region as OMNIS+ for comparison. Across the overlapping violation band from about 0.12 to 0.15 ,OMNIS+ achieves higher accuracy under the same violation probability. At matched accuracy, OMNIS+ yields a lower violation probability. Thus, OMNIS+ is preferable when both task quality and QoS reliability matter. 0.1 0.12 0.14 0.16 0.18 0.2 0.22 0.24 0.26   
+
+> Violation Probability
+> 12 14 16 18 20 22
+> Avg. Acc. [%]
+> Feasibility Margin Increases
+> OMNIS+ GDO
+> Fig. 11. Accuracy and violation trade-off of OMNIS+ and GDO.
+
+VII. C ONCLUSIONS 
+
+We proposed OMNIS+, a semantic RAN slicing framework for multi-cell edge computing. By combining dynamic split neural networks with adaptive quantization, OMNIS+ provides flexible payload and computing options that remain resilient to bit errors under varying radio conditions. In particular, we proposed box quantization to improve the trade-off between compression rate and transmission robustness for task offload-ing. To address partial observability and differing objectives of network nodes, we formulated two coupled problems for MDs and ESs. Each MD maximizes inference accuracy under QoS and queue-stability constraints by jointly selecting the split-DNN branch and a serving cell through a causal contextual MAB under a backlog-aware Lyapunov objective. Each ES maximizes a max–min accuracy score under per-cell capacity limits and, online, solves P2 ′ via BCD over bandwidth, GPU frequency, and MCS. Results show that, compared with state-of-the-art baselines, OMNIS+ reduces the QoS violation probability by up to 1.75 × while achieving a better accuracy– violation trade-off. REFERENCES [1] L. Qin, I. A. Harshbarger, L. Nasraoui, C. F. Chiasserini, and M. Lev-orato, “OMNIS: Semantic RAN slicing via dynamic split neural net-works,” in IEEE INFOCOM , 2026, pp. 1–10. [2] K. Huang and W. Gao, “Real-time neural network inference on ex-tremely weak devices: agile offloading with explainable AI,” in ACM MobiCom . ACM, 2022, p. 200213. [3] X. Tang, X. Chen, L. Zeng, S. Yu, and L. Chen, “Joint multiuser DNN partitioning and computational resource allocation for collaborative edge intelligence,” IEEE Internet Things J. , vol. 8, no. 12, pp. 9511–9522, 2021. [4] W. Wu et al. , “Dynamic RAN slicing for service-oriented vehicular networks via constrained learning,” IEEE J. Sel. Areas Commun. , vol. 39, no. 7, pp. 2076–2089, 2021. [5] C. Puligheddu et al. , “OffloaDNN: Shaping DNNs for scalable offload-ing of computer vision tasks at the edge,” in IEEE ICDCS , 2024, pp. 624–634. [6] T.-Y. Lin et al. , “Microsoft COCO: Common objects in context,” in        
+
+> ECCV , 2014, pp. 740–755. [7] K. He, “Deep residual learning for image recognition,” in IEEE/CVF CVPR , 2016, pp. 770–778. [8] Z. Ji and Z. Qin, “Computational offloading in semantic-aware cloud-edge-end collaborative networks,” IEEE J. Sel. Topics Signal Process. ,vol. 18, no. 7, pp. 1235–1248, 2024. [9] C. Puligheddu, J. Ashdown, C. F. Chiasserini, and F. Restuccia, “SEM-O-RAN: Semantic O-RAN slicing for mobile edge offloading of com-puter vision tasks,” IEEE Trans. Mobile Comput. , vol. 23, no. 7, pp. 7785–7800, 2024. [10] Y. Matsubara, M. Levorato, and F. Restuccia, “Split computing and early exiting for deep learning applications: Survey and research challenges,”
+> ACM Comput. Surv. , vol. 55, no. 5, dec 2022. 17
+
+[11] Y. Matsubara, D. Callegaro, S. Singh, M. Levorato, and F. Restuccia, “BottleFit: Learning compressed representations in deep neural networks for effective and efficient split computing,” in IEEE WoWMoM , 2022, pp. 337–346. [12] G. Chen, Q. Wu, R. Liu, J. Wu, and C. Fang, “IRS aided MEC systems with binary offloading: A unified framework for dynamic IRS beamforming,” IEEE J. Sel. Areas Commun. , vol. 41, no. 2, pp. 349–365, 2023. [13] L. Zhao et al. , “A digital twin-assisted intelligent partial offloading approach for vehicular edge computing,” IEEE J. Sel. Areas Commun. ,vol. 41, no. 11, pp. 3386–3400, 2023. [14] L. Qin, H. Lu, Y. Chen, B. Chong, and F. Wu, “Toward decentralized task offloading and resource allocation in user-centric MEC,” IEEE Trans. Mobile Comput. , vol. 23, no. 12, pp. 11 807–11 823, 2024. [15] H. Jiang, X. Dai, Z. Xiao, and A. Iyengar, “Joint task offloading and resource allocation for energy-constrained mobile edge computing,” 
+
+IEEE Trans. Mobile Comput. , vol. 22, no. 7, pp. 4000–4015, 2023. [16] Y. Chen, K. Li, Y. Wu, J. Huang, and L. Zhao, “Energy efficient task offloading and resource allocation in air-ground integrated MEC systems: A distributed online approach,” IEEE Trans. Mobile Comput. ,vol. 23, no. 8, pp. 8129–8142, 2024. [17] H. Xiang, S. Yan, and M. Peng, “A realization of Fog-RAN slicing via deep reinforcement learning,” IEEE Trans. Wireless Commun. , vol. 19, no. 4, pp. 2515–2527, 2020. [18] S. DOro, F. Restuccia, T. Melodia, and S. Palazzo, “Low-complexity distributed radio access network slicing: Algorithms and experimental results,” IEEE/ACM Trans. Netw. , vol. 26, no. 6, pp. 2815–2828, 2018. [19] Y. Sun, S. Qin, G. Feng, L. Zhang, and M. A. Imran, “Service provi-sioning framework for RAN slicing: User admissibility, slice association and bandwidth allocation,” IEEE Trans. Mobile Comput. , vol. 20, no. 12, pp. 3409–3422, 2021. [20] S. DOro, L. Bonati, F. Restuccia, and T. Melodia, “Coordinated 5G network slicing: How constructive interference can boost network throughput,” IEEE/ACM Trans. Netw. , vol. 29, no. 4, pp. 1881–1894, 2021. [21] C. V. Nahum et al. , “Intent-aware radio resource scheduling in a RAN slicing scenario using reinforcement learning,” IEEE Trans. Wireless Commun. , vol. 23, no. 3, pp. 2253–2267, 2024. [22] M. Setayesh, S. Bahrami, and V. W. Wong, “Resource slicing for eMBB and URLLC services in radio access network using hierarchical deep learning,” IEEE Trans. Wireless Commun. , vol. 21, no. 11, pp. 8950– 8966, 2022. [23] K. Yu, H. Zhou, Z. Tang, X. Shen, and F. Hou, “Deep reinforcement learning-based RAN slicing for UL/DL decoupled cellular V2X,” IEEE Trans. Wireless Commun. , vol. 21, no. 5, pp. 3523–3535, 2022. [24] Q. Fu, H. Xie, Z. Qin, G. Slabaugh, and X. Tao, “Vector quantized se-mantic communication system,” IEEE Wireless Commun. Lett. , vol. 12, no. 6, pp. 982–986, 2023. [25] D. Huang, F. Gao, X. Tao, Q. Du, and J. Lu, “Toward semantic communications: Deep learning-based image semantic coding,” IEEE J. Sel. Areas Commun. , vol. 41, no. 1, pp. 55–71, 2023. [26] J. Shao, Y. Mao, and J. Zhang, “Learning task-oriented communication for edge inference: An information bottleneck approach,” IEEE J. Sel. Areas Commun. , vol. 40, no. 1, pp. 197–211, 2022. [27] 3GPP, “NR; Physical layer procedures for data,” 3rd Generation Part-nership Project (3GPP), Technical Specification (TS) 38.214, 2024. [28] B. Jacob et al. , “Quantization and training of neural networks for efficient integer-arithmetic-only inference,” in IEEE/CVF WACV , 2018, pp. 2704–2713. [29] J. Duda, “Asymmetric numeral systems: entropy coding combining speed of Huffman coding with compression rate of arithmetic coding,” arXiv:1311.2540, 2013. [30] Y. Matsubara, R. Yang, M. Levorato, and S. Mandt, “Supervised Compression for Resource-Constrained Edge Computing Systems,” in 
+
+IEEE/CVF WACV , January 2022, pp. 2685–2695. [31] A. Krause and C. S. Ong, “Contextual gaussian process bandit optimiza-tion,” in NeurIPS . Curran Associates Inc., 2011. [32] J. A. Ayala-Romero, A. Garcia-Saavedra, X. Costa-Perez, and G. Iosi-fidis, “Bayesian online learning for energy-aware resource orchestration in virtualized RANs,” in IEEE INFOCOM , 2021, pp. 1–10. [33] J. Hoydis et al. , “Sionna: An open-source library for next-generation physical layer research,” arXiv:2203.11854, 2022. [34] L. Qin, H. Lu, Y. Chen, B. Chong, and F. Wu, “Toward decentralized task offloading and resource allocation in user-centric MEC,” IEEE Trans. Mobile Comput. , vol. 23, no. 12, pp. 11 807–11 823, 2024. [35] S. Mhatre, F. Adelantado, K. Ramantas, and C. Verikoukis, “Intelligent QoS-aware slice resource allocation with user association parameteriza-tion for beyond 5G O-RAN-based architecture using DRL,” IEEE Trans. Veh. Technol. , vol. 74, no. 2, pp. 3096–3109, 2025. [36] X. Chen, S. Hu, C. Yu, Z. Chen, and G. Min, “Real-time offloading for dependent and parallel tasks in cloud-edge environments using deep reinforcement learning,” IEEE Trans. Parallel Distrib. Syst. , vol. 35, no. 3, pp. 391–404, 2024. [37] V.-D. Nguyen et al. , “Network-aided intelligent traffic steering in 6G O-RAN: A multi-layer optimization framework,” IEEE J. Sel. Areas Commun. , vol. 42, no. 2, pp. 389–405, 2024. [38] B. Xie, H. Cui, Y. He, and M. Guizani, “A deep reinforcement learning approach for dependent task offloading in multi-access edge computing,” 
+
+IEEE Trans. Cogn. Commun. Netw. , vol. 11, no. 4, pp. 2601–2617, 2025. [39] H. Li et al. , “Collaborative task offloading and resource allocation in small-cell MEC: A multi-agent ppo-based scheme,” IEEE Trans. Mobile Comput. , vol. 24, no. 3, pp. 2346–2359, 2025.
