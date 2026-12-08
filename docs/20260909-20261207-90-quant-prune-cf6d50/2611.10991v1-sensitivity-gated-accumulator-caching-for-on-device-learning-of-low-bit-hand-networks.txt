@@ -1,0 +1,2259 @@
+Sensitivity-Gated Accumulator Caching for
+On-Device Learning of Low-Bit Hand Networks
+Soroor Ghandali*
+Kanika Mamgain
+Manjot Kaur
+Akanksha Shukla
+Shashira Guntuka
+Department of Applied Data Science, San José State University, San José, CA, USA
+{soroor.ghandali, kanika.mamgain, manjot.kaur02, akanksha.shukla, shashira.guntuka}@sjsu.edu
+Abstract
+Small hand-tracking networks are deployed as 4- and 8-bit codes, and they should keep adapting to a user’s camera
+after deployment, on the device and within roughly the memory of the model itself. Quantization-aware training cannot
+do this cheaply, because it keeps a 32-bit master copy of every weight together with its optimizer state, about 96 bits
+per weight. Training the codes directly with stochastic rounding needs no copy but injects rounding noise at every
+step, and the methods that remove this noise keep a residual buffer for every weight. We introduce sensitivity-gated
+accumulator caching (SGAC), which keeps residual state for only a small and changing set of weight groups. A
+set-associative cache of 8-bit accumulators collects the sub-step updates of the groups with the largest Fisher-weighted
+squared code step and writes them into the codes as whole steps; an evicted line is flushed by stochastic rounding, and
+a group without a line does not move until it is admitted. We prove that the write-back is unbiased and show, under a
+local quadratic model, that rounding a sub-step update costs loss of the same order as the update’s own gain, so that
+rounding pays only where the expected gradient is large relative to the curvature. On a 383k-parameter hand-keypoint
+network, SGAC trains with 8.1 bits of state per weight. Scored on the 4/8-bit network that the device runs after
+adaptation, it has the highest mean accuracy of nine deployed low-bit networks on two simulated cameras. On twelve
+ImageNet-C corruptions it has the highest average of corrupted and clean accuracy of seven deployed methods, ahead
+of the PEQA-style, ECO-style and direct low-bit baselines with confidence intervals that exclude zero, and it matches
+an 8-bit accumulator kept for every weight with 56% of that state.
+Keywords On-device learning · low-bit training · quantization · stochastic rounding · domain adaptation · hand pose
+estimation
+1 Introduction
+Hand interfaces that run on a laptop or in a browser rely on small networks. The webcam has to be read in a few tens of
+milliseconds per frame, often for two hands at once, and the models are therefore stored compactly, typically as 4- or
+8-bit integer codes with a scale and an offset per group of weights [1,2]. Keypoint networks trained on public datasets,
+however, lose accuracy when the camera, the lighting or the user changes [3,4]. A natural remedy is to keep adapting
+the network on the device, where the user’s images already are [5,6]. The network that has to adapt is then the low-bit
+network itself.
+This is harder than it sounds, because the updates of an adaptation are tiny compared with the grid on which a low-bit
+weight lives. In our keypoint network the median code step of a 4-bit group is 0.011, while a typical step of an adaptive
+optimizer changes a weight by about 3 × 10−4, roughly 3% of one code step. A code can only move by whole steps, so
+such an update cannot be written as it is. Quantization-aware training solves the problem by keeping a 32-bit master
+copy of every weight with two Adam moments [1,2,7]; for our 383k-weight network that is 4.6 MB of training state
+next to a 0.23 MB model. Adapter methods such as QLoRA [8,9] avoid the copy but leave the codes frozen, so the
+adapters must either stay beside the codes at inference or be merged into them, where every change below half a
+step is rounded away. Stochastic rounding [10–12] moves the codes directly and needs no copy, yet it adds noise to
+*Corresponding author: soroor.ghandali@sjsu.edu.
+1
+arXiv:2611.10991v1  [cs.CV]  7 Nov 2026
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Perception (App. A)
+Gestures (App. A)
+Intent (App. A)
+Learning in
+low-bit memory:
+SGAC (§4,
+Algorithm 1)
+Webcam
+frame It
+person
+(right hand)
+cat
+(left hand)
+PalmNet-D
+hands + face, 157k
+PalmNet-K
+383k, 4/8-bit
+PalmNet-K
+383k, 4/8-bit
+staggered motion
+gate + buffer
+GestureTCN, 47k
++ FDR gate
+GestureTCN, 47k
++ FDR gate
+gesture memory
+(8/4-bit keys)
+Intent
+grammar
+G(·, st)
+SoundTag, 218k
+(microphone)
+codes (“ROM”): 4/8-bit q
+scales s, offsets β
+cache (“SRAM”): 23% of
+groups, 8-bit accum. a
+P R
+t
+P L
+t
+yR
+t
+yL
+t
+admit by πg
+commit / flush
+updated in place
+Figure 1: Overview of the two-hand system (top) and of SGAC (bottom); each panel is described in the section named in its title.
+For each hand, PalmNet-K turns the frame It into keypoints P R
+t or P L
+t , GestureTCN turns them into gesture tokens yR
+t or yL
+t , and
+the intent grammar G turns tokens into actions given the scene state st. SGAC updates the deployed 4/8-bit codes in place through a
+small cache of accumulators.
+every weight at every step [13]. Methods that remove this noise keep a residual for every weight: an accumulator in
+in-memory training [14], a gradient average in Bop [15], a low-bit buffer in Error Diffusion [16], or a momentum that
+absorbs the rounding error in ECO [17].
+Our starting point is the observation that not every weight needs its residual all the time. During a short adaptation, most
+of the useful change happens in a minority of sensitive weight groups. For the other groups, rounding can do more harm
+than good. Once the network has partly adapted, the new-camera update begins to work against the images it already
+knows, and rounding adds noise on top; in our ablation, letting these groups wait instead of rounding them is worth 1.4
+points, most of it on the original images. Sensitivity-gated accumulator caching (SGAC) puts this into practice with a
+small cache, organized like a processor cache, that holds 8-bit sub-step accumulators for the groups with the largest
+Fisher-weighted squared code step. A cached group commits its accumulated update to the codes in whole steps. When
+its line is evicted, the remainder is flushed by stochastic rounding, so nothing is lost in expectation, and every group
+without a line waits. We call this policy wait-or-write-back. Since the codes serve as the only copy of the convolution
+weights, the network on the device is the trained network after every step, and no conversion follows the adaptation.
+The paper makes three contributions.
+• A training rule (Section 4) that allocates residual state to a changing, sensitivity-ranked subset of weight groups
+and lets the rest wait. Table 1 in Section 2 places it among existing methods; to our knowledge, no prior method
+combines group-level, reassignable residual state with deferred rather than rounded updates for the weights it does
+not cover.
+• An analysis (Section 5) showing that the write-back is unbiased, that stochastic rounding of a sub-step update costs
+loss at first order in the step, and when waiting is better than rounding for an objective that weighs the new and the
+original data. Measured with unbiased Hessian estimates on our network, the share of weight groups for which
+waiting is better grows from 6% at the start of adaptation to 37% after 400 steps, as the update turns against the
+original images.
+• A deployed-format evaluation (Section 6) that scores every method on the 4/8-bit network the device runs after
+adaptation, with step sizes chosen on validation data. Under this protocol, adapters that look strong while kept
+in full precision lose up to 5.8 points on the new camera once they are merged, and SGAC’s deployed network
+has the highest mean accuracy of the nine deployed low-bit networks we compare on two simulated cameras, with
+8.1 bits of training state per weight and 2.3 to 29 times less state traffic per step than its full-precision and adapter
+2
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+counterparts.
+We developed SGAC for a two-hand webcam interface in which the right hand directs one character and the left hand
+another (Fig. 1); every network in it is trained from scratch and stored at 4/8 bits. Section 7 summarizes this system,
+and Appendices A and B describe its other components and their results. None of that material is needed to follow or
+reproduce the method.
+2 Related Work
+Low-bit training without a master copy. Training directly on low-bit weights with stochastic rounding (SR) goes
+back to Gupta et al. [10], and later work analyzed it [11,13] and scaled it to language models [12]. Li et al. [13] showed
+that SR loses the greedy, exploitative behavior of full-precision training near a minimum, which is consistent with our
+finding that rounding hurts most after the network has adapted. Several methods add a residual to remove the rounding
+noise. In-memory mixed-precision training keeps a high-precision accumulator for every weight and transfers whole
+device steps when it crosses a threshold [14]. Bop keeps a real-valued gradient average per binary weight and flips the
+weight when the average passes a threshold [15]. Error Diffusion replaces the latent weight of a binary network with a
+2–8-bit residual per weight [16], and ECO folds the rounding error into the optimizer momentum [17]. All of these
+keep residual state either for every weight or for none.
+Adapters, sparse and grid-only fine-tuning. LoRA and QLoRA train low-rank side modules over a frozen base [8,9];
+QA-LoRA restricts them so that the merge into group-wise offsets is exact [18], and LoQT merges a low-rank factor
+into the quantized weights at intervals [19]. SpIEL re-selects a sparse set of full-precision deltas during fine-tuning
+over a 4-bit base [20]. PEQA tunes only the quantization scales [21], and BitFit and TinyTL update only biases [5,22].
+FISH Mask fixes a sparse set of parameters by their Fisher information [23], sparse on-device training updates layers
+or channels chosen offline [6], and a recent study protects a gradient-ranked budget of weights with full-precision
+copies [24]. These methods change the network beside the codes, or only its grid; when a change has to reach the codes,
+it is rounded at merge time.
+Sensitivity scores and caches. Fisher information or Hessian traces multiplied by the squared quantization step are
+used to choose bit widths after or during training [25,26]; SGAC uses the same product to decide which groups receive
+accumulator precision while the network learns. Outlier weights are commonly kept at higher precision [27]. A set-
+associative cache of full-precision embedding rows over a low-precision table has been proposed for recommendation
+models, with rows chosen by access frequency [28]. Compute-in-memory designs store frozen weights in ROM and
+train a small SRAM part such as a residual branch [29,30]; SGAC instead trains the stored codes themselves through
+the cache.
+Re-parameterized convolutions. Structural re-parameterization trains several convolution branches and merges them
+into one kernel for inference [31,32], and the same effect can be produced by reshaping the gradient of the merged
+kernel [33,34]. Our compass gradient (Section 4) applies this equivalence to the six-branch block of our networks, so
+that the folded kernel on the device can still be trained.
+What SGAC adds. Table 1 sorts the closest methods by where they keep the residual of a sub-step update and by
+what happens to a weight that has none. SGAC differs in three respects. First, its residual state is allocated per group,
+by sensitivity, and reassigned during training, rather than kept for every weight. Second, a group without state waits
+instead of being rounded; in SR, ECO and Error Diffusion every weight moves at every step. Third, an evicted line
+is flushed by stochastic rounding, so reassigning the cache never biases the update (Proposition 1). The ablation in
+Section 6.7 measures the first two: with the same codes and the same update, an 8-bit accumulator for every weight, the
+arrangement of in-memory training, reaches the same accuracy as SGAC with 14.6 instead of 8.1 bits of state; a 2-bit
+residual for every weight, the arrangement of Error Diffusion at roughly the same memory (8.6 bits), is 1.6 points less
+accurate; and rounding the uncached groups instead of letting them wait costs 1.4 points.
+3 Problem Formulation
+Notation. The weights of a layer l are cut into groups of ng = 64, and the layer has a code width of bl bits. Group g
+stores integer codes qi ∈{0, . . . , 2bl −1}, one code step (scale) sg and one offset βg, and a weight is Wi = sg qi + βg.
+An update ∆Wi is measured in code steps as di = ∆Wi/sg; most |di| are far below one. L is the training loss,
+3
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 1: How each method handles an update smaller than one code step.
+Method
+Residual kept for
+Residual state
+Weights without
+residual
+How an update reaches the deployed
+codes
+QAT, master copy [1,2]
+every weight
+32-bit copy + Adam
+–
+codes re-made from the copy at every
+step
+Direct SR [10–12]
+none
+–
+rounded at every
+step
+every step, with rounding noise
+In-memory mixed
+precision [14]
+every weight
+32-bit accumulator
+–
+whole device steps transferred when the
+accumulator passes a threshold
+Bop [15]
+every weight
+real-valued gradient
+average
+–
+sign flip past a threshold (binary weights)
+Error Diffusion [16]
+every weight
+2–8-bit residual,
+SR-quantized
+–
+flip when the residual crosses a grid level
+ECO [17]
+every weight
+momentum, error fed back –
+every step, rounding error injected into
+momentum
+FISH Mask [23]
+fixed Fisher subset
+full-precision copy
+frozen
+– (full-precision training)
+SpIEL [20]
+changing sparse
+subset
+fp deltas + Adam
+frozen
+kept beside the codes, or rounded at
+merge
+QLoRA [9] / LoQT [19]
+none (codes frozen)
+low-rank adapters + Adam frozen
+merged and rounded, at the end or
+periodically
+QA-LoRA [18] / PEQA [21]
+none
+group adapters / scales +
+Adam
+frozen
+exact, but only offsets or scales change
+SGAC (ours)
+changing, πg-ranked
+23% of groups
+8-bit sub-step
+accumulator
+wait (codes
+unchanged)
+whole steps on commit; unbiased flush
+on eviction
+gi = ∂L/∂Wi the gradient of one batch, and Fg a running average of g2
+i over the group, an estimate of its Fisher
+information.
+Learning in low-bit memory. After deployment, a network is stored as codes q with per-group scales s and offsets β.
+When the camera, the lighting or the user changes, it meets a new distribution D′ and should adapt on the device:
+min
+q
+E(x,y)∼D′ L
+ f(x; W(q, s, β)), y
+
+s.t. qi ∈{0, . . . , 2bl −1},
+M ≤¯b + B,
+(1)
+where M is the persistent training state per weight, ¯b is the average code width and B is a small budget of extra bits. As
+in supervised domain adaptation, labeled samples from D′ are available; in our system they come from a two-minute
+guided calibration (Appendix A). The network must remain deployable after every step, and it should keep its accuracy
+on the original distribution D. Success is therefore measured on the stored network W(q, s, β) after adaptation: a
+method that learns in another format, such as full-precision weights or adapters, has to be converted back into codes
+before the device can run it.
+4 Sensitivity-Gated Accumulator Caching
+SGAC solves the problem of Section 3 with three decisions. The deployed codes are the only copy of the convolution
+weights, so nothing is unfolded or re-made. Updates are measured in code steps: whole steps are written to the codes,
+and the fraction below one step is kept in an 8-bit accumulator. And only a small, changing subset of weight groups
+holds an accumulator at any time; a group that loses its accumulator writes back its remainder by a fair coin flip, and a
+group without one waits.
+4.1 Low-Bit Storage
+Every convolution is stored group-wise. A group g holds ng = 64 weights with one scale sg and one offset βg:
+Wi = sg qi + βg,
+qi ∈{0, . . . , 2bl −1},
+(2)
+where l is the layer of weight i. The first convolution and the output head use bl = 8, and all other layers use bl = 4.
+These two layers hold less than 1% of the weights, so the codes take 4.0 bits per weight on average, or 3.99 bits once
+4
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Training: six branches, each with batch normalization
+3×3
+1×3
+3×1
+1×1
+“+” stencil
+“×” stencil
+fold exactly: sum of the six kernels
+deployed: one 3×3 kernel, stored as 4/8-bit codes
+On the device: gradient g of the folded kernel
+g
+g ⊙Ωr
+g ⊙Ωc
+g ⊙Ωo
+Φ+⟨Φ+, g⟩
+Φ×⟨Φ×, g⟩
+sum and rescale to ∥g∥: (3)
+ˆg: the direction the six branches would give, no branch stored
+Figure 2: The compass gradient. A CompassConv block is trained with six branches and folded into one 3 × 3 kernel for deployment
+(top). On the device, the gradient g of the folded kernel is projected onto the three masks and the two stencils of (3) and summed
+(bottom), which gives the update direction the six branches would have produced, without storing a branch.
+the outliers below are stored separately (Table 2); Section 6.9 checks this choice. The 1% of weights farthest from their
+group median are stored separately as outliers [27]. In this format the keypoint network occupies 0.23 MB (Fig. 5(f)).
+4.2 Update in Code Units
+SGAC solves (1) by updating the codes of (2) directly (Fig. 3, Algorithm 1). The backward pass runs through the
+low-bit weights and returns gi = ∂L/∂Wi. The outliers and the biases, about 1% of the parameters, are kept at full
+precision and trained with Adam; their state is counted in Table 2.
+Compass gradient. Our networks are built from CompassConv blocks, which are trained as six branches and folded
+into one 3 × 3 kernel for deployment (Appendix A). For plain gradient descent, training several linear branches is
+equivalent to training the merged kernel with the gradient projected onto each branch and summed [33,34]. For the
+CompassConv branches these projections are three masks and two rank-1 stencil projections (Fig. 2), which give the
+direction
+ˆg ∝g ⊙(1 + Ωr + Ωc + Ωo) + Φ+⟨Φ+, g⟩+ Φ×⟨Φ×, g⟩,
+(3)
+where Ωr, Ωc and Ωo are the row, column and center masks of the 3 × 3 kernel, Φ+ and Φ× are the axial and diagonal
+averaging stencils, and ˆg is rescaled to the norm of g. The map is fixed and stores nothing, so SGAC trains the kernel
+the device actually runs instead of a set of branches kept beside it. In the 400-step adaptations of Section 6, the compass
+and the plain gradient reach the same accuracy within 0.2 points (Table 8); the fold therefore costs nothing during
+adaptation.
+Update. Each group keeps one exponential average of its squared gradient,
+Fg ←ρFg + (1 −ρ) 1
+ng
+P
+i∈g ˆg2
+i ,
+(4)
+and the update of weight i, in code steps, is
+di = −η
+ˆgi
+sg (
+q
+ˆFg + ϵ)
+,
+(5)
+where ˆFg is the bias-corrected average and η the learning rate. This is an RMSprop-style step with one second moment
+per group instead of one per weight. Most |di| are far smaller than one code step, which is why a plain low-bit update
+would round them away.
+5
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Codes (“ROM”): low-bit q, one row per layer
+8-bit (first layer)
+4-bit
+8-bit (head)
+cached group (64 weights)
+outlier (full precision)
+Cache (“SRAM”): set-associative, write-back
+set 0
+set 1
+set 2
+set 3
+one line = 64
+8-bit accumulators
+admit top-A
+groups by πg
+commit whole steps;
+flush on eviction
+Figure 3: SGAC memory layout. The low-bit codes (“ROM”) are the only copy of the convolution weights; a set-associative cache
+(“SRAM”) holds 8-bit accumulators for a few groups, which write whole code steps back; uncached groups wait.
+wait
+cached
+wait
+code qi
+commit +1
+commit +1
+flush: ⌊ai⌋+ ξi
+accumulator
+ai (8 bits)
++1
+0
+no line:
+codes fixed;
+gradients
+update Fg
+line given to
+a group with
+larger πg
+admission by πg, (8)
+eviction, (7)
+step t
+Figure 4: Wait-or-write-back for one weight group. While the group has no line, its codes do not move and its gradients only update
+Fg (wait). Once admitted, its sub-step updates di accumulate in 8 bits and the codes move by whole steps as the accumulator crosses
+±1 (commit). On eviction, the remainder (0.6 of a step in this example) is rounded stochastically into the codes (flush), so nothing is
+lost in expectation.
+4.3 Write-Back Cache
+The cache has S sets of A ways. Set-associativity limits the admission search to A candidates per set; a direct-mapped
+and a fully associative cache give the same accuracy (Section 6.7), so the organization is a matter of cost. Fig. 4 follows
+one group through the policy. A line holds the accumulators ai of one group and a tag, and each group maps to one set
+by a hash of its index. The sum ai + di is formed in a register, and only the remainder, |ai| < 1, is stored, in 8 bits with
+a resolution of 1/128 of a code step (the remainder is stochastically rounded to this grid). For a cached group,
+ai ←ai + di,
+qi ←qi + trunc(ai),
+ai ←ai −trunc(ai),
+(6)
+so a code moves only by whole steps. A group without a line keeps its codes until it receives one; its gradients still
+update Fg, but its updates are not applied until it is admitted (deferred update). When a line is evicted, its remainder is
+written back by stochastic rounding,
+qi ←qi + ⌊ai⌋+ ξi,
+ξi ∼Bernoulli
+ ai −⌊ai⌋
+
+.
+(7)
+If many codes of a group reach the end of their range, the group range is widened by one step and its codes are
+re-mapped.
+6
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Algorithm 1 One step of SGAC
+Require: codes (q, s, β), cache with accumulators a, averages F, step t, batch (x, y)
+1: Forward with W = s q + β of (2); backward to get g = ∂L/∂W
+2: ˆg ←compass gradient of g by (3); update Fg by (4)
+3: for each cached group g and each i ∈g do
+4:
+di ←(5); commit whole steps by (6)
+5: end for
+6: Uncached groups: codes unchanged (wait)
+7: Update outliers and biases with Adam
+8: if t mod T = 0 then
+9:
+πg ←ngFgs2
+g by (8) for every group
+10:
+In each set, keep the top-A groups; flush evicted lines by (7); set a ←0 for new lines
+11: end if
+12: return updated codes and cache (the codes are the deployable network)
+Table 2: Persistent training state per weight (bits).
+Component
+FP + Adam QAT QLoRA-4 Direct SR SGAC
+weights (32-bit) or master copy
+32
+32
+–
+–
+–
+Adam moments of the weights
+64
+64
+–
+–
+–
+low-bit codes (¯b)
+–
+–
+3.99
+3.99
+3.99
+scales and offsets (16-bit per 64)
+–
+–
+0.52
+0.52
+0.52
+adapters + Adam (rank 4)
+–
+–
+6.48
+–
+–
+gradient averages Fg (32-bit per 64)
+–
+–
+–
+0.52
+0.52
+accumulator cache (B)
+–
+–
+–
+–
+2.00
+outliers: value + index
+–
+–
+0.32
+0.32
+0.32
+outliers: Adam moments
+–
+–
+–
+0.64
+0.64
+biases + Adam
+–
+–
+0.16
+0.16
+0.16
+total
+96
+96
+11.47
+6.14
+8.14
+Outliers (1% of the weights) and biases are trained with Adam by direct SR and SGAC; QLoRA
+keeps the codes, scales, offsets and outliers frozen and trains its adapters and the biases, so it
+carries no Adam state for the outliers. Ranks 1 and 8 of QLoRA give 6.61 and 17.95 bits.
+Admission. Every T steps, each set keeps the A groups with the largest priority
+πg = ng Fg s2
+g,
+(8)
+the Fisher-weighted squared step that is used to choose bit widths [25, 26]. Here it decides which groups receive
+accumulator precision. Section 5 relates πg to the rounding noise a group would suffer without a line, and Section 6.8
+measures how close the resulting cache comes to the best possible one.
+4.4 Training Memory
+With ¯b-bit codes, 16-bit scales and offsets and a 32-bit Fg per group of 64 weights, a cache of B bits per weight, and a
+share po of outliers stored with a 16-bit value, a 16-bit index and two Adam moments, the persistent training state per
+weight is
+M ≈¯b + 1 + B + 96 po + mb bits,
+(9)
+where mb counts the biases and their Adam moments. Table 2 lists every component for the main methods. For SGAC,
+(9) gives 8.1 bits per weight, of which 2 are the cache; with 8-bit lines of 64 accumulators and a 32-bit tag, B = 2
+covers 23% of the groups. A 32-bit master copy with Adam needs 96 bits.
+5 Analysis: When Waiting Beats Rounding
+This section explains the two halves of the policy. Proposition 1 shows that the cache changes the noise of learning but
+never its direction. Propositions 2 and 3 show what rounding costs and when a group without a line is better off waiting,
+and Corollary 1 shows which groups should hold a line.
+7
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Assumptions. Proposition 1 is exact. The other statements describe a single step and rest on four assumptions. (A1) The
+loss is replaced by its second-order Taylor model around the current weights. (A2) Rounding errors are independent
+across weights and of the batch; stochastic rounding satisfies this by construction. (A3) Off-diagonal curvature terms
+are dropped; they enter at order η2, and the device has no access to them in any case. (A4) Within a step, the group
+average Fg is treated as a constant. Section 6.8 tests the predictions numerically on a quadratic and on PalmNet-K.
+Throughout, g denotes the gradient that drives the update; in a CompassConv layer this is the compass gradient ˆg of (3).
+Throughout, an update of di code steps with |di| < 1 is applied in one of three ways: exactly (the group is cached, and the
+update is accumulated and written back in whole steps), by stochastic rounding (the code moves by ξi ∈{⌊di⌋, ⌊di⌋+1}
+with E[ξi] = di), or not at all (wait).
+Proposition 1 (Unbiased write-back). Let ut be the update (5) of one weight at step t if its group holds a line,
+and ut = 0 otherwise, and let at be its remainder. For any admission and eviction schedule and any horizon t1,
+qt1 + at1 −q0 = P
+t<t1 ut + Zt1, where Zt1 is a zero-mean martingale, up to clipping and re-ranging of the code
+range.
+Proof. A commit (6) moves an amount from a to q and leaves q + a unchanged. The stochastic rounding of the
+remainder to its 8-bit grid, and an eviction (7), which sets a to zero and moves q by ⌊a⌋+ ξ with E[ξ] = a −⌊a⌋, each
+change q + a by an amount with zero mean given the past. Summing over steps gives the result.
+Proposition 2 (The rounding cost is first order in the step). Let ℓbe a loss with gradient G and Hessian H at the
+current weights. Under (A1)–(A3), if the codes of a group move by stochastic rounding of d, with |di| < 1, instead of
+exactly by d, the expected loss exceeds that of the exact move by
+E[∆ℓSR] −∆ℓexact = 1
+2 s2
+g
+P
+i∈g Hii |di| (1 −|di|),
+(10)
+a quantity that is of first order in |di| for small steps.
+Proof. Write ξi = di + ei. The rounding errors ei are independent with zero mean, so the first-order term in e and the
+off-diagonal second-order terms vanish in expectation, and E[∆ℓSR] = ∆ℓexact + 1
+2s2
+g
+P
+i Hii Var(ξi). For |di| < 1,
+ξi takes two adjacent integer values and Var(ξi) = |di|(1 −|di|).
+The exact move changes the loss by sg
+P
+i Gidi, which is also linear in d, plus a curvature term of order d2. The
+rounding cost (10) is therefore of the same order as the gain of the move. Halving the learning rate halves both, so for
+small steps the noise never becomes negligible relative to the progress. Since |d|(1 −|d|) ≤1/4, the cost per step is at
+most 1
+8s2
+g
+P
+i Hii.
+Which objective. The deployed network has to serve the new condition without giving up the old one: a user moves
+between rooms and cameras, and a calibration that ruins accuracy elsewhere is not acceptable. We therefore analyze the
+weighted objective
+Jλ = λ ℓ′ + (1 −λ) ℓ,
+λ ∈[0, 1],
+(11)
+where ℓ′ and ℓare the losses on the new and the original distribution and λ is the share of use the device expects in the
+new condition. Our evaluation reports both test sets and their mean, which corresponds to λ = 1
+2 in (11); Section 6.8
+repeats the measurement for λ from 0 to 1, and Section 6.2 shows how the ranking of the methods changes with the
+weight.
+Proposition 3 (Wait or round). Let the update be (5), driven by batch gradients g of ℓ′ with E[gi] = G′
+i, and let G′, G
+and H′, H be the gradients and Hessians of ℓ′ and ℓ. Under (A1)–(A4) and up to terms of order η2, rounding a group
+instead of letting it wait changes E[Jλ] by
+η
+p
+Fg
+h
+−P
+i Gλ
+i G′
+i + sg
+2
+P
+i Hλ
+ii E|gi|
+i
+,
+(12)
+with Gλ = λG′ + (1 −λ)G and Hλ = λH′ + (1 −λ)H. Waiting is better whenever
+rg(λ) =
+2 P
+i Gλ
+i G′
+i
+sg
+P
+i Hλ
+ii E|gi| < 1.
+(13)
+8
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+The condition does not depend on η. If the network has converged on D, so that G ≈0, rounding can only increase the
+original loss, by
+ηsg
+2√
+Fg
+P
+i HiiE|gi| > 0.
+Proof. Waiting leaves Jλ unchanged. Rounding moves code i by ξi with E[ξi | g] = di and, for |di| < 1, E[ξ2
+i | g] =
+|di|. Expanding Jλ to second order in the weight change sgξ and taking expectations over the rounding and over the
+batch gives E[∆Jλ] = sg
+P
+i Gλ
+i E[di] + 1
+2s2
+g
+P
+i Hλ
+ii E|di| + O(η2); the off-diagonal terms are of order η2 because
+E[ξiξj] = didj for i̸ = j. Substituting E[di] = −ηG′
+i/(sg
+p
+Fg) and E|di| = η E|gi|/(sg
+p
+Fg) gives (12).
+Proposition 3 separates two effects that a single loss would hide. On the new data, rounding a group with a strong and
+consistent gradient can beat waiting. On the original data, where the update brings little or nothing, rounding costs loss
+at first order; this is forgetting caused by the arithmetic rather than by the data. A cached group gets the first-order
+gain without the rounding noise. For λ = 1 the ratio (13) involves the new loss alone, and for λ = 1
+2 it is the ratio we
+measure on PalmNet-K in Section 6.8.
+Which groups should get a line. Give each group one of three treatments, cache, round or wait, with at most A cached
+groups per set. To first order in η, the expected change of Jλ separates over groups, the cached groups cost nothing
+beyond the exact update (up to the 1/128 resolution of the accumulator), and the treatment of one group does not
+change the cost of another. Hence:
+Corollary 1 (Assignment). Under (A1)–(A4) and up to O(η2), an assignment minimizes E[Jλ] if and only if (i) every
+uncached group waits when rg(λ) < 1 and is rounded when rg(λ) > 1, and (ii) each set caches the (at most) A groups
+with the largest positive line value Vg =
+η
+√
+Fg min
+  P
+i Gλ
+i G′
+i,
+sg
+2
+P
+i Hλ
+iiE|gi|
+
+, the gain of a line over the better
+uncached treatment. If the uncached groups are rounded, as in direct low-bit training, the line value is the rounding
+noise (10), which is bounded by 1
+8πg when Hii ≈Fg; per-set admission by πg then minimizes this upper bound.
+Proof. The objective is a sum of per-group terms, each depending only on that group’s treatment. For a fixed cached
+set, (i) minimizes each uncached term, and the remaining choice is a partition matroid (at most A per set), so a greedy
+per-set choice of the A largest savings Vg is optimal.
+The device does not know G, G′ or H; it tracks only Fg. SGAC therefore admits by πg and lets every uncached group
+wait. Corollary 1 describes what this approximates: the rule is exact for the rounding-noise bound, and Section 6.8
+measures how much of the ideal line value P
+g Vg the πg-ranked cache actually holds.
+6 Experiments
+6.1 Setup
+Network and data. All 400-step adaptation experiments start from the same checkpoint of PalmNet-K, a 383k-
+parameter U-Net that predicts 21 keypoint heatmaps from a 96 × 96 crop (Fig. 5(f)), trained from scratch on FreiHAND
+[3], RHD [35], CMU hands [36], COCO-WholeBody hands [37] and our PalmSynth renders (Table 3). We test
+adaptation under three kinds of shift. Camera A is a dark, warm, noisy webcam (gamma 1.6–2.4, 55–75% brightness,
+a color cast, blur and sensor noise); camera B is a bright, cool, low-resolution camera with horizontal motion blur
+and coarse tone steps. For each camera the network adapts on 12,000 FreiHAND training crops seen through it and
+is tested on 1,000 FreiHAND evaluation hands, both through the camera (the new domain) and as original images,
+which measures forgetting. FreiHAND-C applies the common corruptions of ImageNet-C [38], the protocol behind
+the COCO-C pose benchmark [39], to the same crops; Section 6.3 gives the details. Real data complete the picture:
+in-the-wild COCO-WholeBody photographs, the domain on which both hand networks are weakest although it is part
+of their training data (Sections 6.5 and 6.6), a webcam and a user that no network has seen (Section 6.5), and a new
+microphone for a sound network (Section 6.6).
+Checkpoints. Each network appears in an adaptation checkpoint and a final version, and every accuracy in the paper
+is reported with its precision. PalmNet-K0, the adaptation checkpoint, is the starting point of Sections 6.2–6.4, 6.7
+and 6.8, of the real-camera study and of the pose-prior evaluation; on the 1,000 FreiHAND evaluation hands it reaches
+a PCK@0.2 of 0.679 in full precision and 0.680 as deployed 4/8-bit codes. The final PalmNet-K, the same architecture
+9
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+283k
+crops
+FreiHAND 46%
+RHD 21%
+CMU 11%
+COCO-WB 10%
+PalmSynth 5%
+negatives 7%
+before: 9/21 joints
+SGAC: 19/21 joints
+before: 7/21 joints
+SGAC: 18/21 joints
+before: 5/21 joints
+SGAC: 19/21 joints
+before: 6/21 joints
+SGAC: 19/21 joints
+(a) FreiHAND evaluation hands, PalmNet-K keypoints
+(b) PalmSynth renders
+(c) training crops
+(d) simulated camera A, before and after SGAC
+(e) simulated camera B, before and after SGAC
+e1
+24, 962
+e2
+48, 482
+e3
+64, 242
+e4
+96, 122
+d3
+64, 242
+d2
+48, 482
+head
+1×1
+input crop
+962×3
+21 heatmaps
++ depth, presence
+21 keypoints
+↑2
+↑2
+skip connections
+8-bit codes
+4-bit codes
+e1–e4: two folded 3×3 layers
+d3, d2: one; all CompassConv
+383k weights, 0.23 MB
+(f) PalmNet-K: a compact U-Net stored at 4/8 bits
+Figure 5: Qualitative results and the keypoint network. (a)–(b) keypoints of the final PalmNet-K; (c) training crops; (d)–(e) the same
+evaluation hands through two simulated cameras before adaptation and after SGAC (PalmNet-K0), with the number of joints within
+PCK@0.2 (images enhanced for display; keypoints are network outputs); (f) architecture.
+Table 3: Datasets, the networks they train or test, and their sizes.
+Dataset
+Used for
+Train / test
+FreiHAND [3]
+PalmNet-K training; all adaptation and test sets of Sec. 6.2–6.8;
+130,240 / 3,960
+hands cut out for the finder’s composites
+RHD [35]
+PalmNet-K training; finder training and test
+59,592 / 3,753
+COCO-WholeBody hands [37]
+PalmNet-K training; target domain in Sec. 6.5
+28,575 / 1,300
+COCO-WholeBody frames [37]
+finder training; target domain in Sec. 6.6
+train / val. frames
+CMU hands [36]
+PalmNet-K training
+30,249 / 846
+PalmSynth (ours)
+PalmNet-K training and hand presence; finder frames
+15,000 / 1,500
+Places365 [40]
+room backgrounds for the finder’s composites
+room photos
+HaGRID [41]
+finder training and test users; finger states for the wide PalmNet-K
+train subset / test users
+HInt [4]
+wide PalmNet-K training and test (App. B)
+official splits
+Generated hand images (ours)
+rare hand shapes (App. B)
+693 images
+User’s webcam recording (ours)
+real camera and unseen user (Sec. 6.5)
+281 / 140 crops
+Two-hand streams (ours)
+gestures
+160 + 24 cal. / 30 + 10 min
+ESC-50 [42]
+SoundTag
+2,000 clips, 5 folds
+from a later training round (Table 13), reaches 0.728 in full precision, 0.625 as 4/8-bit codes quantized after training,
+which are the starting point of the longer adaptation in Section 6.5, and 0.736 after 12 minutes of quantization-aware
+training at uniform 4 bits (Section 6.9). The hand finder has an adaptation checkpoint PalmNet-D0 (Sections 6.6 and 6.9)
+and a final network PalmNet-D (Table 14); a wide 1.1M-parameter PalmNet-K appears only in Appendix B.
+Metrics. Keypoint accuracy is the percentage of correct keypoints,
+PCK@θ = 1
+|V|
+X
+(n,j)∈V
+1
+
+∥ˆpnj −pnj∥≤θL
+
+,
+(14)
+where V is the set of visible keypoints of the test hands and L is the crop size; a point is 0.01 of PCK. For adaptation
+we report PCK@0.2 of (14) on the new domain, on the original images, and their average, which weighs learning
+and forgetting equally. Training memory is the persistent state M of (9); 1 KB is 1,000 bytes throughout. Activation
+memory is the same for all methods and is reduced by orthogonal techniques [5,6].
+10
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+What is measured. Problem (1) asks for a better low-bit network, so every method is scored on the network the device
+stores and runs after adaptation, in the same 4/8-bit layout as before. SGAC, QAT, direct low-bit training and the PEQA-
+and ECO-style baselines end in such codes by construction. A full-precision model is quantized after training with the
+rule that produced the starting codes. QLoRA adapters are merged into the weights and re-quantized, on the unchanged
+grid or on a re-fitted grid, whichever is better on validation data. Most low-bit training studies report full-precision
+weights or kept adapters; we also report QLoRA with its adapters kept, which is not a 4/8-bit network, to show what
+this choice hides.
+Baselines and protocol. We compare SGAC with full-precision fine-tuning with Adam, QAT with a 32-bit master copy
+and a straight-through estimator [1,2], QLoRA with rank-1, 4 or 8 adapters on every convolution of the same 4/8-bit
+network, whose codes, scales, offsets and outliers stay frozen [9], a PEQA-style baseline that learns only the per-group
+scales and offsets [21], an ECO-style baseline that keeps a 16-bit momentum per weight and feeds the rounding error
+back into it [17], and direct low-bit training by stochastic rounding [10–12]. Section 6.4 adds QA-LoRA, LoQT and
+SpIEL. All methods use 400 steps with batch size 32 and the same bit width per layer. The step size of every method
+and, for QLoRA, the merge mode are chosen on a validation split that is never used for adaptation or testing: 1,000
+crops of a separate FreiHAND training file, through the camera and as original images. Selection uses the average
+validation accuracy over both cameras, so each method keeps a single setting. A three-seed screen first narrowed the
+candidates ({1/3, 1, 3}×1.5×10−4 for full precision, {2, 4, 8, 16}× for LoRA, {1, 2, 4}× for SGAC, and three values
+each for the scale step of PEQA and the step size of ECO), and the remaining candidates were run with all seeds. SGAC
+uses a four-way cache with B = 2, admission every T = 25 steps, ρ = 0.99 and ϵ = 10−8. FreiHAND-C reuses these
+settings without re-tuning. Step times are measured on one CPU thread (Intel Xeon, 2.1 GHz).
+Statistics. Table 4 uses ten seeds per camera for SGAC, full precision and QLoRA with kept adapters, and five seeds
+for the other settings. A seed fixes the data order, so methods are paired by seed, and each paired difference is computed
+over the seeds the two methods share. We report paired 95% confidence intervals (CIs) and paired t-tests. Each table is
+compared within itself: SGAC’s camera-A accuracy on the original images is 0.658 in Table 4 (validated step size, ten
+seeds), 0.640 in Table 6 (the same setting in separate CPU runs with their own data order) and 0.667 in Table 8 (the
+smaller common step size, which forgets less). We call two methods equivalent when a two one-sided test (TOST) [43]
+places their paired difference within ±0.5 points at the 5% level. The margin is about 1.5 times the seed-to-seed
+standard deviation of SGAC’s own average (0.28–0.34 points), so a difference inside it is smaller than what a new
+seed changes. The paired standard deviations of the differences in Table 4 lie between 0.2 and 0.7 points; at 0.5 points,
+five seeds detect a 1-point difference with 80% power, and a 0.6-point difference needs eight. Where fewer seeds are
+available, we report the interval and draw no conclusion it does not support.
+6.2 Learning in Low-Bit Memory
+Table 4 scores the network each method leaves on the device, and its bottom block averages the two cameras seed
+by seed. On this average, SGAC’s deployed network has the highest mean accuracy of the nine low-bit networks.
+Its margin over the other eight ranges from 0.2 points, against the PEQA-style baseline, to 3.1 points against direct
+low-bit training, and every paired CI excludes zero (last column). The PEQA-style baseline comes closest: the 0.2-point
+difference [+0.1, +0.4] is detectable (p = 0.02) but lies inside the equivalence margin (TOST p = 0.004), so on average
+the two methods are equivalent. QLoRA with its full-precision adapters kept beside the codes is 0.3 points above SGAC
+and also equivalent to it (TOST p = 0.001), but it is not a 4/8-bit network and it keeps 11.5 instead of 8.1 bits of state.
+The two cameras separate the methods in different ways. On camera A, the milder shift, SGAC and full precision
+quantized after training are equivalent (difference −0.1 points, CI [−0.5, +0.2]), and QAT, PEQA and merged QLoRA
+at ranks 1 and 8 fall 0.7 to 1.4 points behind (p ≤0.014). Camera B is the stronger shift, and here the return to codes
+matters most. Many updates of full precision and of QLoRA are smaller than a code step and do not survive it: merged
+QLoRA at rank 4 reaches 0.560 on the new camera against 0.618 with its adapters kept, and full precision falls to
+0.593. SGAC writes its updates back as they accumulate and keeps 0.618, which puts it 1.1 to 2.4 points above full
+precision, QAT, ECO and merged QLoRA at ranks 4 and 8 (all p < 0.02) and level with merged QLoRA at rank 1
+(TOST p = 0.049). The PEQA-style baseline re-tunes the per-group scales, which suits the global brightness and color
+change of camera B; it is 0.5 points above SGAC on this camera (CI [+0.1, +0.8]) and 0.9 points below it on camera A.
+The deployed format changes the ranking. Scored with its adapters kept, QLoRA at rank 4 would be second of all
+methods on camera B. Scored as the network the device runs, it is sixth of the nine methods that end in codes. Direct
+low-bit training, which rounds every weight at every step and keeps no remainder, stays 2.9 and 3.4 points below SGAC
+11
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 4: Deployed 4/8-bit PalmNet-K0 after adaptation to two simulated cameras (PCK@0.2, mean ± std over seeds).
+Method
+State
+(bits/w) New camera
+Original
+Average
+SGAC−
+method (pts)
+Camera A
+Before adaptation, full precision
+–
+0.558
+0.679
+0.618
+–
+Before adaptation, 4/8-bit codes
+–
+0.545
+0.680
+0.612
+–
+Full precision + Adam, then 4/8-bit
+96
+0.587±0.007 0.669±0.004 0.628±0.004
+−0.1
+QAT, 32-bit master copy
+96
+0.596±0.007 0.630±0.007 0.613±0.005
++1.4∗
+QLoRA rank 1, merged
+6.61
+0.583±0.005 0.656±0.009 0.619±0.006
++0.8∗
+QLoRA rank 4, merged
+11.47
+0.589±0.005 0.658±0.006 0.623±0.004
++0.4
+QLoRA rank 8, merged
+17.95
+0.584±0.005 0.656±0.008 0.620±0.004
++0.7∗
+PEQA-style (grid only)
+8.72
+0.582±0.005 0.654±0.004 0.618±0.003
++0.9∗
+ECO-style (momentum feedback)
+21.98
+0.570±0.002 0.679±0.002 0.624±0.002
++0.3
+Direct low-bit (SR)
+6.14
+0.564±0.015 0.632±0.007 0.598±0.009
++2.9∗
+SGAC (ours)
+8.14
+0.595±0.003 0.658±0.004 0.627±0.003
+–
+QLoRA rank 4, adapters kept†
+11.47
+0.588±0.003 0.671±0.003 0.629±0.002
+−0.3∗
+Camera B
+Before adaptation, full precision
+–
+0.445
+0.679
+0.562
+–
+Before adaptation, 4/8-bit codes
+–
+0.430
+0.680
+0.555
+–
+Full precision + Adam, then 4/8-bit
+96
+0.593±0.005 0.648±0.006 0.620±0.004
++1.1∗
+QAT, 32-bit master copy
+96
+0.613±0.012 0.624±0.007 0.619±0.009
++1.3∗
+QLoRA rank 1, merged
+6.61
+0.597±0.007 0.661±0.007 0.629±0.003
++0.2
+QLoRA rank 4, merged
+11.47
+0.560±0.010 0.677±0.004 0.618±0.004
++1.3∗
+QLoRA rank 8, merged
+17.95
+0.530±0.008 0.683±0.001 0.607±0.004
++2.4∗
+PEQA-style (grid only)
+8.72
+0.619±0.002 0.652±0.005 0.636±0.003
+−0.5∗
+ECO-style (momentum feedback)
+21.98
+0.556±0.001 0.672±0.002 0.614±0.001
++1.7∗
+Direct low-bit (SR)
+6.14
+0.580±0.005 0.614±0.013 0.597±0.005
++3.4∗
+SGAC (ours)
+8.14
+0.618±0.004 0.646±0.004 0.632±0.003
+–
+QLoRA rank 4, adapters kept†
+11.47
+0.618±0.002 0.651±0.003 0.634±0.002
+−0.2∗
+Both cameras (per-seed mean of A and B); last column: SGAC−method with paired 95% CI
+Full precision + Adam, then 4/8-bit
+96
+0.590±0.004 0.658±0.004 0.624±0.003 +0.5 [+0.3, +0.7]
+QAT, 32-bit master copy
+96
+0.604±0.005 0.627±0.006 0.616±0.005 +1.3 [+0.7, +2.0]
+QLoRA rank 1, merged
+6.61
+0.590±0.004 0.658±0.007 0.624±0.004 +0.5 [+0.3, +0.7]
+QLoRA rank 4, merged
+11.47
+0.574±0.005 0.667±0.003 0.621±0.004 +0.8 [+0.3, +1.4]
+QLoRA rank 8, merged
+17.95
+0.557±0.005 0.669±0.004 0.613±0.003 +1.6 [+1.2, +1.9]
+PEQA-style (grid only)
+8.72
+0.601±0.003 0.653±0.003 0.627±0.003 +0.2 [+0.1, +0.4]
+ECO-style (momentum feedback)
+21.98
+0.563±0.001 0.676±0.001 0.619±0.001 +1.0 [+0.8, +1.2]
+Direct low-bit (SR)
+6.14
+0.572±0.009 0.623±0.007 0.598±0.003 +3.1 [+2.6, +3.7]
+SGAC (ours)
+8.14
+0.606±0.003 0.652±0.003 0.629±0.002
+–
+QLoRA rank 4, adapters kept†
+11.47
+0.603±0.001 0.661±0.002 0.632±0.001 −0.3 [−0.4, −0.1]
+Average: mean of the new camera and the original images. Every method starts from the deployed 4/8-bit codes; the
+full-precision network before adaptation is shown for reference. Step sizes chosen on validation data. Ten seeds for
+SGAC, full precision and QLoRA with kept adapters, five for the other methods. The last column is the mean paired
+difference over the seeds the two methods share, so it can differ from the difference of the printed averages by the
+rounding of each to three decimals. ∗paired t-test, p < 0.05; in the bottom block every interval that excludes zero has
+p < 0.05. †Not a 4/8-bit network: the full-precision adapters stay beside the codes at inference.
+12
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+4
+6
+8
+12
+20
+48
+96
+Training state (bits per weight, log scale)
+0.59
+0.60
+0.61
+0.62
+0.63
+PCK@0.2, average of both cameras
+filled: deployed 4/8-bit network
+hollow: adapters kept in full precision
+Full precision
+QAT
+QLoRA r1
+QLoRA r4
+QLoRA r8
+PEQA
+ECO
+Direct SR
+SGAC
+QLoRA r4, kept
+Figure 6: Training state against the accuracy of the deployed network, averaged over both cameras (mean ± std over seeds). The
+dashed line is the frontier of the networks that end in 4/8-bit codes: the best accuracy reachable with at most that much state. Full
+precision and QAT both use 96 bits and are drawn slightly apart.
+Table 5: Deployed 4/8-bit PalmNet-K0 after adaptation on FreiHAND-C, twelve ImageNet-C corruptions at severity 3 (PCK@0.2,
+mean over three seeds; ± std for mPC and average).
+Category mean (no. of corruptions)
+SGAC−method (pts)
+Method
+State
+(bits/w)
+Noise (3)
+Blur (4)
+Weather (2)
+Digital (3)
+mPC
+(12)
+Clean
+Average
+mPC [95% CI]
+average [95% CI]
+Before adaptation, full precision
+–
+0.397
+0.593
+0.586
+0.555
+0.533
+0.679
+0.606
+–
+–
+Full precision + Adam, then 4/8-bit
+96
+0.458
+0.608
+0.608
+0.588
+0.565±0.006
+0.667
+0.616±0.004
++0.8 [−0.3, +2.0] +0.6 [−0.1, +1.3]
+QAT, 32-bit master copy
+96
+0.481
+0.605
+0.609
+0.602
+0.574±0.005
+0.657
+0.616±0.005
+0.0 [−0.8, +0.7]
++0.6 [−0.3, +1.5]
+QLoRA rank 4, merged
+11.47
+0.448
+0.613
+0.605
+0.585
+0.564±0.004
+0.678
+0.621±0.002
++1.0 [−0.4, +2.4] +0.1 [−0.7, +0.9]
+PEQA-style (grid only)
+8.72
+0.420
+0.611
+0.619
+0.588
+0.559±0.005
+0.676
+0.617±0.003
++1.5 [+0.9, +2.0] +0.5 [+0.1, +0.8]
+ECO-style (momentum feedback)
+21.98
+0.410
+0.611
+0.601
+0.573
+0.550±0.001
+0.674
+0.612±0.001
++2.4 [+1.9, +3.0] +1.0 [+0.3, +1.7]
+Direct low-bit (SR)
+6.14
+0.453
+0.589
+0.587
+0.578
+0.552±0.007
+0.633
+0.593±0.009
++2.2 [+0.7, +3.6] +2.9 [+1.1, +4.8]
+SGAC (ours)
+8.14
+0.461
+0.615
+0.618
+0.602
+0.574±0.002
+0.670
+0.622±0.002
+–
+–
+QLoRA rank 4, adapters kept†
+11.47
+0.447
+0.617
+0.620
+0.598
+0.571±0.004
+0.672
+0.621±0.003
++0.3 [−0.2, +0.8] 0.0 [−0.5, +0.6]
+Columns: mean PCK@0.2 over the corruptions of each ImageNet-C category; mPC, the mean over all twelve corruptions [39]; Clean, the uncorrupted evaluation hands;
+Average, the mean of mPC and Clean. Every method keeps the step size selected for the cameras (Table 4), without re-tuning; differences are paired by seed. †Not a 4/8-bit
+network: the full-precision adapters stay beside the codes.
+on the two cameras; the cache, and not the low-bit storage, carries the result. Fig. 5(d)–(e) shows SGAC correcting the
+keypoints under both cameras. On one CPU thread an SGAC step takes 1.49 s, close to QLoRA (1.35 s) and faster than
+QAT (1.59 s).
+How the score weights learning and forgetting. The average in Table 4 gives the new and the original images equal
+weight. Weighting the new camera by λ and the original images by 1 −λ, as in (11), and recomputing the ranking from
+the per-seed results, SGAC’s deployed network ranks first among the nine low-bit networks for every λ from 0.40 to 1.
+At 0.35 SGAC and the ECO-style baseline tie, and below that weight the ECO-style baseline, which keeps the most of
+the original images, ranks first, as expected when forgetting is nearly all that counts.
+Memory and accuracy together. Fig. 6 places every method by its training state and its averaged accuracy. Among
+the networks that end in 4/8-bit codes, no method with more state than SGAC is more accurate, and the two methods
+with less state, merged QLoRA at rank 1 (6.6 bits) and direct low-bit training (6.1 bits), are 0.5 and 3.1 points below
+it. QLoRA with kept adapters lies above this frontier because it is not a 4/8-bit network. The same-storage rivals of
+Section 6.4, which include QA-LoRA at 5.7 bits, were run separately and are compared there.
+13
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 6: Same-storage rivals on camera A: deployed PCK@0.2 (mean ± std over five seeds) and paired differences.
+Method
+State
+(bits/w)
+New camera
+Original
+Average
+SGAC−method, new
+camera, pts [95% CI]
+SGAC−method,
+average, pts [95% CI]
+Before adaptation, full precision
+–
+0.558
+0.679
+0.618
+–
+–
+SGAC (ours)
+8.14
+0.599±0.004
+0.640±0.004
+0.620±0.004
+–
+–
+QA-LoRA rank 4 [18]
+5.70
+0.592±0.005
+0.652±0.009
+0.622±0.006
++0.6 [+0.3, +0.9]
+−0.3 [−0.9, +0.4]
+LoQT rank 4 [19]
+10.94
+0.571±0.002
+0.675±0.002
+0.623±0.001
++2.8 [+2.2, +3.4]
+−0.3 [−0.9, +0.2]
+SpIEL, 1.5% deltas [20], merged
+7.44
+0.574±0.002
+0.672±0.002
+0.623±0.002
++2.5 [+2.1, +2.9]
+−0.3 [−0.7, +0.1]
+SpIEL, 1.5% deltas [20], kept†
+7.44
+0.584±0.003
+0.663±0.003
+0.624±0.003
++1.5 [+1.2, +1.7]
+−0.4 [−0.6, −0.2]
+Separate CPU runs with their own data order, so this table is compared within, not with Table 4. Step sizes chosen on validation data. †Not a 4/8-bit
+network: the full-precision deltas stay beside the codes.
+6.3 A Standard Corruption Benchmark: FreiHAND-C
+The two cameras are our own simulation. To add a standard benchmark, we follow the common-corruption protocol of
+ImageNet-C [38], which COCO-C applies to human pose estimation [39] and which is the usual test bed for test-time
+adaptation [44]. We use twelve of its fifteen corruptions at severity 3: Gaussian, shot and impulse noise; defocus, glass,
+motion and zoom blur; fog and brightness; contrast, pixelation and JPEG compression. Frost and snow need external
+textures, and the elastic transform moves pixels and would invalidate the keypoint labels, so these three are omitted.
+Parameters with a spatial unit were defined for 224-pixel images and are scaled to the 96-pixel crop. Following the
+mixed-domain setting of test-time adaptation, the 12,000 adaptation crops carry the twelve corruptions in turn, and the
+1,000 evaluation hands are tested under each corruption separately and on their clean originals. Every method keeps the
+step size selected for the cameras, without re-tuning.
+Table 5 reports the deployed networks over three seeds. We summarize robustness by the mean PCK@0.2 over the
+twelve corruptions (mPC), as COCO-C does [39], and add the clean evaluation hands to track forgetting. SGAC’s
+deployed network has the highest average of corrupted and clean accuracy (0.622) and shares the highest mPC with QAT
+(0.574); QAT reaches it with a 96-bit master copy and is 1.3 points lower on the clean images. Against the PEQA-style,
+ECO-style and direct low-bit baselines, SGAC’s lead holds on both measures with paired CIs that exclude zero, and it
+improves on direct low-bit training under every one of the twelve corruptions. Full precision quantized after training,
+QAT and merged QLoRA lie within 0.6 points of SGAC on the average, and with three seeds their intervals include
+zero. The categories differ. Under noise, QAT’s master copy is 2.0 points ahead of SGAC; under blur and the digital
+corruptions SGAC is at or near the top; and under the weather corruptions the PEQA-style baseline, which re-tunes the
+grid, does as well as SGAC, as it did on the brightness and color change of camera B. Merged QLoRA keeps the clean
+images best (0.678) but recovers less of the corrupted accuracy (0.564 mPC), which is the same trade-off we observed
+on the two cameras.
+6.4 The Closest Rivals on the Same Storage
+Table 6 runs the three methods closest to SGAC on the same 4/8-bit storage, from the same checkpoint, with the same
+data, 400 steps and the same training of outliers and biases. QA-LoRA [18] trains rank-4 adapters that change only the
+group offsets β, so its merge into the deployed network is exact. LoQT [19] trains a rank-4 factor beside every frozen
+layer and merges it into the codes after 50, 150, 350 and 400 steps. SpIEL [20] keeps full-precision deltas for 1.5% of
+the weights, re-selects them every 20 steps by their gradients, and merges them into the codes at the end; we also report
+it with its deltas kept beside the codes. The step size of every method, SGAC included, is chosen on the validation data
+(three or four values each), and the chosen settings run with five seeds on camera A.
+Over five seeds, the two halves of the average tell the methods apart (Table 6). SGAC learns the new camera best,
+with paired CIs that exclude zero against all three rivals: it is 0.6 points [0.3, 0.9] ahead of QA-LoRA and 2.8 and 2.5
+points ahead of LoQT and SpIEL. It moves the codes themselves wherever the cache admits a group, whereas each rival
+restricts the update: QA-LoRA to the group offsets, SpIEL to 1.5% of the weights, and LoQT to a rank-4 subspace per
+layer. The same restriction lets the rivals keep more of the original images, and on the average of the two test sets the
+three deployed rivals lie 0.3 points above SGAC, with CIs that include zero in every case. SGAC reaches this with 8.1
+bits of training state, between QA-LoRA (5.7) and LoQT (10.9), and it needs no merge step: the network on the device
+is the trained network after every step.
+14
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 7: SGAC on two further networks, deployed at 4/8 bits: the hand finder PalmNet-D0 on COCO-WholeBody frames (hand F1)
+and SoundTag with a new microphone (clip accuracy); means over five seeds.
+Finder (F1)
+SoundTag (accuracy)
+Method
+COCO (target)
+HaGRID
+RHD
+New mic
+Original
+Before adaptation, full precision
+0.422
+0.764
+0.775
+–
+–
+Full precision, then 4/8-bit
+0.469
+0.737
+0.776
+0.629
+0.436
+QLoRA rank 4, merged
+0.445
+0.787
+0.796
+0.567
+0.488
+PEQA-style (grid only)
+0.466
+0.737
+0.785
+0.619
+0.420
+ECO-style
+0.455
+0.738
+0.767
+0.635
+0.499
+Biases only (B = 0)a
+0.463
+0.747
+0.784
+–
+–
+Direct low-bit (SR)
+0.389
+0.566
+0.641
+0.591
+0.372
+SGAC (ours)
+0.471
+0.740
+0.790
+0.638
+0.423
+QLoRA, adapters kept†
+0.470
+0.748
+0.791
+0.635
+0.428
+aFour seeds. †Not a 4/8-bit network: the full-precision adapters stay beside the codes at inference.
+6.5 Real Photographs and a Real Camera
+Longer adaptation and real photographs. We repeated the keypoint comparison at full scale with the final PalmNet-K:
+30,000 crops, 3,000 steps with batch size 128, the common step size and one seed. Here the starting codes are the
+4/8-bit codes quantized after training, without quantization-aware training, so they start lower than the full-precision
+weights (0.470 on camera A and 0.625 on original images, against 0.591 and 0.728), and every low-bit method must
+also recover the quantization loss. On camera A, SGAC reaches 0.660 on the new camera and 0.675 on the original
+images, QLoRA with its adapters kept 0.665 and 0.661, and QAT with a 32-bit master copy 0.671 and 0.661. We then
+adapted the network toward real photographs: COCO-WholeBody hands photographed in the wild by many cameras
+and people [37]. They are part of its training data, yet they are the test set on which it is weakest, so this experiment
+measures targeted adaptation toward a weak real domain rather than adaptation to an unseen one. The network adapts
+on COCO-WholeBody training hands and is tested on its validation hands (target), FreiHAND and RHD (original).
+Before adaptation, its 4/8-bit codes reach 0.562, 0.628 and 0.537, against the full-precision scores of Table 13. SGAC
+reaches 0.704, 0.716 and 0.713, QLoRA with kept adapters 0.710, 0.717 and 0.709, and QAT 0.715, 0.699 and 0.691.
+On real photographs, SGAC and QLoRA with kept adapters are within 0.6 points of each other on every test set, and
+SGAC is the most accurate 4/8-bit network on RHD.
+A real camera and an unseen user. The guided calibration of our system (Appendix A) recorded one user that
+the networks had never seen through a webcam they had never seen, with PalmNet-K0 as the network to adapt: ten
+prompted hand shapes, a calibration round and a held-out test round of 140 crops. The keypoint teacher, refined by our
+pose prior, labels the calibration crops, and 62 of 281 are kept, those that are consistent under a horizontal flip and agree
+with the prompted shape. Adapting the deployed 4/8-bit PalmNet-K0 on them, mixed one-to-one with FreiHAND crops,
+raises the share of test crops read as the prompted shape from 0.20 to 0.42 with SGAC (mean of three seeds, range
+0.39–0.44), to 0.41 with direct low-bit training and to 0.48 with merged QLoRA; every gain over the starting network is
+significant in every seed (exact McNemar p ≤0.003 [45]), while with 140 test crops the differences between the three
+methods are not (paired t-test over seeds, p ≥0.37). What separates them is forgetting: FreiHAND PCK@0.2 rises
+from 0.679 to 0.692 with SGAC and to 0.693 with merged QLoRA, but falls to 0.660 with direct low-bit training.
+6.6 Two Further Networks
+Table 7 repeats the comparison on two networks with different structure and data, with the same protocol and five
+seeds each. The hand finder PalmNet-D0 (157k parameters) adapts to in-the-wild COCO-WholeBody frames [37].
+These frames are among its training sources, together with HaGRID [41], RHD and composites, but before adaptation
+it finds hands in them with a full-precision F1 of only 0.422, against 0.764 on HaGRID and 0.775 on RHD. SGAC
+raises the COCO F1 to 0.471 while keeping 0.740 on HaGRID and 0.790 on RHD. Averaging the target domain with
+the mean of the two original domains, as for the keypoint network, SGAC is ahead of full precision quantized after
+training by 0.5 points (p = 0.02), of the ECO-style baseline by 1.4 points (p < 0.001) and of biases-only training by
+0.4 points (p = 0.007, four seeds); the PEQA-style baseline is not distinguishable (+0.5, p = 0.32), and direct low-bit
+15
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 8: Ablation of SGAC on camera A at a common step size (PCK@0.2, mean ± std over three seeds).
+Configuration
+State
+(bits/w) New camera
+Original
+Average
+∆avg (pts)
+SGAC (B = 2, four ways, πg)
+8.14
+0.586±0.001 0.667±0.003 0.627±0.002
+–
+One component changed
+admission: random
+8.14
+0.523±0.012 0.624±0.010 0.574±0.011
+−5.3
+admission: Fisher only (ngFg)
+8.14
+0.588±0.001 0.668±0.001 0.628±0.001
++0.2
+plain gradient instead of (3)
+8.14
+0.584±0.004 0.669±0.004 0.627±0.003
++0.0
+uncached groups rounded, not waiting
+8.14
+0.576±0.010 0.648±0.006 0.612±0.003
+−1.4
+no cache (B = 0)
+6.14
+0.564±0.001 0.676±0.000 0.620±0.000
+−0.7
+direct-mapped cache (one way)
+8.14
+0.587±0.003 0.669±0.001 0.628±0.002
++0.1
+fully associative cache
+8.14
+0.586±0.006 0.668±0.004 0.627±0.005
++0.0
+Cache budget
+B = 1 (12% of groups)
+7.14
+0.579±0.002 0.667±0.003 0.623±0.002
+−0.4
+B = 4 (47% of groups)
+10.14
+0.590±0.004 0.667±0.002 0.629±0.002
++0.2
+Residual state for every weight, same codes and update
+8-bit accumulator, every weighta
+14.64
+0.592±0.002 0.664±0.001 0.628±0.001
++0.1
+4-bit residual, every weightb
+10.64
+0.594±0.005 0.650±0.002 0.622±0.001
+−0.5
+2-bit residual, every weightb
+8.64
+0.574±0.012 0.647±0.011 0.611±0.004
+−1.6
+aThe arrangement of in-memory mixed-precision training [14], an accumulator for every weight with whole-step
+transfer, here in 8 bits. bThe arrangement of Error Diffusion [16], a low-bit residual for every weight, quantized
+by stochastic rounding.
+training loses 13 to 20 points on the original domains. Merged QLoRA reaches the same average (0.618) by another
+route: re-quantization rounds away most of its update, so it keeps the original domains but retains only 0.445 on COCO,
+against 0.470 with its adapters kept.
+SoundTag, a 218k-parameter audio tagger trained from scratch on ESC-50 [42], adapts to a new microphone with a
+narrow band and a fan-noise floor. The shift is strong enough that every method trades original accuracy for the new
+microphone. SGAC reaches the highest new-microphone accuracy, 0.638, and 0.423 on the original recordings; full
+precision, merged QLoRA, the PEQA-style baseline and QLoRA with kept adapters are all within 1.1 points of SGAC
+on the average (p ≥0.17). The ECO-style baseline, whose momentum lets updates that never reach a code step decay,
+keeps more of the original recordings (0.499) at 22 instead of 8.1 bits of state.
+6.7 Ablation Study
+Table 8 changes one component of SGAC per row, on camera A at the common step size of 1.5 × 10−4, with three
+seeds. Both halves of wait-or-write-back matter.
+Admission. With random admission the average falls by 5.3 points (p = 0.013), below the network before adaptation:
+the lines go to groups whose updates matter little while the sensitive groups wait. Fisher-only admission (ngFg)
+performs on par with πg (+0.2 points, p = 0.19). On this network the code steps are similar across groups, and the two
+scores pick about three quarters of the same groups (Section 6.8); on a regression whose groups differ in curvature and
+code step, πg beats Fisher-only admission in 9 of 10 seeds, which is why we keep the step factor.
+Waiting. Rounding the uncached groups at every step instead of letting them wait costs 1.4 points (p = 0.031), most of
+it on the original images (−1.9 points against −1.0 on the new camera). This is what Proposition 3 predicts: rounding
+noise raises the loss on data the network already knows. Without a cache (B = 0), only outliers and biases learn; the
+original images are kept, but the new camera gains 2.2 points less (p = 0.002). The plain gradient, a direct-mapped and
+a fully associative cache all stay within 0.2 points of the default.
+Cache budget and residuals for every weight. The average rises from 0.620 without a cache to 0.623 at B = 1 and
+0.627 at B = 2, and it barely moves beyond that, so about a quarter of the groups carries the useful updates. The
+bottom block of Table 8 keeps residual state for every weight instead, with the same codes and the same update. An
+8-bit accumulator for every weight, the arrangement of in-memory mixed-precision training [14], reaches 0.628 with
+16
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 9: Wait or round, measured on the 6,163 weight groups of the deployed PalmNet-K0 on camera A (gradients over 48 batches;
+curvature from 48 Hutchinson probes, summed per group).
+Quantity
+Start of
+adaptation
+After 400
+SGAC steps
+Groups for which waiting beats rounding, (12)
+λ = 1
+2 (new and original images)
+5.6%
+36.6%
+with 12 / 24 probes
+6.6 / 5.8%
+37.0 / 36.7%
+λ = 0 (original images only)
+25.7%
+43.9%
+λ = 1 (new camera only)
+1.6%
+19.2%
+same decision with 24 and 48 probes
+98.1%
+94.3%
+per-weight curvature clamped at 0, 12 / 48 probesa 23.3 / 13.9% 65.6 / 55.5%
+Original images
+first-order gain / rounding cost
++13.6
+−1.65
+Line value of Corollary 1 held by the top 23% of groups
+ranked by πg
+76.0%
+69.0%
+ranked by Fisher only (ngFg)
+77.9%
+71.4%
+ranked by Vg itself (best possible)
+86.1%
+89.7%
+groups shared by πg and Fisher-only ranking
+76.7%
+75.6%
+aClamping each noisy diagonal estimate before summing biases the curvature term upward
+when probes are few; the group sums above are unbiased.
+14.6 bits of state: the accuracy of SGAC with 80% more state, so SGAC needs 56% of it. A 2-bit residual for every
+weight, the arrangement of Error Diffusion [16] at roughly SGAC’s memory, reaches 0.611, 1.6 points lower, and a
+4-bit residual needs 10.6 bits to come within 0.5 points. At equal memory, a large buffer for the most sensitive groups is
+worth more than a small buffer for all of them. Restricting full-precision updates to the 23% of weights with the largest
+Fisher information [23], or pulling them toward the starting weights with an L2 penalty, does not protect the original
+images as well: both keep at most 0.654 on them, against 0.667 for SGAC on the same seeds.
+6.8 Checks of the Analysis
+Unbiasedness and the exact rounding cost. Over 400 trials with a forced eviction, the mean move of each of 64 codes
+equals the exact accumulated update within sampling error (max |z| = 3.3), as Proposition 1 states. On a quadratic with
+256 weights and updates of up to 0.9 code steps, one rounding step adds a measured loss of 0.114 (±0.004), against
+0.112 from the exact expression (10) and 0.153 from the bound 1
+8s2 P H. For steps of at most 0.05 code steps it adds
+0.0158, which (10) predicts exactly, while the bound stays at 0.153 and the exact step gains only 0.0086. Small steps
+make the bound loose and the rounding cost larger than the gain, as Proposition 2 predicts.
+Waiting and rounding on PalmNet-K. Table 9 evaluates Proposition 3 on all 6,163 weight groups of the deployed
+keypoint network on camera A, once at the start of adaptation and once after 400 SGAC steps. Gradients are averaged
+over 48 batches (bias-corrected). The curvature term P
+i Hii E|gi| of each group is estimated from 48 Hutchinson
+probes [46], summing the raw diagonal estimates over the group before any clipping, which keeps the group term
+unbiased; the resulting wait-or-round decisions agree for 94–98% of the groups between 24 and 48 probes. At the start,
+the network has just met the new camera and its expected gradient is strong and consistent: rounding beats waiting for
+94% of the groups, and the update even helps the original images, whose first-order gain is 13.6 times their rounding
+cost. After 400 steps the update has turned against the original images (−1.65 times their rounding cost), and waiting is
+now the better choice for 37% of the groups at λ = 1
+2, for 44% when only the original images count and for 19% when
+only the new camera counts. The direction of the shift is the same for every λ. Summed over the groups outside the
+cache, the one-step model still favors rounding at both points; the 400-step ablation of Section 6.7 measures the net
+effect of a whole adaptation directly, and there rounding the uncached groups costs 1.4 points, most of them on the
+original images.
+How good is the admission score. The ideal line value Vg of Corollary 1 needs G and H, which the device does not
+track. With the estimates of Table 9, the 23% of groups with the largest πg hold 76% of the total line value at the start
+of adaptation and 69% after 400 steps, against 86% and 90% for the ideal ranking, so πg reaches 88% and 77% of the
+17
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 10: Training-state traffic per optimizer step (bits read and written per weight, counted from each update rule).
+Method
+Bits/weight/step vs. full precision
+Full precision + Adam
+192
+1
+QAT, 32-bit master copy
+196
+1.02
+ECO-style (16-bit momentum)
+42.7
+0.22
+QLoRA, rank 4
+14.9
+0.078
+Dense 2-bit residual
+14.7
+0.077
+Direct low-bit (SR)
+10.7
+0.056
+PEQA-style (grid only)
+7.0
+0.036
+SGAC
+6.6
+0.034
+best possible cache content. On this network the Fisher-only score ngFg captures as much (78% and 71%) and shares
+about three quarters of its groups with πg, which agrees with the ablation, where the two rules are within 0.2 points.
+The step factor matters when code steps differ between groups: on a regression whose groups differ in curvature and
+code step, admission by πg reaches a loss of 8.83, against 9.45 for Fisher-only admission, 10.46 for random admission
+and 11.42 without a cache, and it beats random and Fisher-only admission in 8 and 9 of 10 seeds.
+6.9 Memory Traffic and Bit Allocation
+Memory traffic. The forward and backward passes are the same for every method; what differs is the training state
+that each optimizer step reads and writes. Table 10 counts it from the update rules with the numbers of Table 2. A
+full-precision weight with Adam moves 192 bits per step. SGAC reads and writes one 32-bit Fisher average per group,
+the 8-bit accumulators of the cached 23% of groups, and a code only when it commits, which happens 2.3 × 10−4 times
+per weight and step. It therefore moves 6.6 bits per weight per step, 29 times less than full precision and 2.3 times less
+than QLoRA at rank 4, whose optimizer state is small but touched at every step. On small devices an off-chip memory
+access costs roughly two orders of magnitude more energy per bit than an arithmetic operation [47], so state traffic is a
+reasonable proxy for the energy of the optimizer step.
+Bit allocation. The deployed layout keeps the first layer and the head at 8 bits and the rest at 4 bits. We checked it
+against a layer-wise allocation that ranks layers by Fisher-weighted quantization error, raises the most sensitive ones to
+8 bits and keeps a few outlier channels, at a budget of about 5 bits, with 12 minutes of quantization-aware training per
+network. Post-training quantization to uniform 4 bits costs 20 points of PCK@0.2 for the final PalmNet-K (0.728 in
+full precision to 0.531 on FreiHAND) and 22 points of F1 for PalmNet-D0 (0.76 to 0.54 on HaGRID), so 4-bit codes
+need training. Once trained, uniform 4-bit codes already match full precision: 0.736 for PalmNet-K at 192 KB, and an
+F1 of 0.78 for PalmNet-D0 at 79 KB, against 0.76 at 631 KB in full precision. The layer-wise allocation reaches the
+same accuracy (0.736 at 5.0 bits; 0.78 at 5.5 bits) with 25–38% more memory and helps only on the cross-dataset RHD
+hands (0.814 against 0.807 for PalmNet-D0). We therefore keep the 8/4-bit layout, so the codes that SGAC trains are
+the codes that are deployed.
+7 The Host System
+SGAC was built for a two-hand webcam interface (Fig. 1). The right hand directs a person and the left hand a cat; a
+hand-and-face finder (PalmNet-D) locates both hands in every frame, PalmNet-K reads 21 joints per hand, a causal
+gesture network turns each keypoint stream into gesture tokens, and an intent grammar maps the tokens to actions given
+the state of the scene. All networks are trained from scratch, stored in the 4/8-bit format of Section 4.1 and exported to
+JavaScript and WebGL, so the system runs in a browser; together they have about 0.8M parameters. A two-minute
+guided calibration collects labeled crops from the user’s own camera, and these crops are what SGAC adapts on.
+Appendix A describes the components, and Appendix B reports their results. In brief: the causal gesture network lowers
+false alarms on generated free-motion streams from 115 per minute for per-frame finger rules to 0.3, and to zero with
+a three-frame hold; a diffusion prior of hand poses, guided by the keypoint network’s own heatmaps, adds 4.4 to 4.7
+points of PCK@0.2 at test time without changing a weight; the same prior, conditioned on the finger states that a gesture
+class fixes, turns gesture-labelled hands into 21-joint labels; and a 1.1M-parameter keypoint network trained with these
+18
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+labels on upright crops is ahead of MediaPipe Hands [48], scored on every hand of the test set, on COCO-WholeBody
+and RHD.
+8 Conclusion
+SGAC trains a low-bit network in place by wait-or-write-back. The codes are the only copy of the convolution weights;
+a small cache of 8-bit accumulators, admitted by a sensitivity score and flushed without bias, carries the updates that are
+smaller than one code step, and every other group waits instead of being rounded. Our analysis shows when waiting
+helps: rounding a sub-step update costs loss at the same order as the update itself, and once the network has adapted,
+the update turns against the data it already knew; over a full adaptation, letting the uncached groups wait is worth 1.4
+points. Scored on the network the device actually runs, SGAC’s deployed keypoint network had the highest mean
+accuracy of the nine low-bit networks we compared on two simulated cameras and the highest average of corrupted and
+clean accuracy on FreiHAND-C; it was on par with the best baselines on real photographs and on a hand finder, and it
+learned the new microphone best on a sound network. It keeps 8.1 bits of training state per weight, against 11.5 for
+QLoRA at rank 4 and 96 for a 32-bit master copy with Adam, and moves 2.3 and 29 times less state per step than these
+two. Because the network that learns is the network that runs, nothing has to be converted after adaptation. By (9), the
+157k-weight finder needs 161 KB of training state with SGAC against 1.9 MB with a 32-bit master copy and Adam, and
+the 383k-weight keypoint network needs 390 KB against 4.6 MB. The training state of either network therefore fits in
+the 512 KB of on-chip SRAM of a microcontroller such as the ESP32-S3, where the master-copy state of neither does.
+Acknowledgments
+The hand images of Appendix B were produced with a text-to-image generative model, and the hand-shape label of
+every image was verified manually.
+References
+[1] B. Jacob, S. Kligys, B. Chen, M. Zhu, M. Tang, A. Howard, H. Adam, and D. Kalenichenko, “Quantization and training
+of neural networks for efficient integer-arithmetic-only inference,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit.
+(CVPR), 2018, pp. 2704–2713.
+[2] S. K. Esser, J. L. McKinstry, D. Bablani, R. Appuswamy, and D. S. Modha, “Learned step size quantization,” in Proc. Int. Conf.
+Learn. Represent. (ICLR), 2020.
+[3] C. Zimmermann, D. Ceylan, J. Yang, B. Russell, M. Argus, and T. Brox, “FreiHAND: A dataset for markerless capture of hand
+pose and shape from single RGB images,” in Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV), 2019, pp. 813–822.
+[4] G. Pavlakos, D. Shan, I. Radosavovic, A. Kanazawa, D. Fouhey, and J. Malik, “Reconstructing hands in 3D with transformers,”
+in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2024, pp. 9826–9836.
+[5] H. Cai, C. Gan, L. Zhu, and S. Han, “TinyTL: Reduce memory, not parameters for efficient on-device learning,” in Adv. Neural
+Inf. Process. Syst. (NeurIPS), 2020.
+[6] J. Lin, L. Zhu, W.-M. Chen, W.-C. Wang, C. Gan, and S. Han, “On-device training under 256KB memory,” in Adv. Neural Inf.
+Process. Syst. (NeurIPS), 2022.
+[7] D. P. Kingma and J. Ba, “Adam: A method for stochastic optimization,” in Proc. Int. Conf. Learn. Represent. (ICLR), 2015.
+[8] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen, “LoRA: Low-rank adaptation of large
+language models,” in Proc. Int. Conf. Learn. Represent. (ICLR), 2022.
+[9] T. Dettmers, A. Pagnoni, A. Holtzman, and L. Zettlemoyer, “QLoRA: Efficient finetuning of quantized LLMs,” in Adv. Neural
+Inf. Process. Syst. (NeurIPS), 2023.
+[10] S. Gupta, A. Agrawal, K. Gopalakrishnan, and P. Narayanan, “Deep learning with limited numerical precision,” in Proc. Int.
+Conf. Mach. Learn. (ICML), 2015, pp. 1737–1746.
+[11] J. Ashbrock and A. M. Powell, “Stochastic Markov gradient descent and training low-bit neural networks,” Sampling Theory,
+Signal Process., Data Anal., 2022, doi: 10.1007/s43670-021-00015-1.
+[12] K. Zhao, T. Tabaru, K. Kobayashi, T. Honda, M. Yamazaki, and Y. Tsuruoka, “Direct quantized training of language models
+with stochastic rounding,” in Proc. Asian Conf. Mach. Learn. (ACML), ser. PMLR, vol. 304, 2025, pp. 1150–1165.
+19
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+[13] H. Li, S. De, Z. Xu, C. Studer, H. Samet, and T. Goldstein, “Training quantized nets: A deeper understanding,” in Adv. Neural
+Inf. Process. Syst. (NeurIPS), 2017.
+[14] S. R. Nandakumar, M. Le Gallo, C. Piveteau, V. Joshi, G. Mariani, I. Boybat, et al., “Mixed-precision deep learning based on
+computational memory,” Frontiers in Neuroscience, vol. 14, Art. no. 406, 2020.
+[15] K. Helwegen, J. Widdicombe, L. Geiger, Z. Liu, K.-T. Cheng, and R. Nusselder, “Latent weights do not exist: Rethinking
+binarized neural network optimization,” in Adv. Neural Inf. Process. Syst. (NeurIPS), 2019.
+[16] P.-O. Bonin, “Error diffusion replaces latent weights: Training binary-weight language models on a few bits of dithered state,”
+in NeurIPS Workshop on Small Language Models for Agentic Systems (SLM-Agents), 2026.
+[17] M. Nikdan, A. Zandieh, D. Alistarh, and V. Mirrokni, “ECO: Quantized training without full-precision master weights,” in
+Proc. Int. Conf. Mach. Learn. (ICML), 2026.
+[18] Y. Xu, L. Xie, X. Gu, X. Chen, H. Chang, H. Zhang, Z. Chen, X. Zhang, and Q. Tian, “QA-LoRA: Quantization-aware low-rank
+adaptation of large language models,” in Proc. Int. Conf. Learn. Represent. (ICLR), 2024.
+[19] S. Loeschcke, M. Toftrup, M. J. Kastoryano, S. Belongie, and V. Snæbjarnarson, “LoQT: Low-rank adapters for quantized
+pretraining,” in Adv. Neural Inf. Process. Syst. (NeurIPS), 2024.
+[20] A. Ansell, I. Vuli´c, H. Sterz, A. Korhonen, and E. M. Ponti, “Scaling sparse fine-tuning to large language models,”
+arXiv:2401.16405, 2024.
+[21] J. Kim, J. H. Lee, S. Kim, J. Park, K. M. Yoo, S. J. Kwon, and D. Lee, “Memory-efficient fine-tuning of compressed large
+language models via sub-4-bit integer quantization,” in Adv. Neural Inf. Process. Syst. (NeurIPS), 2023.
+[22] E. Ben Zaken, Y. Goldberg, and S. Ravfogel, “BitFit: Simple parameter-efficient fine-tuning for transformer-based masked
+language-models,” in Proc. Annu. Meeting Assoc. Comput. Linguistics (ACL), 2022, pp. 1–9.
+[23] Y.-L. Sung, V. Nair, and C. Raffel, “Training neural networks with fixed sparse masks,” in Adv. Neural Inf. Process. Syst.
+(NeurIPS), 2021.
+[24] Z. Shang, “Reference traces for auditing invisible weight updates and guiding exact-budget protection,” arXiv:2607.09800,
+2026.
+[25] B. Zandonati, A. A. Pol, M. Pierini, O. Sirkin, and T. Kopetz, “FIT: A metric for model sensitivity,” in Proc. Int. Conf. Learn.
+Represent. (ICLR), 2023.
+[26] J. Peters, M. Fournarakis, M. Nagel, M. van Baalen, and T. Blankevoort, “QBitOpt: Fast and accurate bitwidth reallocation
+during training,” in Proc. IEEE/CVF Int. Conf. Comput. Vis. Workshops (ICCVW), 2023, pp. 1282–1291.
+[27] T. Dettmers, R. Svirschevski, V. Egiazarian, D. Kuznedelev, E. Frantar, S. Ashkboos, A. Borzunov, T. Hoefler, and D. Alistarh,
+“SpQR: A sparse-quantized representation for near-lossless LLM weight compression,” in Proc. Int. Conf. Learn. Represent.
+(ICLR), 2024.
+[28] J. A. Yang, J. Huang, J. Park, P. T. P. Tang, and A. Tulloch, “Mixed-precision embedding using a cache,” arXiv:2010.11305,
+2020.
+[29] Y. Chen, G. Yin, Z. Tan, M. Lee, Z. Yang, Y. Liu, H. Yang, K. Ma, and X. Li, “YOLoC: Deploy large-scale neural network by
+ROM-based computing-in-memory using residual branch on a chip,” in Proc. 59th ACM/IEEE Design Autom. Conf. (DAC),
+2022.
+[30] G. Yin, Y. Chen, M. Lee, X. Du, Y. Ke, W. Tang, Z. Chen, M. Zhou, J. Yue, H. Yang, H. Jia, Y. Liu, and X. Li, “A 28nm
+8928Kb/mm2-weight-density hybrid SRAM/ROM compute-in-memory architecture reducing >95% weight loading from
+DRAM,” in Proc. IEEE Custom Integr. Circuits Conf. (CICC), 2024.
+[31] X. Ding, Y. Guo, G. Ding, and J. Han, “ACNet: Strengthening the kernel skeletons for powerful CNN via asymmetric
+convolution blocks,” in Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV), 2019, pp. 1911–1920.
+[32] X. Ding, X. Zhang, J. Han, and G. Ding, “Diverse branch block: Building a convolution as an inception-like unit,” in Proc.
+IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2021, pp. 10886–10895.
+[33] X. Ding, H. Chen, X. Zhang, K. Huang, J. Han, and G. Ding, “Re-parameterizing your optimizers rather than architectures,” in
+Proc. Int. Conf. Learn. Represent. (ICLR), 2023.
+[34] A. Detkov, M. Salameh, M. Fetrat Qharabagh, J. Zhang, W. Lu, S. Jui, and D. Niu, “Reparameterization through spatial gradient
+scaling,” in Proc. Int. Conf. Learn. Represent. (ICLR), 2023.
+[35] C. Zimmermann and T. Brox, “Learning to estimate 3D hand pose from single RGB images,” in Proc. IEEE Int. Conf. Comput.
+Vis. (ICCV), 2017, pp. 4903–4911.
+[36] T. Simon, H. Joo, I. Matthews, and Y. Sheikh, “Hand keypoint detection in single images using multiview bootstrapping,” in
+Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR), 2017, pp. 1145–1153.
+20
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+[37] S. Jin, L. Xu, J. Xu, C. Wang, W. Liu, C. Qian, W. Ouyang, and P. Luo, “Whole-body human pose estimation in the wild,” in
+Proc. Eur. Conf. Comput. Vis. (ECCV), 2020, pp. 196–214.
+[38] D. Hendrycks and T. Dietterich, “Benchmarking neural network robustness to common corruptions and perturbations,” in Proc.
+Int. Conf. Learn. Represent. (ICLR), 2019.
+[39] J. Wang, S. Jin, W. Liu, W. Liu, C. Qian, and P. Luo, “When human pose estimation meets robustness: Adversarial algorithms
+and benchmarks,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2021.
+[40] B. Zhou, A. Lapedriza, A. Khosla, A. Oliva, and A. Torralba, “Places: A 10 million image database for scene recognition,”
+IEEE Trans. Pattern Anal. Mach. Intell., vol. 40, no. 6, pp. 1452–1464, 2018.
+[41] A. Kapitanov, K. Kvanchiani, A. Nagaev, R. Kraynov, and A. Makhliarchuk, “HaGRID – HAnd Gesture Recognition Image
+Dataset,” in Proc. IEEE/CVF Winter Conf. Appl. Comput. Vis. (WACV), 2024.
+[42] K. J. Piczak, “ESC: Dataset for environmental sound classification,” in Proc. ACM Int. Conf. Multimedia, 2015, pp. 1015–1018.
+[43] D. J. Schuirmann, “A comparison of the two one-sided tests procedure and the power approach for assessing the equivalence of
+average bioavailability,” J. Pharmacokinet. Biopharm., vol. 15, no. 6, pp. 657–680, 1987.
+[44] D. Wang, E. Shelhamer, S. Liu, B. Olshausen, and T. Darrell, “Tent: Fully test-time adaptation by entropy minimization,” in
+Proc. Int. Conf. Learn. Represent. (ICLR), 2021.
+[45] Q. McNemar, “Note on the sampling error of the difference between correlated proportions or percentages,” Psychometrika,
+vol. 12, no. 2, pp. 153–157, 1947.
+[46] M. F. Hutchinson, “A stochastic estimator of the trace of the influence matrix for Laplacian smoothing splines,” Commun.
+Statist. Simul. Comput., vol. 18, no. 3, pp. 1059–1076, 1989.
+[47] M. Horowitz, “Computing’s energy problem (and what we can do about it),” in IEEE Int. Solid-State Circuits Conf. (ISSCC)
+Dig. Tech. Papers, 2014, pp. 10–14.
+[48] F. Zhang, V. Bazarevsky, A. Vakunov, A. Tkachenka, G. Sung, C.-L. Chang, and M. Grundmann, “MediaPipe Hands: On-device
+real-time hand tracking,” in CVPR Workshop on Computer Vision for Augmented and Virtual Reality, 2020, arXiv:2006.10214.
+[49] R. A. Potamias, J. Zhang, J. Deng, and S. Zafeiriou, “WiLoR: End-to-end 3D hand localization and reconstruction in-the-wild,”
+in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2025, pp. 12242–12254.
+[50] X. Chen, Y. Liu, Y. Dong, X. Zhang, C. Ma, Y. Xiong, Y. Zhang, and X. Guo, “MobRecon: Mobile-friendly hand mesh
+reconstruction from monocular image,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2022, pp. 20544–
+20554.
+[51] J. Sohl-Dickstein, E. Weiss, N. Maheswaranathan, and S. Ganguli, “Deep unsupervised learning using nonequilibrium
+thermodynamics,” in Proc. Int. Conf. Mach. Learn. (ICML), 2015, pp. 2256–2265.
+[52] J. Ho, A. Jain, and P. Abbeel, “Denoising diffusion probabilistic models,” in Adv. Neural Inf. Process. Syst. (NeurIPS), 2020.
+[53] P. Vincent, “A connection between score matching and denoising autoencoders,” Neural Comput., vol. 23, no. 7, pp. 1661–1674,
+2011.
+[54] J. Song, C. Meng, and S. Ermon, “Denoising diffusion implicit models,” in Proc. Int. Conf. Learn. Represent. (ICLR), 2021.
+[55] P. Dhariwal and A. Nichol, “Diffusion models beat GANs on image synthesis,” in Adv. Neural Inf. Process. Syst. (NeurIPS),
+2021.
+[56] J. Lu et al., “DPoser: Diffusion model as robust 3D human pose prior,” arXiv:2312.05541, 2023.
+[57] A. Stathopoulos, L. Han, and D. Metaxas, “Score-guided diffusion for 3D human recovery,” in Proc. IEEE/CVF Conf. Comput.
+Vis. Pattern Recognit. (CVPR), 2024.
+[58] O. Köpüklü, A. Gunduz, N. Kose, and G. Rigoll, “Real-time hand gesture detection and classification using convolutional
+neural networks,” in Proc. IEEE Int. Conf. Autom. Face Gesture Recognit. (FG), 2019, pp. 1–8.
+[59] R. J. K. Jacob, “What you look at is what you get: Eye movement-based interaction techniques,” in Proc. SIGCHI Conf. Human
+Factors Comput. Syst. (CHI), 1990, pp. 11–18.
+[60] P. Molchanov, X. Yang, S. Gupta, K. Kim, S. Tyree, and J. Kautz, “Online detection and classification of dynamic hand gestures
+with recurrent 3D convolutional neural network,” in Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR), 2016, pp.
+4207–4215.
+[61] F. Yang, S. Sakti, Y. Wu, and S. Nakamura, “Make skeleton-based action recognition model smaller, faster and better,” in Proc.
+ACM Multimedia Asia, 2019, pp. 1–6.
+[62] D. Kohlsdorf and T. Starner, “MAGIC summoning: Towards automatic suggesting and testing of gestures with low probability
+of false positives during use,” J. Mach. Learn. Res., vol. 14, pp. 209–242, 2013.
+21
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+[63] S. Bai, J. Z. Kolter, and V. Koltun, “An empirical evaluation of generic convolutional and recurrent networks for sequence
+modeling,” arXiv:1803.01271, 2018.
+[64] Y. Benjamini and Y. Hochberg, “Controlling the false discovery rate: A practical and powerful approach to multiple testing,” J.
+Roy. Statist. Soc. B, vol. 57, no. 1, pp. 289–300, 1995.
+[65] M. Parger, C. Tang, C. D. Twigg, C. Keskin, R. Wang, and M. Steinberger, “DeltaCNN: End-to-end CNN inference of sparse
+frame differences in videos,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2022, pp. 12497–12506.
+[66] H. Ramsauer, B. Schäfl, J. Lehner, P. Seidl, M. Widrich, T. Adler, et al., “Hopfield networks is all you need,” in Proc. Int. Conf.
+Learn. Represent. (ICLR), 2021.
+[67] K. J. Piczak, “Environmental sound classification with convolutional neural networks,” in Proc. IEEE Int. Workshop Mach.
+Learn. Signal Process. (MLSP), 2015, pp. 1–6.
+[68] D. P. Kingma and M. Welling, “Auto-encoding variational Bayes,” in Proc. Int. Conf. Learn. Represent. (ICLR), 2014.
+[69] J. Ho and T. Salimans, “Classifier-free diffusion guidance,” in NeurIPS Workshop on Deep Generative Models and Downstream
+Applications, 2021.
+[70] J. Cohen, “A coefficient of agreement for nominal scales,” Educ. Psychol. Meas., vol. 20, no. 1, pp. 37–46, 1960.
+22
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Algorithm 2 One frame of the two-hand system
+Require: frame It, audio window, previous keypoints P h
+t−1, feature buffers
+1: Locate both hands and the face with PalmNet-D; give each hand its role by its side of the mirrored frame
+2: Update the motion µh of each hand by (17) and choose its level vh under the stagger rule (18)
+3: for h ∈{R, L} do
+4:
+if vh = reuse then
+5:
+P h
+t ←decoder and head of PalmNet-K on the buffered features
+6:
+else
+7:
+P h
+t ←PalmNet-K on the crop of hand h; store its encoder features
+8:
+end if
+9:
+Refine P h
+t with the guided pose prior
+10:
+ph ←GestureTCN on the last 32 frames; add the gesture memory by (19)
+11:
+Emit yh
+t = c if ph
+c ≥τc of (16) for three frames
+12: end for
+13: Tag the audio window with SoundTag
+14: return actions ←G(yR
+t , yL
+t , tags, st)
+A Host System Components
+Algorithm 2 summarizes one frame. Single-image hand pose estimation regresses keypoint score maps from a hand
+crop [35]; multiview bootstrapping produced labels at scale [36], and transformer models trained on millions of hands
+reach a few millimeters of error [4,49], while mobile models trade accuracy for speed [48,50]. Our components follow
+the lightweight end of this range.
+Finding the hands (PalmNet-D). A 96 × 128 frame is mapped to a 12 × 16 grid with three maps: where hand centers
+are, how large each palm is (the logarithm of the palm length), and where the face is (157k parameters). Each hand peak
+gives a hand crop, each hand takes its role from its side of the mirrored frame, and the face is used for expressions and
+head motion. Trained on rendered hands composited into real rooms (Places365 [40]) and on labelled real frames from
+HaGRID [41], COCO-WholeBody and RHD, the final finder reaches a full-precision hand F1 of 0.773 on HaGRID test
+users it has never seen (0.816 at 192 × 256), against 0.30 when trained on rendered frames only.
+Reading 21 joints (PalmNet-K). A small U-Net (Fig. 5(f)) with encoder widths 24, 48, 64 and 96 and 383k parameters
+reads a 96 × 96 crop around each hand and predicts 21 keypoint heatmaps, 21 depth maps and a hand-presence score. It
+is trained with a spatial-softmax cross-entropy loss on the heatmaps; the keypoints are decoded from the heatmap peaks
+with sub-pixel refinement, and the joints that decide a gesture, such as the finger tips and the thumb–index interface,
+receive a larger weight in the loss. Both networks are built from CompassConv blocks, which train six branches with
+batch normalization (3 × 3, 1 × 3, 3 × 1, 1 × 1, an axial “+” and a diagonal “×” stencil) and fold them exactly into one
+3 × 3 convolution for inference, following structural re-parameterization [31,32].
+Pose prior. A heatmap can be wrong in a way no other joint can see: a fingertip with two peaks, or a joint that jumps to
+the wrong finger. We therefore refine each skeleton with a learned prior of hand shapes. Diffusion models learn a data
+distribution by denoising [51,52], which is score matching [53]; DDIM samples them deterministically in few steps [54],
+and classifier guidance adds the gradient of a classifier to steer the samples [55]. Diffusion priors of body pose have
+been used as regularizers [56] and guided by 2D detections to fit 3D bodies [57]. We apply the same combination to
+2D hand skeletons. A denoising diffusion model on the 42 coordinates of a skeleton, a 0.5M-parameter MLP whose
+time step enters every residual block as a scale and shift, learns how plausible hands look. The decoded skeleton is
+noised to a moderate level and denoised back with ten deterministic DDIM steps, and at every step the predicted clean
+skeleton is pulled up the log-likelihood of PalmNet-K’s own heatmaps, with the heatmaps in the role of the classifier.
+The likelihood keeps every mode of a heatmap: for each joint it is a mixture of small Gaussians at the 64 most probable
+heatmap cells, weighted by their probability. The prior is trained on FreiHAND training poses that share no pose with
+our validation and adaptation data, and it changes no weight of PalmNet-K.
+Gestures in a continuous stream. Gestures arrive in a stream with no marked start or end, and most of the time no
+gesture is performed at all [58]; a system that treats every movement as a command raises false alarms, the Midas touch
+problem [59]. Online gesture recognition has used recurrent 3D convolutional networks [60], light detectors that gate
+a heavy classifier [58] and skeleton networks small enough for a CPU [61], and false positives per hour of everyday
+motion have been used to measure false alarms [62]. For each gesture class c, our detector should find as many gestures
+23
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+as possible while the false discovery rate stays below α:
+max
+τc
+Dc(τc) s.t. FDRc(τc) =
+FPc(τc)
+max(1, Dc(τc)) ≤α,
+(15)
+where τc is a threshold on the class probability, and Dc and FPc count all detections and the false ones. A causal
+temporal convolutional network (GestureTCN) [63] with kernel size 5, dilations 1, 2 and 4, and 48 channels (47k
+parameters) reads the last 32 frames of one hand, about one second at 30 fps: its keypoints, normalized for position, scale
+and rotation, together with the keypoint velocities, palm facing, pinch distance and finger extensions. It is pre-trained
+by masked finger modeling, in which a finger, a time span or the thumb–index interface is hidden and reconstructed,
+and then trained to name the gesture from the third frame of the gesture on, so gestures are named early. A gesture
+fires when its probability stays above τc for three frames, and a sticky hidden Markov model (HMM) smooths the
+probabilities over time. Because the number of detections Dc(τ) can only fall as τ grows, the best threshold that meets
+the constraint of (15) is the smallest feasible one [64]:
+τc = min
+
+τ : FDRc(τ) ≤α
+	
+,
+α = 1%,
+(16)
+counted over the frames of 24 calibration streams on a grid from 0.30 to 0.99. In the interactive demonstration, the
+network output is also multiplied by rule-based finger states (a product of experts) as a safeguard for real webcam
+keypoints.
+Turning gestures into actions. The intent grammar G(·, st) gives each token its meaning given the scene state st. A
+rule names a token, a hand, a precondition on the scene, a hold time and a cooldown. The right hand (the person) has
+six rules: an open palm stops everyone, a fist bends the person down to the cat, a thumb up stands her back up, two bent
+fingers pet the cat while she is bent down and wave hello while she stands, and an index toward the cat says “Sit!”. The
+left hand (the cat) has four: a fist makes the cat sit, an open palm makes it ignore you, a flip of the hand makes it swat,
+and a thumb up makes it lick your hand or your shoe. Because two bent fingers mean “pet” only while the person is
+bent down near the cat, the grammar removes a class of false actions that no per-frame classifier can remove, and it
+runs inside the real-time loop. SoundTag (a four-block CNN with attention pooling over a log-mel spectrogram, 218k
+parameters) tags 50 sound classes, so the characters react to a knock or a clap.
+Guided calibration. On-device adaptation needs labeled frames from the user’s own camera. In a two-minute guided
+calibration, the user shows ten prompted right-hand poses (open palm, back of the hand, fist, pointing up and sideways,
+V sign upright and tilted, two fingers walking, pinch and a relaxed hand); PalmNet-D tracks the hand, and a square crop
+around it is stored five times a second, in a calibration round and a shorter test round that is kept apart. All frames stay
+on the device. The prompt labels the hand shape of every crop, and keypoint pseudo-labels come from the keypoint
+teacher refined by the pose prior, kept only when they are consistent under a horizontal flip and agree with the prompted
+shape. These frames are the labeled samples of (1).
+Run-time memory for two hands. A hand that does not move does not need a full network pass; for video, sparse
+convolutions reuse the features of unchanged content [65]. For each hand we keep an exponential average of its keypoint
+motion, normalized by its palm size rh,
+µh ←λµµh + (1 −λµ) 1
+21
+P
+j ∥ph
+j (t) −ph
+j (t −1)∥/rh,
+(17)
+and below a threshold the hand reuses its encoder features from a temporal buffer (at most four frames old), so only the
+decoder and the head run. A stagger rule allows at most one hand below full depth on each frame,
+1[vR(t)̸ = full] · 1[vL(t)̸ = full] = 0,
+(18)
+where vh(t) is the level of hand h. A gesture memory per role stores prototype hand shapes with 8/4-bit keys. A query
+retrieves its top-8 keys with one step of a modern Hopfield network [66], and their class distribution pmem corrects the
+classifier output p when the classifier is uncertain:
+log ˜p = log p + γ 1
+
+H(p) > h0
+
+log pmem,
+(19)
+where H is the entropy, and γ and h0 are chosen on validation streams.
+24
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 11: Gesture recognition on held-out generated streams, one change per row (mean ± std over streams).
+Configuration
+False alarms
+/min (free)
+Wrong calls
+/min
+Detected
+(%)
+Latency from
+onset (ms)
+Finger rules, per frame
+115.2±24.8
+71.0±24.7
+97.0±4.0
+12±13
++ 3-frame hold
+43.4±6.9
+30.3±8.3
+96.9±4.0
+28±24
+GestureTCN, per frame
+0.3±0.5
+0.33±0.60
+99.4±1.9
+50±19
++ 3-frame hold
+0.0±0.0
+0.20±0.48
+99.3±2.0
+105±20
++ FDR thresholds (16)
+0.0±0.0
+0.00±0.00
+96.4±3.5
+223±38
++ HMM
+0.0±0.0
+0.07±0.25
+99.3±2.0
+194±18
++ rule product (demo)
+1.3±1.1
+1.67±1.37
+98.4±2.8
+151±23
+0
+0.1
+0.3
+1
+3
+6
+false activations per minute (gesture streams + free motion)
+96
+98
+100
+detected (%)
+FDR
+FDR + HMM
+FDR, demo
+GestureTCN + hold (τ sweep)
+rules × GestureTCN + hold + HMM (τ sweep)
+FDR-calibrated thresholds
+Figure 7: Detection vs. false activations as the gesture threshold varies; stars mark the FDR-calibrated thresholds.
+B Results of the Host System
+Gestures in a continuous stream. The gesture streams are generated by a kinematic hand model: 160 training, 24
+calibration and 30 test streams of 60 s, plus 10 min of free motion with hard negatives such as half-closed fists and
+passing fingers. Gestures are scored by the detection rate, the latency from the first frame of a gesture (which includes
+the time the hand takes to form it), the wrong calls per minute inside gesture streams, and the false alarms per minute
+of free motion, following the false-positives-per-hour measure of [62]. Table 11 changes one component per row;
+every row uses the same trained GestureTCN. Per-frame finger rules fire 115 times per minute of free motion, and a
+three-frame hold still leaves 43; GestureTCN alone fires 0.3 times per minute and detects 99.4% of the gestures, and the
+hold removes the remaining free-motion alarms. The FDR thresholds of (16) remove the wrong calls inside gesture
+streams but delay detection, and the HMM restores the detection rate (99.3%) with 0.07 wrong calls per minute. In
+the demonstration pipeline, a fixed threshold of 0.5 instead of (16) raises free-motion alarms from 1.3 to 3.4 ± 1.4 per
+minute. Fig. 7 shows the trade-off as the threshold varies. The per-frame network answers within 50 ms of the first
+frame, and the zero-alarm settings trade 100–150 ms for certainty, which suits discrete commands.
+Run-time memory for two hands. Table 12(a) shows the motion gate of (17) on gesture streams, with costs measured
+for the deployed PalmNet-K on one CPU thread, where a reuse pass costs 0.41 of a full pass. Gating each hand
+independently saves 24% of the cost but reduces both hands at once in 17% of the frames; the staggered gate saves
+20% and keeps one hand at full depth on every frame, as (18) guarantees, and the reused keypoints stay within 5.0% of
+the palm length on average (8.2% at the 95th percentile). Table 12(b) shows that the gesture memory of (19) helps
+most for noisy keypoints (0.830 to 0.885). Keys at 8/4 bits match 32-bit keys and take 157 KB instead of 691 KB for
+5,400 prototypes; 8–10% of the queries change their top-1 key under quantization, but the full-precision top-1 key stays
+among the quantized top 8 for over 99.9% of those queries, so the soft top-8 retrieval keeps every accuracy unchanged.
+Keypoints and sound. Table 13 reports the final PalmNet-K in full precision: PCK@0.2 stays between 0.65 and
+0.73 across studio, rendered and in-the-wild hands, at 0.23 MB and 5.7 ms per crop on one CPU thread. PalmNet-K
+25
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 12: Run-time memory for two hands.
+(a) Motion gate, two 60-s hands × 4 streams, deployed PalmNet-K
+Gating
+Cost per frame Frames with both hands reduced
+Always full depth
+1.00
+–
+Independent per hand
+0.76
+17%
+Staggered (ours)
+0.80
+0%
+(b) Gesture memory, 10,800 test frames per condition (accuracy)
+Keypoint noise
+Classifier
++ memory, 8/4-bit keys
+none
+0.927
+0.935
+2% of palm size
+0.902
+0.928
+5% of palm size
+0.830
+0.885
+Table 13: The final PalmNet-K in full precision on four hand datasets.
+Test set
+PCK@0.1
+PCK@0.2
+EPE (px)
+FreiHAND evaluation
+0.528
+0.728
+9.8
+RHD
+0.482
+0.694
+10.6
+COCO-WholeBody hands
+0.433
+0.661
+11.3
+CMU hands
+0.421
+0.650
+11.9
+Table 14: Our networks, in full precision, and MediaPipe Hands on the same test images (PCK@0.2; hand finder: F1).
+MediaPipe Hands [48]
+Ours (from scratch)
+PalmNet-K
+PalmNet-K, wide
+Keypoints
+every hand
+hands it finds
+two passes tracked crop
+FreiHAND evaluation
+0.786
+0.910 (86%)
+0.728
+0.771
+0.845
+CMU hands
+0.703
+0.873 (81%)
+0.651
+–
+–
+COCO-WholeBody hands
+0.554
+0.868 (64%)
+0.661
+0.692
+0.795
+RHD
+0.601
+0.870 (69%)
+0.694
+0.753
+0.873
+Parameters
+2.0M (landmarks) + 1.8M (palms)
+383k
+1.1M
+Hand finder
+MediaPipe palm detector
+PalmNet-D PalmNet-D, 192 × 256
+HaGRID test users
+0.933
+0.773
+0.816
+RHD
+0.862
+0.787
+0.837
+COCO-WholeBody frames
+0.550
+0.432
+0.534
+User’s webcam, hand in guide box
+0.969
+0.979
+0.929
+targets an accuracy–memory point rather than absolute accuracy. On the same FreiHAND images, MediaPipe Hands,
+which we ran ourselves, reaches PCK@0.2 of 0.91 on the 86% of hands its detector finds, with a 7.6 MB bundle [48],
+and transformer models with hundreds of millions of parameters are more accurate still [4, 49]. SoundTag reaches
+70.9 ± 2.2% over the five ESC-50 folds [42], 6.4 points above the CNN of Piczak [67].
+Against MediaPipe Hands. Table 14 scores MediaPipe Hands, the public pretrained tracker, on the same test images
+in two ways: on every hand of a test set, where a hand its palm detector misses counts as wrong, and only on the hands
+it finds. Scored on every hand, the 383k-parameter PalmNet-K is ahead of MediaPipe on COCO-WholeBody (0.661
+against 0.554) and RHD (0.694 against 0.601) and within six points on FreiHAND and CMU. MediaPipe’s advantage
+lies in the hands it chooses to read: on those, its landmark network, trained on 16k manually labelled real photographs
+and 100k rendered hands [48], reaches PCK@0.2 of 0.87–0.91, and its palm detector, with eleven times the parameters
+of PalmNet-D, finds hands more reliably on photographs. The wide PalmNet-K described below narrows this gap: on a
+tracked crop it is ahead of MediaPipe’s every-hand score on all three test sets, and on RHD it matches the accuracy
+MediaPipe reaches on only the hands it accepts (0.873 against 0.870), with 1.1M instead of 2.0M landmark parameters.
+On the user’s webcam the two finders are level: the hand lies in the guide box in 97.9% of the frames with PalmNet-D
+26
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+Table 15: Test-time refinement of the deployed 4/8-bit PalmNet-K0 by a hand-pose prior (1,000 FreiHAND evaluation hands; no
+weight changes; every setting chosen on validation hands).
+Original
+Camera A
+Camera B
+Skeleton from
+@0.1 @0.2 @0.1 @0.2 @0.1 @0.2
+Heatmap decode (argmax + local mean) 0.459 0.680 0.325 0.545 0.231 0.430
+Multi-mode heatmap likelihood, no prior 0.473 0.685 0.336 0.551 0.239 0.435
++ Gaussian (PCA) prior, MAP
+0.482 0.704 0.339 0.570 0.241 0.457
++ VAE prior, MAP
+0.495 0.714 0.352 0.582 0.251 0.469
++ diffusion prior, MAP
+0.497 0.716 0.352 0.579 0.248 0.464
++ diffusion prior, guided DDIM (ours)
+0.488 0.726 0.342 0.589 0.242 0.477
+Crops shifted, scaled and rotated at random (detector-like crops)
+Heatmap decode
+0.456 0.671 0.307 0.525 0.229 0.428
++ diffusion prior, guided DDIM
+0.490 0.709 0.337 0.570 0.252 0.467
+and 96.9% with MediaPipe.
+The pose prior. Table 15 refines the skeletons of the deployed 4/8-bit PalmNet-K0, before any adaptation, with the
+pose prior and two simpler priors; nothing in the network changes. Every setting (noise level, number of steps, guidance
+strength, prior weight and likelihood width) is chosen on 1,000 validation hands, by the mean PCK over the three
+conditions, and the table reports the evaluation hands. The guided diffusion prior raises PCK@0.2 by 4.6 points on
+original images (0.680 to 0.726), 4.4 points through camera A (0.545 to 0.589) and 4.7 points through camera B (0.430
+to 0.477), and lowers the end-point error by about 8%; on PCK@0.1 its paired gain is 2.9 points (95% bootstrap CI [2.3,
+3.6]) on original images. Re-reading the heatmaps with the multi-mode likelihood alone gains only 0.5–0.6 points, so
+the gain comes from the prior. A Gaussian prior over the 42 coordinates gains 2.4–2.7 points, and learned priors gain
+more: a VAE [68] and the diffusion prior used for gradient-based MAP refinement are within one point of each other,
+and the guided DDIM sampler is best at PCK@0.2 on all three conditions, while MAP refinement is best at the stricter
+PCK@0.1. The gain does not depend on crops centered on the true hand: when every test crop is shifted by up to 10%
+of its size, scaled by 0.8–1.25 and rotated by up to 30◦, as a detector would deliver it, the guided prior still adds 3.8–4.5
+points. Refining one skeleton takes ten passes of the 0.5M-parameter prior, 18 ms on one CPU thread.
+Keypoint labels from gesture classes. A gesture label fixes which fingers are extended, and nothing else. We
+condition the pose prior on these finger states (folded, extended or free for each finger) and train it with classifier-free
+guidance [69]: each finger state is hidden with probability 0.15 and the whole condition with probability 0.15, so one
+network is both conditional and unconditional. A reading of the teacher is refined as above with the noise prediction
+ˆϵ = ϵ∅+ w (ϵc −ϵ∅). On 1,280 fully labelled COCO-WholeBody validation hands, with the finger states taken
+from the labels as a gesture class would give them, the teacher alone places 0.692 of the joints within PCK@0.2 and
+reads every finger state right on 24.5% of the hands; the unconditional prior (w = 0) gives 0.734 and 29.4%, and the
+conditional prior gives 0.746 and 42.8% at w = 3, 0.750 and 46.0% at w = 5, and 0.748 and 41.9% at w = 7, while
+stronger guidance overshoots (0.719 and 20.6% at w = 15). Guidance at w = 5 nearly doubles the share of hands
+whose shape is read right and also moves the joints closer to the truth, so every gesture-labelled hand can become a
+21-joint training label.
+Upright crops and gesture-labelled hands. MediaPipe reads every hand in an upright crop: the hand is rotated so
+that the line from the wrist to the middle knuckles points up, and a square twice the size of the palm box is cut around
+it [48]. We train a wider PalmNet-K, with encoder widths 40, 80, 112 and 160, 1.1M parameters and a 128 × 128 input,
+on such crops with random rotations of up to 20◦, distilled from the teacher after the teacher has been fine-tuned on
+the same crops. Two kinds of labels come from HaGRID [41], whose hands carry only a gesture class. A finger-state
+loss on over 100,000 of its training hands asks the network’s soft keypoints to keep each finger extended or folded as
+the class says, and the conditional prior at w = 5 refines the teacher’s reading of 19,734 HaGRID hands: the refined
+finger states agree with the gesture class on 14,000 of them instead of 11,169, and the 12,313 hands whose palm stays
+in place and whose fingers agree become 21-joint labels. With FreiHAND, RHD, COCO-WholeBody and HInt [4], the
+student is trained on 244k crops. Read in two passes (a first reading places the upright crop for the second), it reaches
+PCK@0.2 of 0.771 on FreiHAND, 0.692 on COCO-WholeBody and 0.753 on RHD, against 0.728, 0.661 and 0.694 for
+the 383k network, which puts it 13.8 and 15.2 points ahead of MediaPipe’s every-hand score on COCO-WholeBody
+27
+
+
+SENSITIVITY-GATED ACCUMULATOR CACHING
+and RHD. On a tracked crop, placed from the hand’s joints as a tracker places it from the previous frame, it reaches
+0.845, 0.795 and 0.873, and 0.792 on the HInt test hands. On the 109 frames of the user’s webcam recording whose
+hand fills the crop tightly, it reads 0.61 of the prompted hand shapes correctly in two passes, against 0.30 for the final
+383k PalmNet-K in full precision, without any calibration (the 4/8-bit PalmNet-K0 of Section 6.5 reads 0.20 of the 140
+test-round crops before adaptation); MediaPipe, trained on manually labelled real photographs, reads 0.88, and the
+guided calibration is the route by which the wide network adapts to the user on the device.
+Generated hand images. Hand shapes such as a pointing finger or a V at an unusual tilt are rare in the keypoint
+datasets. We generated two sets of photographs with an image model: 369 hand-centered tiles of nine hand shapes and
+five kinds of hard negatives, and 324 webcam scenes at arm’s length with pointing and V hands at many tilts and with
+two hands. The hand-shape label of every image was verified manually, so every test is scored against human-verified
+labels. The images carry no keypoint ground truth: the keypoint teacher provides pseudo-labels on the training batches,
+kept only when they are consistent under a horizontal flip and when the hand shape they imply agrees with the human
+label (154 of 647 crops); every fourth generation batch is held out for testing. Before this filter the teacher’s hand
+shape agrees with the human label on 40.8% of the crops (Cohen’s κ = 0.31 [70]), so the filter, not the teacher, makes
+the pseudo-labels reliable. Fine-tuning PalmNet-K on the pseudo-labels, mixed one-to-one with FreiHAND crops, is
+compared with the same fine-tuning on FreiHAND alone, paired by seed, over three seeds. The share of hand shapes
+read correctly rises from 0.30 to 0.49 on the held-out tiles (exact McNemar p ≤0.003 in every seed [45]) and from
+0.13 to 0.23 on the held-out scenes. On 589 real HaGRID test hands, photographed by other people with other cameras,
+it rises from 0.257 to 0.305 (+3.9 to +5.3 points in every seed, p ≤0.035), while FreiHAND accuracy stays within 0.6
+points of the control.
+28

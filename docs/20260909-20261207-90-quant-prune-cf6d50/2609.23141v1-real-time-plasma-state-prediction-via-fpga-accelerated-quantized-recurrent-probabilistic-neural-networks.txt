@@ -1,0 +1,1432 @@
+Real-Time Plasma State Prediction via FPGA-Accelerated Quantized Recurrent
+Probabilistic Neural Networks
+Daniel Gaytan-Villarreal,1, ∗Aiken Xie,2 Tu Pham,3 Rohit Sonker,4
+Chiara Amendola,1 Matteo Cremonesi,1 Cong Hao,3 and Jeff Schneider4
+1Department of Physics, Carnegie Mellon University, Pittsburgh, PA 15213, USA
+2Department of Applied Physics and Applied Mathematics,
+Columbia University , New York, NY 10027, USA
+3Department of Electrical and Computer Engineering,
+Georgia Institute of Technology, Atlanta, GA 30332, USA
+4Machine Learning Department, Robotics Institute,
+Carnegie Mellon University, Pittsburgh, PA 15213, USA
+(Dated: September 22, 2026)
+Real time plasma state estimation for control of Tokamak devices are challenging due to the
+stringent latency requirements of the plasma control system (PCS). We present an end-to-end
+workflow for deploying a recurrent probabilistic neural network (RPNN) on FPGA hardware. We
+combine architecture size reduction with quantization-aware training via QKeras. The model is then
+synthesized using hls4ml, targeting a Xilinx Alveo U50 device. We report a design that fits comfortably
+within all four resource budgets (DSP, LUT, FF, BRAM) at deterministic sub-10 µs single-timestep
+latency, meeting the requirements for real-time inference inside a model-predictive-control-style
+plasma control loop.
+I.
+INTRODUCTION
+A.
+Real-time State Estimation
+for Tokamak Plasma Control
+Tokamak plasmas exhibit highly complex, nonlinear
+dynamics.
+Modern tokamak plasma control systems
+(PCS) are increasingly moving beyond independent single-
+quantity feedback loops towards integrated model-based
+control strategies [1]. Model-predictive-control (MPC)-
+style approaches are particularly attractive for this task,
+but they require many lookaheads of the plasma state
+given actuator input within a single control cycle, plac-
+ing a hard latency budget on the plasma state evolution
+model. Physics-based transport simulations are generally
+far too slow, which has motivated growing interest in fast,
+data-driven surrogate dynamics models trained on large
+datasets of existing experimental discharges. However,
+such surrogates are only useful for real-time control, if
+they can be evaluated with low, deterministic latency.
+Such a requirement is difficult to satisfy with a model ex-
+ecuted on a general-purpose processor, and instead points
+toward a dedicated hardware implementation. FPGA-
+hosted neural networks already serve such latency-critical
+roles across experimental physics, from real-time event
+selection at the Large Hadron Collider to qubit readout
+and control [2–5].
+A further challenge is that the implementation must
+capture the temporal structure of plasma evolution, which
+is inherently sequential: the state at a given time depends
+not only on the present measured state and actuator
+settings but on dynamics (e.g., current profile diffusion,
+∗Corresponding author: jgaytanv@andrew.cmu.edu
+rotation and density transport) that are not fully captured
+by an instantaneous snapshot of the plasma. Recurrent
+probabilistic neural networks (RPNNs) are a natural ar-
+chitectural choice for this setting, as their hidden state can
+in principle carry forward exactly this kind of unobserved
+dynamical information across timesteps [6].
+Deploying the RPNN inside a real-time control loop
+requires translating this trained model into deterministic,
+low-latency hardware. hls4ml [7] has become a stan-
+dard workflow for translating trained neural networks
+into synthesizable high-level-synthesis (HLS) firmware for
+FPGA-based real-time trigger and control systems across
+physics experiments.
+This paper details the workflow used to adapt the
+RPNN for FPGA deployment: describing the model ar-
+chitecture and training curriculum (Sec. II), reducing the
+architecture’s size and quantizing it to low fixed-point pre-
+cision (Sec. III), validating the accuracy of the resulting
+design (Sec. IV), and characterizing the resulting hard-
+ware resource and latency trade-offs to obtain a design
+suitable for real-time deployment (Sec. V).
+B.
+The Recurrent Probabilistic Neural Network
+Dynamics Model
+In this work, we consider a recurrent probabilistic neu-
+ral network model [6]. The model predicts the next full
+plasma state from the current state, the current actuator
+settings, and the commanded changes in those settings
+over the following timestep. It combines a gated recur-
+rent unit (GRU) [8] with encoder and decoder multilayer
+perceptron (MLP) subnetworks. The plasma state is a
+27-dimensional vector comprising scalar quantities such
+as normalized beta, line-averaged density, and internal
+inductance as well as principal-component coefficients of
+arXiv:2609.23141v1  [physics.plasm-ph]  19 Sep 2026
+
+
+2
+several one-dimensional plasma profiles, such as plasma
+density, temperature, etc.
+The RPNN outputs both a mean next-state prediction
+and a per-channel predictive log-variance, giving an es-
+timate of aleatoric uncertainty at every timestep. An
+ensemble of independently trained RPNN members, ob-
+tained via bootstrap resampling of the training discharges
+and independent weight initialization, is further used to
+estimate epistemic uncertainty, so that the combined en-
+semble output supports uncertainty-aware downstream
+control decisions in addition to a point estimate of the
+plasma trajectory. Dynamics models of this kind have re-
+cently been deployed for downstream control of tokamaks,
+e.g., offline reinforcement learning for rotation-profile con-
+trol [9, 10].
+II.
+ALGORITHM DESIGN AND TRAINING
+A.
+Model Architecture
+This work adopts the RPNN architecture and train-
+ing curriculum of Ref. [6], with one modification: the
+sequence-normalization layer following the encoder, origi-
+nally a LayerNorm, is replaced with BatchNorm (Batch
+Normalization) for compatibility with the QKeras/hls4ml
+quantization and synthesis pipeline. We validate later in
+this subsection that this substitution carries no accuracy
+cost on our dataset. This modified architecture, using
+BatchNorm throughout, is the baseline used for every
+result in this paper.
+Table I catalogs the state and actuator variables mak-
+ing up the RPNN’s input and output. The state is a
+27-dimensional vector combining 7 scalar plasma parame-
+ters with 20 Principal Component Analysis (PCA) coeffi-
+cients spanning 6 one-dimensional profile quantities; the
+actuator vector is a 13-dimensional set of external control
+inputs. The top PCA components are selected such that
+99% of the total variance is explained. The model’s full
+input at each timestep concatenates the current state,
+the current actuator settings, and the commanded delta
+in those actuator settings over the following timestep
+(27 + 13 + 13 = 53 dimensions), and predicts the next
+state (27 dimensions).
+This state/actuator representation is populated from
+real DIII-D tokamak discharges produced with the data
+pipeline of Ref. [6]. We use 19,648 shots in total, each re-
+sampled to a uniform 20 ms cadence. This dataset retains
+each shot’s ramp-up phase and flattop, so the prediction
+task spans both the strongly-driven transient and the com-
+paratively stable flattop. Following Ref. [6]’s split method-
+ology, shots are sorted chronologically and partitioned
+90/5/5: the 17,676 oldest shots (55,566 training sequences
+of up to 280 timesteps, counted from each shot’s start)
+form the training set, the following 982 shots (2,407 se-
+quences) the validation set, and the 990 most recent shots
+(3,000 sequences) the held-out test set. The three shot-
+number ranges are strictly disjoint and strictly ordered in
+time, so the test split measures genuine forward-in-time
+generalization to discharges run after every shot seen in
+training; it is the population used for all deployment-
+accuracy comparisons in this paper.
+The RPNN processes its 53-dimensional input through
+the architecture illustrated in Fig. 1. Two output heads
+produce the predicted mean and log-variance of the next
+plasma state. A variance-pinning nonlinearity constrains
+the log-variance head to a fixed interval, preventing the
+predictive uncertainty from collapsing or diverging during
+training.
+Table II summarizes the parameter count of each model
+component for the full-size architecture. The residual-
+MLP decoder dominates the parameter budget, account-
+ing for nearly three-quarters of all trainable weights. This
+motivates the model reduction study later described in
+Sec. III A.
+We validate the LayerNorm→BatchNorm substitution
+via two independent tests, both using our own retrained
+Keras checkpoints for each normalization type. Under an
+identical training curriculum and data split and compare
+them on the validation split (Table III): BatchNorm con-
+verges to a better optimum (−3.9% MSE, +4.0% EV).
+We then evaluate both checkpoints on the held-out test
+split (Table IV): BatchNorm again leads (−1.3% MSE,
++5.1% EV). The direction of the effect is consistent across
+both tests, indicating that the substitution required for
+hls4ml/QKeras compatibility carries no accuracy cost at
+all. For the remainder of this work, we adopt BatchNorm
+as the baseline architecture choice.
+B.
+Two-stage Training Curriculum
+The RPNN, in both its floating-point and quantized
+forms, is trained using a two-stage curriculum. In the first
+stage, the full model is randomly initialized and trained
+end-to-end to minimize the mean-squared error (MSE) be-
+tween the predicted and true next plasma state; because
+this loss does not depend on the predicted log-variance,
+the log-variance head and variance-pinning bounds are
+not meaningfully trained in this stage. In the second
+stage, the stage-1 checkpoint is loaded and all parame-
+ters are frozen except for the log-variance head and the
+variance-pinning bounds, which are fine-tuned using a het-
+eroscedastic negative-log-likelihood (NLL) loss augmented
+with a regularization term (coefficient 10−3) that penal-
+izes an excessively wide variance-pinning interval. Both
+stages use the AdamW optimizer (learning rate 3 × 10−4,
+weight decay 10−3, batch size 512) for up to 1,000 epochs,
+with early stopping on the validation loss (patience 250
+epochs). Since the model utilizes a gated recurrent unit
+(GRU) which relies on a hidden state that need to be
+initialized, the models are trained on full-length sequences
+with each sequence’s first two timesteps excluded from the
+loss. In this way the initial uninformative GRU hidden
+state does not contribute towards the gradient.
+Quantization-aware training extends this same two-
+
+
+3
+TABLE I. List of all state and actuator variables. The total dimension (40) counts each unique variable once; the model’s actual
+per-timestep input is 53-dimensional, since the 13 actuator channels are each supplied twice — once as their current absolute
+level and once as the commanded delta (change) into the following timestep. See Fig. 1.
+Group
+Representation Type
+Signal
+Dimension
+States
+Scalar
+βN, line-averaged density, internal inductance (li), q0, q95, vloop,
+WMHD
+7
+Profile
+electron temperature, ion temperature, density, rotation (4 PCA
+components each); pressure, Safety factor q (2 PCA components
+each)
+20
+Actuators
+Beam
+power injected, torque injected
+2
+Shape
+aminor, triangularity (top/bottom), κ, R and Z coordinates of
+magnetic axis
+6
+Gas
+gas A puffing
+1
+Other
+plasma current target, toroidal field (magnitude + sign)
+3
+Aux. heating
+ECH power
+1
+Total Dimension:
+40
+TABLE II. Trainable parameter count by component for the
+full-size RPNN architecture.
+Component
+Parameters
+Share
+Encoder MLP
+290,304
+8.4%
+BatchNorm layer
+2,048
+0.1%
+GRU
+591,360
+17.1%
+Decoder (residual MLP)
+2,560,640
+74.2%
+Mean / log-variance heads
+6,966
+0.2%
+Variance pinning
+54
+∼0.0%
+Trainable total
+3,451,372
+100%
+TABLE III. Normalization-type training comparison: both
+variants trained from scratch under an identical curriculum
+and evaluated on the same chronological validation split (982
+shots, 2,407 sequences).
+Norm type
+MSE
+EV
+LayerNorm
+0.02728
+0.4967
+BatchNorm
+0.02622
+0.5166
+∆(BatchNorm vs. LayerNorm)
+−3.9%
++4.0%
+stage curriculum to the quantized model: a floating-point
+checkpoint is used to initialize the QKeras [11, 12] model’s
+weights, which are then fine-tuned end to end under sim-
+ulated fixed-point precision at a given target bit-width,
+following the same staging as the floating-point training
+run.
+An ensemble of RPNN members is trained by repeating
+this curriculum with a distinct bootstrap resample of the
+training discharges and a distinct random weight initial-
+ization per member. This provides the ensemble-based
+estimate of epistemic uncertainty described in Sec. II A,
+in the spirit of standard deep-ensemble uncertainty quan-
+tification [13].
+TABLE IV. Normalization-type evaluation of Keras check-
+points trained from scratch (same models as Table III), evalu-
+ated on the held-out test split.
+Norm type
+MSE
+EV
+LayerNorm
+0.02407
+0.4038
+BatchNorm
+0.02375
+0.4243
+∆(BatchNorm vs. LayerNorm)
+−1.3%
++5.1%
+III.
+ABLATION AND QUANTIZATION
+A.
+Architecture Size Ablation
+Because the decoder accounts for a disproportionate
+share of the parameter budget (Table II), we systemat-
+ically reduce the model by varying the decoder width
+(decoder hidden dim) and number of residual blocks
+(decoder num res blocks, default 3), followed by the
+GRU width (gru hidden dim, default 256) and the shared
+backbone width (hidden dim, default 512).
+Each configuration is trained from scratch using the
+same two-stage curriculum described in Sec. II B and eval-
+uated on two distinct populations, both drawn from the
+split detailed in Sec. II A. The first is the validation split
+(982 shots, 2,407 sequences); because every configuration
+is trained and validated under an identical curriculum,
+data split, and hyperparameters, this split supports a
+training-matched comparison that isolates the effect of
+the architecture change alone. The second is the held-
+out test split (990 most-recent shots, 3,000 sequences),
+never touched during training or model selection, used
+in a second, independent evaluation pass to test whether
+conclusions drawn from the training-matched comparison
+generalize forward in time; it is the population used for all
+deployment-accuracy comparisons in this paper. Absolute
+metric values are not directly comparable between the
+
+
+4
+two splits. Results below give each configuration’s per-
+cent change in mean-squared error (MSE) and explained
+variance (EV) relative to the full-size baseline evaluated
+on the same split, and the two evaluation passes are kept
+strictly separate: first the training-matched comparison
+across all configurations (Table V), and then a second,
+independent re-evaluation of the same configurations on
+the test split (Table VI).
+Explained variance, used throughout this paper, is
+defined following Ref. [6] as
+EV := 1 −Var(y −ˆy)
+Var(y)
+,
+(1)
+and computed for each of the 27 real-unit output chan-
+nels before averaging across channels, with y the true
+target and ˆy the model’s mean prediction. Unless oth-
+erwise noted, y is the plasma state at the next timestep
+used throughout Secs. II–III. Sec. IV B reports a rollout-
+horizon variant of the same metric, in which the model’s
+accumulated full-state prediction is scored against the
+true state at each horizon of a free-running rollout.
+TABLE V. Architecture size ablation, training-matched com-
+parison on the chronological validation split, relative to the full-
+size baseline (3,451,532 params, MSE= 0.02622, EV= 0.5166).
+Naming: decN sets decoder hidden dim= N; blocks1/bK
+set decoder num res blocks= 1/K (default 3); gruN sets
+gru hidden dim= N (default 256); hidN sets the shared back-
+bone width hidden dim= N (default 512).
+Configuration
+∆Params
+∆MSE
+∆EV
+dec384
+−29.9%
+−0.8%
+−0.1%
+blocks1
+−30.4%
++2.9%
+−2.0%
+dec256
+−52.3%
+−2.2%
++3.0%
+dec256 blocks1
+−59.9%
+−0.8%
++2.2%
+gru128 dec256
+−63.2%
++2.0%
+−0.4%
+dec256 b0
+−63.7%
+−1.1%
++1.7%
+hid256 dec256
+−66.0%
+−5.0%
++2.6%
+dec128 b1
+−68.9%
++3.6%
+−1.9%
+gru128 dec256 b1
+−70.8%
++2.3%
++2.7%
+hid256 dec256 b1
+−73.6%
+−1.1%
++0.8%
+hid384 gru128 dec256 b1
+−76.8%
++1.1%
++0.5%
+hid256 gru128 dec256 b2
+−77.9%
++1.7%
++1.1%
+gru128 dec128 b0
+−80.4%
++3.6%
+−0.4%
+hid256 gru128 dec256 b1
+−81.7%
+−0.0%
++1.2%
+gru64 dec128 b0
+−84.5%
++4.4%
+−2.3%
+hid128 gru128 dec256 b1
+−85.7%
+−1.8%
++0.8%
+gru64 dec64 b0
+−86.6%
++6.3%
+−4.6%
+hid128 gru128 dec128 b1
+−92.9%
++1.5%
++1.0%
+hid128 gru64 dec128 b3
+−93.0%
++4.9%
+−5.4%
+hid128 gru64 dec128 b2
+−94.0%
++4.8%
+−2.9%
+hid128 gru64 dec128 b1
+−94.9%
++4.6%
+−2.7%
+hid64 gru64 dec64 b1
+−97.9%
++12.4%
+−10.5%
+hid64 gru32 dec64 b1
+−98.4%
++22.9%
+−17.9%
+hid32 gru32 dec32 b1
+−99.2%
++31.0%
+−29.5%
+hid32 gru16 dec32 b1
+−99.3%
++35.5%
+−32.1%
+On the training-matched comparison, size reduction is
+remarkably cheap: every configuration down to roughly
+93% parameter reduction stays within ±5% of the full-size
+baseline’s MSE, and no configuration above the 73,228-
+param mark loses more than 6.3% MSE. This indicates
+meaningful over-parameterization of the original archi-
+tecture. Degradation only becomes clear and monotonic
+once the shared backbone width is cut to 64 or 32 units:
+the four smallest configurations (hid64 gru64 dec64 b1
+through hid32 gru16 dec32 b1) show a clean, worsen-
+ing trend from +12.4% MSE at 73,228 params to a real
+accuracy floor (+35.5% MSE at 22,508 params).
+TABLE VI. The same architecture size ablation configurations
+as Table V, evaluated on the held-out chronological test split
+(990 most-recent shots, 3,000 sequences, never touched during
+training or model selection), relative to the full-size baseline
+on this split (MSE= 0.02375, EV= 0.4243).
+This is the
+population used for all deployment-accuracy comparisons in
+this paper. Rows are ordered by performance (best to worst
+∆MSE), not by parameter count as in Table V.
+Configuration
+∆Params
+∆MSE
+∆EV
+dec256
+−52.3%
+−1.5%
++4.2%
+gru128 dec256
+−63.2%
+−1.3%
++2.0%
+gru128 dec256 b1
+−70.8%
+−0.7%
+−0.1%
+hid256 dec256
+−66.0%
+−0.2%
++3.0%
+hid256 dec256 b1
+−73.6%
+−0.2%
++1.6%
+hid128 gru128 dec256 b1
+−85.7%
++0.2%
+−4.7%
+dec256 blocks1
+−59.9%
++0.4%
++0.5%
+hid256 gru128 dec256 b2
+−77.9%
++0.9%
+−1.8%
+hid384 gru128 dec256 b1
+−76.8%
++1.4%
+−2.3%
+hid128 gru64 dec128 b1
+−94.9%
++1.9%
+−2.7%
+dec384
+−29.9%
++2.9%
+−0.3%
+hid256 gru128 dec256 b1
+−81.7%
++3.0%
+−1.0%
+gru128 dec128 b0
+−80.4%
++4.2%
+−5.0%
+hid128 gru128 dec128 b1
+−92.9%
++4.5%
+−2.2%
+hid128 gru64 dec128 b3
+−93.0%
++4.6%
+−7.6%
+hid128 gru64 dec128 b2
+−94.0%
++5.0%
+−4.3%
+blocks1
+−30.4%
++5.5%
+−4.0%
+hid64 gru64 dec64 b1
+−97.9%
++8.9%
+−15.6%
+dec128 b1
+−68.9%
++15.3%
+−14.9%
+hid64 gru32 dec64 b1
+−98.4%
++19.9%
+−26.2%
+hid32 gru32 dec32 b1
+−99.2%
++22.5%
+−37.6%
+hid32 gru16 dec32 b1
+−99.3%
++24.8%
+−40.6%
+dec256 b0
+−63.7%
++26.9%
+−23.7%
+gru64 dec128 b0
+−84.5%
++54.3%
+−44.9%
+gru64 dec64 b0
+−86.6%
++54.4%
+−45.9%
+Re-evaluating on the held-out test split shows re-
+moving all residual blocks is disproportionately dam-
+aging to forward-in-time generalization:
+dec256 b0,
+gru64 dec128 b0, and gru64 dec64 b0 sit at +26.9% to
++54.4% MSE; keeping even a single residual block avoids
+this collapse at every size. We also observe that decoder-
+width reduction remains the most favorable knob; the
+dec256-family configurations, with −73.6% params while
+maintaining accuracy. As on the training-matched split,
+the most aggressive backbone-width reductions show a
+
+
+5
+clear, worsening accuracy floor, running from +8.9% MSE
+at 73,228 params to +24.8% MSE at 22,508 params.
+Based on this trade-off,
+hid128 gru64 dec128 b1
+(175,628 params, −94.9%) is the configuration selected
+for hardware deployment. Its halved GRU width substan-
+tially reduces the FPGA resource cost identified in the
+hls4ml synthesis study (Sec. V) which the parameter
+count alone does not capture. The accuracy price of the
+near-maximal parameter reduction is modest on both
+splits: +4.6% MSE / −2.7% EV on the training-matched
+comparison and +1.9% MSE / −2.7% EV on the held-
+out test split. Notably, increasing the width does not
+increase model accuracy. The b2 and b3 variants of the
+same configuration are no better on either split despite
+being 19–38% larger. The selected configuration is de-
+ployed with 16-bit quantization-aware training targeting
+an Alveo U50 device.
+The
+deployed
+architecture
+(hidden dim=
+128,
+gru hidden dim=
+64,
+decoder hidden dim=
+128,
+decoder num res blocks= 1), shown in Fig. 1, redis-
+tributes the parameter budget substantially relative to
+the full-size model of Table II, as shown in Table VII.
+TABLE VII. Parameter count by pipeline component for the
+deployed architecture, hid128 gru64 dec128 b1 (175,628 to-
+tal params, −94.9% relative to the full-size architecture of
+Table II), using the same convention as Table II.
+Component
+Parameters
+Share
+Encoder MLP
+23,424
+13.3%
+BatchNorm layer
+512
+0.3%
+GRU
+37,248
+21.2%
+Decoder (residual MLP)
+107,264
+61.1%
+Mean / log-variance heads
+6,966
+4.0%
+Variance pinning
+54
+∼0.0%
+Trainable total
+175,468
+100%
+B.
+Quantization-aware Training
+Having selected hid128 gru64 dec128 b1 as the de-
+ployment architecture, we then quantize it via QKeras
+to the fixed-point precision ap fixed<16,6>, using iden-
+tical precision for weights, activations, and biases, ap-
+plying the same two-stage curriculum of Sec. II B under
+simulated fixed-point precision. This precision was se-
+lected in preliminary sweeps, in which the more aggressive
+ap fixed<8,3> and ap fixed<6,1> variants lost substan-
+tially more accuracy after fine-tuning. Final accuracies
+are evaluated on the held-out test split, with the FP32
+(unquantized) reference for the deployment architecture
+being MSE= 0.02420, EV= 0.4128.
+Naive post-training quantization — transplanting the
+FP32 weights into the 16-bit architecture with no fine-
+tuning — destroys the model outright (validation MSE
+1.469, EV −13.57), while the two-stage fine-tuning re-
+covers the accuracy, indicating that quantization-aware
+training is a critical step in quantization and FPGA de-
+ployment.
+TABLE VIII. 16-bit QAT on the chosen deployment archi-
+tecture, final accuracy after fine-tuning, relative to the FP32
+reference for this architecture (MSE= 0.02420, EV= 0.4128)
+on the held-out test split.
+Precision
+MSE
+∆MSE
+EV
+∆EV
+ap fixed<16,6>
+0.02487
++2.8%
+0.3932
+−4.8%
+After fine-tuning, the 16-bit quantized model lands
+within +2.8% MSE / −4.8% EV of the FP32 reference on
+the held-out test split (Table VI). This is the configuration
+carried into hardware synthesis (Sec. V). Relative to the
+full-size FP32 baseline, the combined cost of the 94.9%
+architecture reduction and 16-bit quantization is +4.7%
+MSE / −7.3% EV on the test split.
+IV.
+PERFORMANCE MEASUREMENTS
+A.
+Ensemble Replay of a Held-out shot
+The population-level MSE/EV metrics of Sec. III are
+computed one step at a time, with the true previous state
+fed into the model at each step. Real deployment, how-
+ever, is autoregressive: after the first step, the model
+must condition on its own previous prediction, so errors
+can compound over a full discharge. Following the “re-
+play” evaluation of Ref. [6], we predict an entire held-out
+shot forward from only its first true state: at every step
+the model receives the true actuator trajectory, but the
+state input is entirely self-generated, with each rollout
+sampling its next state from the predicted Gaussian at
+every step. As in the reference implementation’s replay
+path, each predicted state increment is clamped per chan-
+nel to bounds derived from the training split (0.5/99.5
+percentiles of each channel’s observed values and one-step
+increments). In practice, this clamping engages rarely
+(1.3% of (step, channel) updates for the baseline ensemble,
+2.0% for the quantized one).
+We compare two ensembles rolled out this way: the
+full-size FP32 baseline (with BatchNorm, Sec. II A) and
+the deployed hid128 gru64 dec128 b1 architecture un-
+der 16-bit quantization-aware training. Each ensemble
+comprises its full set of fifteen members, each trained on
+its own bootstrap resample of the training shots with
+random initialization (Sec. II B). No stability screening
+was applied. For each configuration we draw 45 rollout
+samples, three from each member, so that both the ensem-
+ble’s epistemic spread and each member’s own aleatoric
+sampling contribute to the visualized uncertainty band.
+The chosen shot has a large actuator driven range and
+illustrates model’s capability to track trends. Figure 2
+shows the resulting replay: four representative scalar
+
+
+6
+States
+Actuators
+Actuator ∆
+512 →128
+⊕
+512 →128
+3 →1 residual blocks
+BatchNorm
+GRU
+256 →64
+Var.
+Pinning
+µ
+log(σ2)
+FIG. 1. RPNN architecture, drawn with the layer widths of the deployed configuration (hid128 gru64 dec128 b1, Sec. III A);
+the full-size baseline shares the identical topology with wider layers (backbone 512, GRU 256, decoder 512 with three residual
+blocks), and each block’s width reduction relative to it is noted below the block (e.g. 512→128). States (27) and actuators (13,
+supplied both as their current absolute level and as the commanded delta into the following timestep, for a 53-dimensional
+encoder input) are normalized and encoded, then passed through a BatchNorm layer before a single-layer GRU; the GRU output
+is concatenated with the encoder’s own output (bypassing the GRU) and passed to a residual-MLP decoder, whose output feeds
+two linear heads producing the predicted mean and log-variance, the latter passing through a variance-pinning nonlinearity.
+quantities over the full shot duration, and all six profile
+quantities reconstructed from their PCA coefficients at
+the final timestep.
+Table IX and Table X report the
+corresponding root-mean-square error (RMSE, normalized
+units) of each ensemble’s mean trajectory against ground
+truth and at the final timestep for the six reconstructed
+profiles.
+TABLE IX. Scalar-quantity RMSE (normalized units) over the
+full autoregressive rollout of shot 193369 (16-bit vs. floating-
+point 32-bit precision).
+Quantity
+FP32
+16-bit
+∆
+betan EFIT01
+0.4068
+0.3775
+−7.2%
+dssdenest
+0.3010
+0.3125
++3.8%
+li EFIT01
+0.5686
+0.6422
++12.9%
+q0 EFIT01
+0.5772
+0.4221
+−26.9%
+q95 EFIT01
+0.6557
+0.5706
+−13.0%
+vloop
+0.4857
+0.5031
++3.6%
+wmhd EFIT01
+0.2190
+0.1367
+−37.6%
+TABLE X. Profile RMSE (normalized units, 33-point radial
+reconstruction) at the final timestep of the same rollout (en-
+semble mean vs. ground truth).
+Quantity
+FP32
+16-bit
+∆
+temp
+0.0864
+0.0593
+−31.4%
+itemp
+0.1664
+0.3034
++82.3%
+dens
+0.5862
+0.6106
++4.2%
+rotation
+0.3173
+0.4214
++32.8%
+pres EFIT01
+0.0788
+0.0287
+−63.6%
+q EFIT01
+0.0203
+0.0805
++296.7%
+On this shot, both ensembles track the large, actuator-
+driven trends of the discharge across the full 225-step,
+4.5-second replay (Fig. 2).
+B.
+Explained Variance over Rollout Horizon
+To investigate how accuracy degrades as a function of
+rollout horizon, we follow the rollout-horizon EV analysis
+in Fig. 3 of Ref. [6]. We compute EV (Eq. 1) as an explicit
+function of the number of autoregressive steps taken since
+a rollout began, pooled across starting points within every
+test shot. EV at horizon t scores the model’s accumulated
+full-state prediction against the true state, y = ss+t and
+ˆy = ˆss+t, with s the rollout’s starting timestep. Because
+the plasma state moves far less over a short horizon than
+it varies across the population, a persistence model that
+simply repeats ss at every timestep scores 0.96 at t = 1,
+0.55 at t = 25, and crosses zero only at t ≈99. Model
+skill is therefore measured as the improvement over this
+baseline, rather than by the EV value.
+For every test shot, we first make a single teacher-
+forced pass through its true trajectory, caching the GRU
+hidden state entering each timestep; a rollout starting at
+timestep s thus begins from the hidden state a teacher-
+forced pass would have built from the true steps 0, . . . , s−
+1. From every start position within each shot, the model is
+rolled out autoregressively for the remaining steps in that
+shot, supplied only with the true actuator trajectory and
+no state clamping applied. We compare two prediction
+modes at every step: “Mean” feeds back the model’s
+predicted mean deterministically, while “Sample” draws
+30 independent stochastic continuations per combination
+from the predicted Gaussians, averaging the accumulated
+trajectories before scoring.
+Training uses only one-step teacher forcing and there-
+fore does not penalize error growth during closed-loop
+rollouts.
+As a result, free-rollout stability varies sub-
+stantially across ensemble members. Even with identical
+
+
+7
+FIG. 2. Fully autoregressive ensemble replay of held-out test shot 193369 (225 steps), FP32 baseline (blue, all 15 bootstrap
+members, 45 rollouts) vs. the deployed 16-bit hid128 gru64 dec128 b1 model (green, same convention), against ground truth
+(dashed black). Top row: all six profile quantities at the final timestep in physical units, vs. minor radius index (the safety-factor
+profile is stored, and shown, as 1/q). Remaining rows: four representative scalar quantities (βN, li, q0, q95) over the full shot,
+plotted against absolute time into the discharge (320–4,820 ms, so the ramp-up is included); RMSE for these and the three not
+plotted here (dssdenest, vloop, wmhd EFIT01) is reported in full in Table IX. Faint lines are individual rollout samples; bold
+lines are the ensemble mean. Vertical axes are clipped to the range of the ground truth and ensemble means, so a few individual
+sampled trajectories extend beyond the plotted range.
+model configurations, differences in random initialization
+and bootstrap resampling can cause some members to
+diverge to negative EV at long horizons.
+We therefore screen each member in both prediction
+modes. Figure 2 reports results for these ensembles, while
+Fig. 3 shows their member-averaged EV over the first 100
+rollout steps, corresponding to 2,s of plasma evolution.
+The key takeaway of Fig. 3 is that the size-plus-
+quantization cost compounds in closed loop: the quantized
+ensemble’s curves fall away from the baseline’s at every
+horizon, and by t = 100 they trail by 0.51 EV in sample
+mode (−0.41 vs. +0.10). A one-step accuracy gap of
+under five percent (Sec. III B) thus grows into half an
+EV point within 100 autoregressive steps (2 s of plasma
+evolution) — a closed-loop amplification that single-step
+metrics cannot reveal, and a direct target for future closed-
+loop-aware training. Sample mode also degrades more
+slowly than mean mode for both ensembles, as averaging
+30 noisy continuations suppresses individually diverging
+trajectories.
+C.
+Uncertainty Quantification
+The RPNN quantifies uncertainty through two com-
+plementary mechanisms (Sec. II A): the per-channel pre-
+dictive Gaussian captures aleatoric uncertainty, and the
+ensemble of independently trained members captures epis-
+temic uncertainty. For the predictive distribution to be
+usable by a downstream controller, these two sources
+must be combined into a single distribution over rollout
+trajectories. We compare the three combination methods
+“Mean-TS1”, “Sample-TS1” and “Sample-TSInf” used
+in Ref. [6] (first presented by Chua et al in [14]).
+In
+“Mean-TS1”, each rollout step feeds back the mean of the
+predicted Gaussian, but the ensemble member generating
+the step is resampled every timestep. In “Sample-TS1”,
+each step instead samples from the predicted Gaussian,
+again resampling the member every timestep. In “Sample-
+TSInf”, each step samples from the predicted Gaussian,
+but a single member, drawn once, generates the entire tra-
+jectory. In every method all members propagate their own
+hidden states along the realized trajectory; the method
+only governs whose output is emitted. Because the au-
+toregressive rollout does not have a simple analytical
+probability distribution, the predictive distribution at
+each horizon is estimated for each channel from 30 sam-
+pled trajectories for each shot and starting point. For
+each predicted variable, the mean and standard deviation
+of these trajectories are used as an approximation of a
+gaussian distribution. This strategy is also used in the
+reference paper.
+
+
+8
+FIG. 3. Full-state explained variance (Eq. 1 with y = ss+t and ˆy the model’s accumulated prediction) as a function of
+autoregressive rollout horizon over steps 0–100, pooled over every starting position in every held-out test shot (112,436 (shot,
+start) combinations, 30 sampled continuations each). Top row: the average across all 27 output channels and five representative
+scalars (βN, li, q0, q95, line-averaged density); bottom row: the first PCA component of all six profile quantities. Curves compare
+the full-size FP32 baseline (blue: mean mode; crimson: sample mode) against the deployed 16-bit hid128 gru64 dec128 b1
+model (green: mean; orange: sample), each averaged over four members from the ensemble, with shaded bands showing the
+standard error across members. Curves are smoothed for display with a centered 15-step rolling average; the underlying per-step
+values are unsmoothed.
+We evaluate the predictive distributions with the same
+two metrics as Ref. [6]: the coverage of a 90% prediction
+interval (PI), and the miscalibration area. Given per-
+observation prediction intervals PIn,(1−α) constructed to
+capture probability mass 1 −α, coverage is the empirical
+frequency of observations falling inside their intervals,
+Coverage(1−α) = 1
+N
+N
+X
+n=1
+⊮{ yn ∈PIn,(1−α) },
+(2)
+ideally equal to 1 −α itself. Our reported prediction
+intervals are the empirical 5%/95% quantile band of the
+30 sampled trajectories, exactly as in the reference im-
+plementation.
+Coverage probes a single interval; the
+miscalibration area aggregates the same deviation over all
+of them: for a set of M expected probabilities pi spanning
+[0, 1],
+MA = 1
+M
+X
+i∈[M]
+ pi −Coveragepi
+,
+(3)
+so that MA = 0 is perfect calibration at every confidence
+level, higher is worse, and ≈0.5 is the theoretical maxi-
+mum. We compute it with the Uncertainty Toolbox [15],
+as in the reference. Both metrics, like EV, are computed
+per output channel and per rollout horizon on the identi-
+cal population, protocol, and rollouts as Sec. IV B, with
+horizons extended to the data ceiling t = 277; metrics
+are then averaged across the 27 channels. The EV panel
+uses the reference’s change-from-start convention, whose
+no-skill floor is zero at every horizon (Sec. IV B).
+Figure 4 reports coverage, miscalibration area, and
+average EV for the three methods and both ensembles
+in a single figure.
+Each ensemble uses four members
+drawn from those passing the rollout-stability screen of
+Sec. IV B. Since only one screened ensemble exists per
+configuration, the standard error of the reference across
+models is not available; the shaded bands are instead
+90% cluster-bootstrap confidence intervals over the 885
+test shots contributing combinations, quantifying test-
+population sampling uncertainty of each curve.
+The separation among the three methods match that
+reported in Ref. [6]. Mean-TS1 produces an overconfident
+prediction because it ignores the aleatoric noise, leading
+to coverage falling from ≈0.4 at t = 1 to ≈0.27–0.30
+through the second half of the horizon (against the 0.90
+target). Its miscalibration area climbs to ≈0.35, and
+its EV suffers as well (baseline 0.14 vs. 0.34 for Sample-
+TS1 at t = 200). Sample-TS1 is well calibrated over the
+entire trusted horizon. Coverage stays within 0.81–0.90
+(baseline) and 0.84–0.92 (quantized) of the target, and
+miscalibration area at or below 0.08 and 0.10 respectively
+through t = 200 while also achieving the best EV at every
+horizon.
+Sample-TSInf matches Sample-TS1 at short
+horizons, but drifts into increasing over coverage (→0.97–
+0.99 by t = 200) with miscalibration area growing to
+0.17 (baseline) and 0.26 (quantized), and its EV falls
+to or below zero by t = 200 (baseline −0.06, quantized
+
+
+9
+FIG. 4. Uncertainty metrics over rollout horizon for the three predictive-distribution methods (blue: Sample-TS1; green:
+Sample-TSInf; red: Mean-TS1, the reference paper’s palette), comparing the full-size FP32 baseline ensemble (dark, solid;
+members {1, 2, 3, 7}) against the deployed 16-bit hid128 gru64 dec128 b1 ensemble (light, dashed; members {1, 4, 7, 12}) within
+each method’s hue. Panels, left to right: empirical coverage of the 90% prediction interval (Eq. 2, dotted line marks the 0.90
+target); miscalibration area (Eq. 3, lower is better); EV averaged over all 27 output channels (axis clipped below 0). Shaded
+bands are 90% shot-level cluster-bootstrap confidence intervals (B = 200) of each mean curve, computed from identical resamples
+for every curve so visible gaps are not resampling noise. The horizon extends to the data ceiling t = 277, but the active
+population collapses past the 200-step mark of Fig. 3 — n = 3,508 combinations at t = 200, 1,213 at t = 225, 283 at t = 250, 7
+at t = 275 — so only the longest shots remain and the tail beyond t ≈250 is qualitative (the brief EV spike near t ≈267 is the
+n = 7 population, not a recovery).
+−0.79). We observe that a single fixed member’s sampled
+trajectory can wander far from the truth, and the 30-
+sample empirical mean is not robust to such excursions.
+This failure mode is suppressed by Sample-TS1’s per-step
+member resampling. Sample-TS1 therefore dominates
+on every metric, and we adopt it as the recommended
+inference mode for deployment.
+V.
+FIRMWARE IMPLEMENTATION
+A.
+HLS4ML Synthesis Workflow
+We synthesize the deployed hid128 gru64 dec128 b1
+model (16-bit QAT, Sec. III B) via hls4ml [4, 7], trans-
+lating the QKeras model into HLS C++ and carrying it
+through the full Vitis HLS →Vivado →v++ implementa-
+tion flow (Vitis/Vivado 2022.1), targeting a Xilinx Alveo
+U50 accelerator card (part xcu50-fsvh2104-2-e, plat-
+form xilinx u50 gen3x16 xdma 5 202210 1). The nor-
+malizer and variance-pinning nonlinearity (Sec. II A) sit
+outside the synthesized dataflow region; the HLS subgraph
+itself covers 175,414 of the model’s 175,628 parameters.
+We make the recurrent state explicit kernel I/O: the
+hidden state enters the model as a second input alongside
+the 53-dimensional state/actuator vector, and the updated
+state is returned alongside the mean and log-variance
+heads, so a single inference streams 117 input words (x:
+53, hprev: 64) and 118 output words (mean: 27, log-
+variance: 27, hnext: 64), where a “word” is one 32-bit
+transfer on the kernel’s streaming interface, carrying one
+input or output value per clock cycle. The host threads
+the state between invocations and supplies zeros at shot
+start, giving exact episode reset with no persistent state
+inside the FPGA.
+We found that the reuse factor (RF), which speci-
+fies how many times each multiply-accumulate unit is
+time-multiplexed across the design’s arithmetic opera-
+tions, is the dominant lever trading resource utilization
+against latency. We adopt RF = 64 with hls4ml’s re-
+source strategy, streaming I/O, and a widened accumu-
+lator precision (ap fixed<32,20>, versus the model’s na-
+tive 16-bit weights and activations) to preserve numeri-
+cal fidelity through the GRU/decoder chain. Preserving
+that fidelity on this dataset additionally required three
+range-aware precision corrections: a 27-bit input type
+(ap fixed<27,17>) as well as wide types on the iden-
+tity passthrough nodes hls4ml inserts after dense layers.
+With these items in place, we simulate the complete ker-
+nel in C. The resulting model’s accuracy reproduces the
+trained QKeras model’s accuracy.
+
+
+10
+B.
+Resource and Latency Trade-offs
+Table XI reports the resource utilization of the im-
+plemented FPGA kernel after complete placement and
+routing (“post-route”, i.e. measured on the final imple-
+mented design rather than estimated at the synthesis
+stage), relative to the user-accessible resource budget. All
+four resource categories fit comfortably within budget,
+with DSP the tightest constraint at 65.0%.
+TABLE XI. Post-route resource utilization of the deployed
+stateful hid128 gru64 dec128 b1 kernel (16-bit QAT, RF =
+64, GRU hidden state as explicit kernel I/O) on the Alveo
+U50, relative to the user-accessible resource budget.
+Resource
+Used
+Budget
+Util.
+LUT
+262,381
+744,638
+35.24%
+FF (REG)
+280,955
+1,579,376
+17.79%
+DSP
+3,868
+5,948
+65.03%
+BRAM
+562
+1,163
+48.32%
+URAM
+0
+636
+0.0%
+We report an achieved clock frequency of 104.7 MHz,
+or 9.55 ns/cycle for the synthesiszed FPGA kernel. Ta-
+ble XIII reports the design’s per-component latency.
+Purely structural operations (activations, concatenations,
+the residual add) fuse into the stream pipeline and add
+zero incremental latency, and the rows do not sum to the
+totals: the dataflow region overlaps adjacent stages, so
+each row is that stage’s own processing depth, while the
+Total and Interval rows are independently tool-reported
+for the top level. End to end, one inference takes 276 cycles
+(2.64 µs), with an initiation interval of 122 cycles (1.17 µs,
+∼8.6 × 105 inferences per second) between successive
+invocations. As no physical Alveo U50 card was available
+to us for direct hardware testing, this achieved-frequency
+figure is obtained directly from the post-implementation
+timing simulation by Vivado.
+To place these numbers in context, Table XII bench-
+marks the same single-timestep inference in software:
+the FP32 TensorFlow implementations of the full-size
+baseline and the deployed architecture, on an 8-core
+AMD EPYC 7763 allocation and on a dedicated NVIDIA
+A100 80 GB GPU, each compiled as a tf.function
+and timed over 1,000 consecutive invocations after
+warm-up. On the single-inference metric, the deployed
+FPGA kernel’s 2.64 µs is ≈240× faster than the same
+architecture on the CPU and ≈410× faster than on the
+dedicated A100.
+We note that, while the per-sample
+latency for batched CPU/GPU execution approaches the
+FPGA implementation’s frequency, the overall inference
+time remains prohibitive for online MPC controllers.
+TABLE XII. Software-vs-FPGA inference cost for one control-
+loop tick. Software rows: median wall-clock per call divided by
+batch size (in µs per sample), for the FP32 TensorFlow imple-
+mentations of the full-size baseline (3.45 M parameters) and the
+deployed ablated architecture (176 K parameters), on an 8-core
+AMD EPYC 7763 allocation and a dedicated NVIDIA A100
+80 GB (PCIe, exclusive use), timed as a compiled tf.function
+with device synchronization included. Batch size 1 is the oper-
+ative regime for closed-loop control, where each tick depends
+on the previous prediction and cannot be batched. FPGA
+rows: the deployed 16-bit stateful kernel of Table XIII.
+Baseline (3.45M)
+Ablated (176K)
+Batch
+CPU
+A100
+CPU
+A100
+1
+1,011
+1,249
+608
+1,085
+16
+106
+81.0
+45.0
+67.3
+128
+34.2
+10.1
+9.9
+8.7
+1,024
+24.9
+1.45
+2.83
+1.08
+FPGA, end-to-end latency
+2.64 µs
+FPGA, initiation interval
+1.17 µs
+TABLE XIII. Per-component latency breakdown for the de-
+ployed stateful hid128 gru64 dec128 b1 kernel (Alveo U50,
+io stream/Resource strategy, ReuseFactor = 64, GRU hidden
+state as explicit kernel I/O). Cycle counts are Vitis HLS 2022.1
+C-synthesis per-instance figures; wall-clock times use the real
+post-route achieved kernel clock of 104.7 MHz (9.55 ns/cycle).
+The AXI wrapper rows are the physical interface cost of stream-
+ing the 117 input and 118 output words at one word per cycle;
+see the text for how to read the per-layer rows.
+Component
+Cycles
+Time
+AXI in: enqueue/demux (117 words)
+120
+1.146 µs
+Encoder L1 (Dense 53→128, 27-bit in)
+70–71
+0.669–0.678 µs
+Encoder ReLU
+0
+0
+Encoder L2 (Dense 128→128)
+65–66
+0.621–0.630 µs
+BatchNorm layer
+63
+0.602 µs
+GRU (64-unit, stateful, h explicit I/O)
+70–71
+0.669–0.678 µs
+Concat (encoder ⊕GRU)
+0
+0
+Decoder B0 L1 (Dense 192→128)
+65–66
+0.621–0.630 µs
+Decoder B0 ReLU
+0
+0
+Decoder B0 L2 (Dense 128→128)
+65–66
+0.621–0.630 µs
+Decoder B1 L1 (Dense 128→128)
+65–66
+0.621–0.630 µs
+Decoder B1 ReLU
+0
+0
+Decoder B1 L2 (Dense 128→128)
+65–66
+0.621–0.630 µs
+Decoder B1 residual add
+0
+0
+Decoder B2 L1 (Dense 128→128)
+65–66
+0.621–0.630 µs
+Decoder B2 ReLU
+0
+0
+Decoder B2 L2 (Dense 128→128)
+65–66
+0.621–0.630 µs
+Mean head (Dense 128→27)
+65–66
+0.621–0.630 µs
+LogVar head (Dense 128→27)
+65–66
+0.621–0.630 µs
+Output concat (mean ⊕logvar ⊕hnext)
+0
+0
+NN core subtotal (dataflow-overlapped)
+158–159
+1.509–1.519 µs
+AXI out: dequeue (118 words)
+117–121
+1.117–1.156 µs
+Total end-to-end latency
+276
+2.64 µs
+Initiation interval
+122
+1.17 µs
+
+
+11
+VI.
+CONCLUSIONS
+We have presented an end-to-end workflow for imple-
+menting a recurrent probabilistic dynamics model for toka-
+mak plasma control on FPGA kernel. We detail the model
+changes and resulting accuracy, as well as the resource
+usage and latency of the final FPGA implementation.
+Starting from the architecture of Ref. [6], a systematic
+size ablation showed that the parameter budget can be cut
+by 94.9% for a few percent of one-step accuracy degrada-
+tion (+1.9% MSE / −2.7% EV on the held-out test split),
+and 16-bit quantization-aware training adds a similarly
+small one-step cost (+2.8% MSE / −4.8% EV). Under
+deployment conditions, a free-running ensemble replay of
+a held-out discharge tracks the actuator-driven evolution
+of the full shot.
+Carrying the reduced, quantized model through a com-
+plete hls4ml, Vitis HLS, and Vivado implementation,
+we obtained a real, loadable accelerator binary for Xil-
+inx Alveo U50 device that fits comfortably within every
+FPGA resource budget and delivers deterministic single-
+timestep inference in 2.64 µ, enabling online look ahead
+control methods.
+These results show that a fast, uncertainty-aware,
+hardware-deployable plasma dynamics model is achiev-
+able on commodity FPGA hardware today, at a well-
+characterized and modest accuracy price. We hope this
+workflow prove useful for bringing learned recurrent neu-
+ral network based models into real-time fusion control
+more broadly.
+ACKNOWLEDGMENTS
+This material is based upon work supported by the
+U.S. Department of Energy, Office of Science, Office of
+Fusion Energy Sciences, using the DIII-D National Fusion
+Facility, a DOE Office of Science user facility, under Award
+DE-FC02-04ER54698. We thank the authors of Ref. [6]
+for their work, which this paper builds upon.
+Disclaimer. This report was prepared as an account
+of work sponsored by an agency of the United States
+Government. Neither the United States Government nor
+any agency thereof, nor any of their employees, makes
+any warranty, express or implied, or assumes any legal
+liability or responsibility for the accuracy, completeness,
+or usefulness of any information, apparatus, product, or
+process disclosed, or represents that its use would not
+infringe privately owned rights. Reference herein to any
+specific commercial product, process, or service by trade
+name, trademark, manufacturer, or otherwise does not
+necessarily constitute or imply its endorsement, recom-
+mendation, or favoring by the United States Government
+or any agency thereof. The views and opinions of authors
+expressed herein do not necessarily state or reflect those
+of the United States Government or any agency thereof.
+[1] D. A. Humphreys, G. Ambrosino, P. de Vries, F. Fe-
+lici, S. H. Kim, G. Jackson, A. Kallenbach, E. Kolemen,
+J. Lister, G. Pautasso, G. Raupp, B. Sammuli, E. Schus-
+ter, J. Snipes, W. Treutterer, M. Walker, A. Welander,
+A. Winter, and L. Zabeo, Novel aspects of plasma control
+in ITER, Physics of Plasmas 22, 021806 (2015).
+[2] E. Govorkova, E. Puljak, T. Aarrestad, T. James, V. Lon-
+car, M. Pierini, A. A. Pol, N. Ghielmetti, M. Graczyk,
+S. Summers, et al., Autoencoders on field-programmable
+gate arrays for real-time, unsupervised new physics de-
+tection at 40 MHz at the Large Hadron Collider, Nature
+Machine Intelligence 4, 154 (2022).
+[3] A.
+M.
+Deiana,
+N.
+Tran,
+J.
+Agar,
+M.
+Blott,
+G. Di Guglielmo, J. Duarte, P. Harris, S. Hauck, M. Liu,
+M. S. Neubauer, et al., Applications and techniques for
+fast machine learning in science, Frontiers in Big Data 5,
+787421 (2022).
+[4] E. E. Khoda, D. Rankin, R. Teixeira de Lima, P. Harris,
+S. Hauck, S.-C. Hsu, M. Kagan, V. Loncar, C. Paikara,
+R. Rao, S. Summers, C. Vernieri, and A. Wang, Ultra-low
+latency recurrent neural network inference on FPGAs
+for physics applications with hls4ml, Machine Learning:
+Science and Technology 4, 025004 (2023).
+[5] D. Gaytan-Villarreal, P. Meiring, D. Baxter, D. Bowring,
+G. Bratrud, M. Cremonesi, G. Di Guglielmo, G. Wag-
+ner, and B. Xiao, Real-time detection of charge jumps
+in superconducting qubits with a convolutional neu-
+ral network, arXiv preprint arXiv:2607.14293
+(2026),
+arXiv:2607.14293 [quant-ph].
+[6] I. Char, Y. Chung, J. Abbate, E. Kolemen, and J. Schnei-
+der, Full shot predictions for the DIII-D tokamak via
+deep recurrent networks, arXiv preprint arXiv:2404.12416
+(2024), arXiv:2404.12416 [physics.plasm-ph].
+[7] J. Duarte et al., Fast inference of deep neural networks
+in FPGAs for particle physics, JINST 13 (07), P07027,
+arXiv:1804.06913 [physics.ins-det].
+[8] K. Cho, B. van Merri¨enboer, C. Gulcehre, D. Bahdanau,
+F. Bougares, H. Schwenk, and Y. Bengio, Learning phrase
+representations using RNN encoder-decoder for statisti-
+cal machine translation, arXiv preprint arXiv:1406.1078
+(2014).
+[9] R. Sonker, H. Farre, J. Chen, A. Rothstein, I. Char,
+R. Shousha, E. Kolemen, and J. Schneider, Offline rein-
+forcement learning for rotation profile control in tokamaks,
+in Learning for Dynamics & Control Conference (L4DC)
+(2026).
+[10] I. Char, J. Abbate, L. Bard´oczi, M. Boyer, Y. Chung,
+R. Conlin, K. Erickson, V. Mehta, N. Richner, E. Kole-
+men, et al., Offline model-based reinforcement learning for
+tokamak control, in Learning for Dynamics and Control
+Conference (PMLR, 2023) pp. 1357–1372.
+[11] C. N. Coelho, A. Kuusela, S. Li, H. Zhuang, J. Ngadiuba,
+T. K. Aarrestad, V. Loncar, M. Pierini, A. A. Pol, and
+S. Summers, Automatic heterogeneous quantization of
+deep neural networks for low-latency inference on the edge
+for particle detectors (2021) pp. 675–686.
+
+
+12
+[12] Google, QKeras, https://github.com/google/qkeras
+(2019), software.
+[13] B. Lakshminarayanan, A. Pritzel, and C. Blundell, Simple
+and scalable predictive uncertainty estimation using deep
+ensembles, Advances in Neural Information Processing
+Systems 30 (2017).
+[14] K. Chua, R. Calandra, R. McAllister, and S. Levine, Deep
+reinforcement learning in a handful of trials using proba-
+bilistic dynamics models, Advances in Neural Information
+Processing Systems 31 (2018).
+[15] Y.
+Chung,
+I.
+Char,
+H.
+Guo,
+J.
+Schneider,
+and
+W. Neiswanger, Uncertainty toolbox: an open-source li-
+brary for assessing, visualizing, and improving uncertainty
+quantification, arXiv preprint arXiv:2109.10254 (2021).

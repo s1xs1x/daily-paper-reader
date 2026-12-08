@@ -1,0 +1,2118 @@
+Distributional Fidelity Matters:
+Recovering Low-Bit Diffusion Generators
+Ningyuan Liu1
+Jusheng Zhang1
+Qinglin Zeng1
+Wenhao Wang2
+Keze Wang1
+1School of Computer Science and Engineering, Sun Yat-sen University
+2Vast Intelligence Lab
+Abstract
+Post-training quantization and quantization-aware recovery
+are critical for deploying distilled one-step and few-step
+diffusion generators on resource-constrained devices, yet
+output-regression objectives require quantized models to
+reproduce full-precision predictions sample by sample. In
+this work, we show that such regression can lead to severe
+quality degradation in low-bit generators. We formulate
+low-bit recovery as a distribution-matching problem. We
+introduce DMQuant, a recovery framework that replaces
+rigid sample-to-sample alignment with score-based distri-
+bution matching, allowing the low-bit generator to learn its
+own noise-to-image mapping while preserving output statis-
+tics. Experiments on PixArt-OneStep, SDXL-OneStep, and
+four-step SenseFlow-SD3.5-Medium demonstrate effective
+recovery under aggressive quantization, such as reducing
+COCO-2k FID from 84.64 to 52.28 at W2A4 on PixArt-
+OneStep, establishing distribution matching as an effective
+objective for low-bit generative models.
+1. Introduction
+Diffusion models produce high-quality images from text,
+but their memory and computation requirements remain sub-
+stantial even after step distillation. Quantization reduces
+these costs by lowering weight and activation precision. Re-
+cent post-training methods improve low-precision represen-
+tations through activation balancing [68], low-rank decompo-
+sition [23], and normalized, rotated codebooks [21]. These
+advances have made four-bit generation practical. Pushing
+precision further introduces substantial quality degradation
+and makes effective recovery increasingly important. At
+these precisions, recovery must adapt the quantized genera-
+tor while preserving the generative behavior acquired during
+distillation.
+A common approach to quantization recovery trains the
+low-bit model to reproduce predictions or features from a
+full-precision reference. EfficientDM [13], BitsFusion [43],
+and QVGen [18] use reference supervision during training.
+Such objectives assess recovery through agreement with
+Per-sample recovery
+Full precision
+Low bit
+same seed
+z1
+z1
+z2
+z2
+z3
+z3
+DMQuant: distribution recovery
+Full precision
+Low bit
+match distributions
+flexible mapping
+Figure 1. Recovery objectives. Regression aligns outputs from the
+same prompt and noise. DMQuant matches output distributions
+while allowing the noise-to-image mapping to change.
+individual reference responses. For a generator, this also
+constrains the image associated with each input noise. Ag-
+gressive quantization changes the realizable mapping, creat-
+ing a tension between reproducing individual responses and
+restoring the statistics of generated images.
+We first examine whether reducing output error re-
+stores generation quality. Starting from a quantized PixArt-
+OneStep [51] generator, we minimize latent MSE against
+full-precision outputs for the same prompt and noise, which
+we call Regression. With SVDQuant W3A4, held-out MSE
+decreases from 0.323 to 0.243, while COCO-2k FID in-
+creases from 53.93 to 75.12 in the same training run. The
+generator reproduces its reference outputs more closely, yet
+the generated images have worse distributional quality. Sec-
+tion 3 examines this discrepancy through output statistics
+and frequency-band energy. These measurements motivate
+evaluating recovery beyond prediction error.
+The noise-to-image mapping is non-unique. For a fixed
+prompt, different mappings from the noise prior can induce
+the same conditional image distribution. A random seed
+selects an image, but preserving the image assigned to that
+seed adds a constraint beyond matching the generated distri-
+bution. Distribution matching exploits this non-uniqueness
+to supervise the population of generated images. As illus-
+1
+arXiv:2612.08127v1  [cs.CV]  30 Nov 2026
+
+
+PixArt-OneStep (DiT, 1-step)  ·  W2A4, OrbitQuant
+Full precision
+PTQ
++ QVGen
++ DM (ours)
+"An orange and white cat laying on top of a sink."
+"A cat sleeping with its head resting on a sneaker."
+"A dirt bike parked near a tent in the woods."
+SenseFlow-SD3.5-M (MMDiT, 4-step)  ·  W2A4, OrbitQuant
+Full precision
+PTQ
++ QVGen
++ DM (ours)
+"A red and white bicycle next to a building and door."
+"The moon shining down on a harbor full of ships."
+"A white t-shirt with the word "LOVE" printed in red letters"
+Figure 2. W2A4 recovery with OrbitQuant on PixArt-OneStep on the left and SenseFlow-SD3.5-Medium on the right. Each example
+compares the full-precision generator, PTQ, QVGen recovery, and DMQuant. DMQuant restores sharp structures and coherent scenes.
+trated in Figure 1, the quantized generator can change its
+mapping while preserving the target output statistics.
+We propose DMQuant, a distribution-matching frame-
+work
+for
+recovering
+quantized
+diffusion
+generators.
+DMQuant aligns the low-bit model’s output distribution with
+a target distribution through score-based supervision [51].
+An online score estimator [50] tracks the generator during
+recovery, and its discrepancy from the target score supplies
+the generator update. Recovery starts after quantization and
+retains the model’s architecture, quantization representation,
+and sampling schedule. When the original distillation teacher
+is unavailable, the full-precision generator’s own samples
+can supply the data for learning the required supervision.
+Experiments on PixArt-OneStep, SDXL-OneStep, and
+four-step SenseFlow-SD3.5-Medium demonstrate effective
+recovery across different low-precision settings.
+With
+OrbitQuant-based quantization [21], DMQuant reduces
+COCO-2k FID from 84.64 to 52.28 on PixArt-OneStep at
+W2A4 and from 51.75 to 40.04 on SDXL-OneStep at W2A3.
+Figure 2 shows recovered object structures and scene co-
+herence, complementing the quantitative improvements in
+generation quality.
+Our contributions are summarized as follows:
+• We introduce DMQuant, a recovery framework that
+matches the output distribution of a quantized diffusion
+generator while allowing it to learn its own noise-to-image
+mapping.
+• We demonstrate recovery across architectures and quan-
+tization representations, with strong zero-shot results on
+MJHQ-5K and GenEval after training solely on COCO
+captions.
+• We extend recovery to the setting where the original dis-
+tillation teacher is unavailable, using the full-precision
+generator and its own samples to learn the required super-
+vision.
+2. Related Work
+Diffusion quantization.
+PTQ reduces weight error
+through adaptive rounding in AdaRound [31], block re-
+construction in BRECQ [25], and second-order updates
+in GPTQ [8].
+Diffusion methods account for timestep-
+dependent activations through calibration in PTQ4DM [39]
+and Q-Diffusion [24], quantization-noise correction in
+PTQD [12], and temporal-feature preservation in TFMQ-
+DM [17].
+Outlier redistribution spans channel scaling
+in SmoothQuant [48], fixed rotations in QuaRot [1], and
+learned rotations in SpinQuant [29]. For diffusion trans-
+formers, ViDiT-Q [68] and PTQ4DiT [47] balance activa-
+tions, SVDQuant [23] and HSVDQuant [45] retain low-rank
+components, and OrbitQuant [21] uses normalized, rotated
+codebooks. Q-Sched [9] adapts the sampling schedule to
+quantization.
+Quantization-aware recovery.
+Recovery adapts a com-
+pressed network through quantization-aware training.
+LSQ [7] learns quantizer step sizes, while LoRA [16] re-
+duces the number of updated parameters. EfficientDM [13]
+uses low-rank updates, BitsFusion [43] combines mixed pre-
+cision with fine-tuning, QuEST [44] selectively updates sen-
+2
+
+
+sitive layers, and QVGen [18] trains auxiliary branches that
+decay during recovery. QArtSR [69] extends quantization-
+aware adaptation to diffusion super-resolution. These meth-
+ods differ in which parameters they update and which refer-
+ence responses they preserve. We study the supervision that
+guides recovery of an existing generator.
+Supervision for generative quality.
+Prediction losses
+measure agreement with reference outputs.
+Perceptual
+losses [19] and LPIPS [67] compare learned features, while
+SRGAN [20] adds adversarial supervision for realistic image
+statistics. The perception-distortion tradeoff [4] formalizes
+the distinction between sample fidelity and distributional
+quality. Fast diffusion training also uses different forms of
+supervision: progressive distillation [37] matches sampling
+updates, consistency models [42] and latent consistency mod-
+els [30] learn consistent predictions across noise levels, and
+adversarial distillation [38] encourages realistic outputs. Dis-
+tribution matching [51] supervises the generated distribution,
+with DMD2 [50] improving its training and sampling. We
+apply distribution matching after quantization to recover
+generative quality.
+3. Understanding Regression Failure
+Let X = S(Z, c) ∈Rd denote the full-precision genera-
+tor output for noise Z and prompt c. For an orthogonal
+frequency-band projector Pk, define the reference energy
+Sk = E∥PkX∥2 and the energy ratio
+ρk(g) = E∥Pkg∥2
+Sk
+.
+(1)
+We use Regression to study how MSE supervision changes
+the generator output. These quantities describe the resulting
+strength of structures at different spatial frequencies.
+Regression and unresolved detail.
+We represent the infor-
+mation available to a low-bit prediction by T = T(Z) and
+write its output as g = h(T, c). The squared-error prediction
+is the conditional mean g∗= E[X | T, c]. Its band energy
+follows the decomposition
+E∥Pkg∗∥2 = Sk −E∥Pk(X −g∗)∥2,
+(2)
+ρk(g∗) = 1 −ϵk,
+(3)
+where ϵk = E∥Pk(X −g∗)∥2/Sk measures variability un-
+resolved by Regression in band k. The proof follows from
+the orthogonality of conditional expectation and is given in
+the supplement.
+The lost energy equals the residual energy in Eq. (2).
+A low-bit representation that cannot retain every reference
+detail therefore reduces the variation of its output. This
+connects a reduction in MSE to the contraction of generated
+structures. The ratio ρk measures this loss directly from the
+generated band’s second moment.
+1-2
+2-4
+4-6
+6-8
+8-12
+12-16
+16-24
+24-32
+Radial frequency band
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+1.1
+Relative band energy
+PTQ
+DMQuant
+Regression, 10−5
+Regression, 3×10−6
+Theory
+Full precision
+Figure 3. Latent frequency-band energy of PixArt-OneStep with
+RTN W4A4 on 500 samples, normalized to full precision. Regres-
+sion suppresses middle and high frequencies, while DMQuant stays
+near 1. Theory follows Equation 5.
+Frequency-dependent attenuation.
+We approximate the
+low-precision observation of a Fourier coordinate by Tj =
+Xj + nj, with signal and residual powers sj and vj. The
+Wiener approximation gives
+g∗
+j ≃
+sj
+sj + vj
+Tj,
+ρj ≃
+sj
+sj + vj
+.
+(4)
+As the residual-to-signal ratio increases, the regression pre-
+diction retains less energy. This relates the frequency depen-
+dence of quantization error to the loss of image detail. For a
+band containing multiple coordinates, the predicted ratio is
+ρk ≃
+P
+j∈Bk s2
+j/(sj + vj)
+P
+j∈Bk sj
+.
+(5)
+Figure 3 shows that both Regression learning rates suppress
+middle- and high-band energy, while DMQuant stays near
+full precision across all eight bands. The higher Regression
+learning rate produces stronger attenuation. Theory uses the
+measured PTQ residual and reference energies.
+Recovering the output distribution.
+Band energy is a
+property of the output distribution. Matching pg(x | c) to
+ptarget(x | c) therefore preserves its band second moments
+while permitting a new noise-to-image correspondence. The
+Regression objective additionally constrains their coupling
+through
+Lreg = E∥g∥2 + E∥X∥2 −2E⟨g, X⟩.
+(6)
+The cross moment depends on which outputs share the same
+noise. A quantized generator can preserve its marginal statis-
+tics while changing this cross moment. The construction
+in Appendix B.2 exhibits an attainable low-bit target distri-
+bution whose Regression optimum contracts output energy.
+The marginal can agree despite different individual predic-
+tions.
+3
+
+
+a) Initialization
+b) Distribution Matching
+Training only
+Teacher T
+Distilled S
+PTQ
+T
+S
+Noise z
+Prompt c
+…
+1
+Gθ
+Low-bit generator
+Sample x
++
+ε, t
+Forward noise
+xt
+shared c, t
+2
+Frozen target score
+Dr
+init once
+Online score
+Df,φ
+xr
+xf
+Recovery direction
+4
+Update generator ×1
+3 Fit online score ×2
+detached samples
+Frozen
+Trainable
+2 Evaluate both scores
+Without original teacher
+Student S
+Samples
+Fit
+Fitted target
+S
+Dr
+With original teacher
+1 Generate a sample
+Training Cycle
+Online score ×2
+Generator ×1
+Lscore
+φ
+LDM
+θ
+Lscore
+φ
+Figure 4. DMQuant pipeline. PTQ initializes the trainable low-bit generator Gθ from S. The frozen target score Dr comes from the original
+teacher T, or is fitted to samples from S when T is unavailable. Both settings share the PTQ initialization and recovery loop, differing
+only in the source of Dr. Both scores evaluate the same noised sample, and their clean-latent predictions define the normalized recovery
+direction. Each training cycle uses Lscore for two online-score updates on detached samples, followed by one generator update with LDM.
+4. Distribution Matching for Recovery
+Given a pretrained generator S and quantizer Q, DMQuant
+initializes Gθ0 = Q(S) and generates x = Gθ(z, c) from
+noise z ∼N(0, I) and prompt c. Figure 4 and Algorithm 1
+show its recovery updates. DMD [51] combines distribu-
+tion matching with perceptual regression on precomputed
+noise–image pairs. DMD2 [50] removes regression and adds
+a GAN objective using real images. DMQuant applies DM
+alone to a PTQ-initialized generator, without an auxiliary
+Regression loss, a GAN discriminator, or real training im-
+ages. Recovery retains the quantization representation and
+sampling schedule.
+4.1. A Distribution-Level Recovery Objective
+Regression minimizes the MSE between the quantized gen-
+erator Gθ and the full-precision generator S, using the same
+prompt c and noise z:
+Lreg = Ez,c∥Gθ(z, c) −S(z, c)∥2.
+(7)
+This loss updates only the quantized generator parameters θ.
+The full-precision generator S stays frozen and supplies the
+target output. Section 3 relates Regression to spectral attenu-
+ation. DM updates Gθ by matching its generated distribution
+to a target distribution.
+Following diffusion noising [15] and its score-based for-
+mulation [41], let qθ,t(xt | c) denote the perturbed distribu-
+tion,
+xt = αtGθ(z, c) + σtϵ,
+ϵ ∼N(0, I).
+(8)
+A frozen score model defines the target distribution pr,t. We
+minimize
+J (θ) = Ec,t[βtDKL(qθ,t∥pr,t)],
+βt = σ2
+t /α2
+t.
+(9)
+The objective depends on the generated distribution. Permut-
+ing the noise samples reassigns their outputs and preserves
+this distribution, leaving Eq. (9) unchanged. This invariance
+allows the low-bit generator to learn its own noise-to-image
+mapping while recovering the target output statistics.
+4.2. Score-Based Recovery Direction
+Write sq = ∇xt log qθ,t(xt | c) and sr = ∇xt log pr,t(xt |
+c). With the generator Jacobian Jθ = ∂Gθ(z, c)/∂θ, the
+recovery gradient is
+∇θJ = E
+
+βtαtJ⊤
+θ (sq −sr)
+
+.
+(10)
+The two scores describe the discrepancy between the current
+and target distributions at generated samples. Expressing
+them through clean-latent predictions ˆxq and ˆxr [40] gives
+si = αtˆxi −xt
+σ2
+t
+,
+i ∈{q, r},
+(11)
+∇θJ = E
+
+J⊤
+θ (ˆxq −ˆxr)
+
+.
+(12)
+Thus, a difference between denoised predictions supplies the
+generator update without fixing a reference image for each
+input noise [51], with generated scores estimated online [50].
+We estimate the generated score with an online denoiser
+Df,ϕ trained on detached samples from Gθ. Main compar-
+isons use the original teacher as the frozen target denoiser
+Dr. Their outputs are converted to clean-latent predictions
+4
+
+
+Algorithm 1 DMQuant recovery
+Input: Distilled generator S, quantizer Q, frozen target Dr, recov-
+ery updates N, score updates m = 2
+Output: Recovered low-bit generator Gθ
+1: Gθ ←Q(S), Df,ϕ ←Dr
+2: for i = 1, . . . , N do
+3:
+for j = 1, . . . , m do
+4:
+Sample prompt c, noise z, step k, t, ϵ
+5:
+x ←sg[SAMPLESTEP(Gθ, z, c, k)]
+6:
+xt ←αtx + σtϵ
+7:
+v ←ϵ
+or ϵ −x for flow models
+8:
+Lscore ←∥Df,ϕ(xt, t, c) −v∥2
+9:
+ϕ ←ADAM(ϕ, ∇ϕLscore)
+10:
+end for
+11:
+Sample prompt c, noise z, step k, t, ϵ
+12:
+x ←SAMPLESTEP(Gθ, z, c, k)
+13:
+xt ←αtx + σtϵ
+14:
+ˆxf ←CLEANPRED(Df,ϕ, xt, t, c)
+15:
+ˆxr ←CLEANPRED(Dr, xt, t, c)
+16:
+w ←mean |x −ˆxr|
+17:
+d ←(ˆxf −ˆxr)/w
+18:
+LDM ←1
+2∥x −sg[x −d]∥2
+19:
+θ ←ADAM(θ, ∇θLDM)
+20: end for
+21: return Gθ
+ˆxf and ˆxr. We normalize the recovery direction through a
+stop-gradient target,
+d = ˆxf(xt, t, c) −ˆxr(xt, t, c)
+w
+,
+(13)
+w = mean |x −ˆxr|,
+(14)
+LDM = 1
+2∥x −sg[x −d]∥2.
+(15)
+The target is recomputed from the current generated sample
+and the two score predictions. Differentiating the surrogate
+gives ∇θLDM = J⊤
+θ d. The normalization balances update
+magnitudes across samples and noise levels.
+This update also determines the frequency response of re-
+covery. For the band projector Pk, consider the intermediate
+target ˜x = x −ηd. Its change in band energy is
+E∥Pk˜x∥2 −E∥Pkx∥2 = −2ηE⟨Pkx, Pkd⟩
++ η2E∥Pkd∥2.
+(16)
+The score discrepancy therefore controls the correction in
+each frequency band. Aligning the generated and target
+distributions recovers their band second moments, allowing
+changes in individual textures and structures along the noise-
+to-image mapping.
+4.3. Recovery Along Few-Step Trajectories
+For a few-step generator, the quantized model produces both
+the current prediction and the inputs to later steps. We
+train on this sampling trajectory through backward simu-
+lation [50]. For a sampled generator step k, SAMPLESTEP
+in Algorithm 1 runs preceding steps without gradients and
+returns the differentiable clean-latent prediction. A one-step
+generator uses its single prediction. Here k indexes a gen-
+erator step and t denotes the forward-noising level. Flow
+matching [27] and rectified flow [28] parameterize predic-
+tions as velocities along probability paths. The CLEANPRED
+operation converts denoiser outputs to clean-latent predic-
+tions. Inference retains the original sampling steps after
+recovery.
+5. Experiments
+5.1. Experimental Setup
+Models and quantization.
+PixArt-OneStep [51] and
+SDXL-OneStep [50] use one sampling step, and SenseFlow-
+SD3.5-Medium [10] uses four. They cover DiT [33], UNet,
+and MMDiT [6] architectures. We use OrbitQuant [21] with
+GPTQ [8] at W2A4 and W2A3 for the main comparison.
+Additional comparisons use SVDQuant [23] at W4A4 and
+W3A4, retaining its high-precision low-rank branch during
+recovery. WxAy denotes x-bit weights and y-bit activations.
+PixArt generates 512 × 512 images and SD3.5 generates
+1024 × 1024 images. The sampling schedule is unchanged
+after recovery. Appendix A.2 details the quantized represen-
+tations.
+Recovery and baselines.
+For each model, methods share
+PTQ weights, COCO train2017 captions, and 2000 generator
+updates. Using full-precision generator outputs as reference,
+EfficientDM [13] learns low-rank adapters, QuEST [44]
+selectively tunes layers, and QVGen [18] trains auxiliary
+branches removed after recovery. The target score comes
+from the original distillation teacher, with generator-only su-
+pervision evaluated in Section 5.3.2. Recovery uses no real
+training images. DM uses two online-score updates per gen-
+erator update. Experiments run on NVIDIA RTX PRO 6000
+Blackwell GPUs. Appendix A.3 details the implementations.
+Evaluation.
+We report FID [14], CLIP [35], ImageRe-
+ward [49], and GenEval [11]. COCO-2k [26] uses 2000 held-
+out val2017 captions for within-domain evaluation. These
+validation captions are separate from the recovery pool.
+GenEval and MJHQ-5K provide zero-shot, cross-domain
+evaluation after COCO-only recovery. MJHQ-5K uses 5000
+prompts from MJHQ-30K [22]. Methods share prompts,
+noises, MJHQ reference images, and original sampling steps.
+After VAE decoding, FID uses Clean-FID [32] and CLIP
+uses ViT-L/14. GenEval tests object presence, attributes,
+counts, and spatial relations. ImageReward complements dis-
+tributional FID with preference-related judgments. Together,
+these metrics evaluate image realism, prompt alignment, and
+composition. Appendix A.1 gives the full protocol.
+5
+
+
+Table 1. Recovery from OrbitQuant [21] with GPTQ [8] after 2000 updates. Bold marks the best reported quantized result per model and
+precision. SVDQuant W4A4/W3A4 results appear in Table 2. Its W2A4 initialization collapses on PixArt and SD3.5.
+Bits
+Method
+COCO-2k
+MJHQ-5K
+GenEval
+FID↓
+CLIP↑
+IR↑
+FID↓
+CLIP↑
+IR↑
+Score↑
+PixArt-OneStep (DiT, 1 step)
+W16A16 Full precision
+50.26
+25.70
+0.740
+18.97
+27.80
+0.877
+0.447
+W2A4
+OrbitQuant
+84.64
+22.78
+-0.227
+75.29
+23.12
+-0.418
+0.257
++ EfficientDM
+84.65
+22.82
+-0.217
+74.85
+23.12
+-0.412
+0.254
++ QuEST
+85.86
+23.73
+-0.174
+73.37
+24.12
+-0.327
+0.299
++ QVGen
+79.88
+24.22
+-0.128
+66.80
+24.53
+-0.264
+0.324
++ DMQuant
+52.28
+25.01
+0.507
+31.44
+25.97
+0.443
+0.371
+W2A3
+OrbitQuant
+138.68
+20.34
+-1.010
+120.40
+20.72
+-1.156
+0.172
++ EfficientDM
+136.48
+20.43
+-0.988
+118.81
+20.80
+-1.139
+0.177
++ QuEST
+115.18
+22.34
+-0.574
+97.82
+22.47
+-0.756
+0.236
++ QVGen
+105.16
+23.11
+-0.482
+89.92
+23.22
+-0.636
+0.267
++ DMQuant
+57.92
+24.40
+0.327
+42.20
+25.15
+0.208
+0.317
+SDXL-OneStep (UNet, 1 step)
+W16A16 Full precision
+34.06
+26.94
+0.786
+17.57
+29.30
+0.742
+0.565
+W2A4
+OrbitQuant
+45.65
+25.53
+0.194
+37.48
+26.42
+-0.119
+0.444
++ EfficientDM
+45.78
+25.48
+0.183
+37.99
+26.40
+-0.134
+0.441
++ QuEST
+46.31
+25.45
+0.194
+39.47
+26.31
+-0.142
+0.439
++ QVGen
+98.18
+24.56
+-0.346
+87.84
+24.81
+-0.706
+0.301
++ DMQuant
+39.87
+26.18
+0.656
+26.38
+27.70
+0.437
+0.529
+W2A3
+OrbitQuant
+51.75
+24.85
+-0.042
+47.33
+25.33
+-0.404
+0.392
++ EfficientDM
+52.19
+24.79
+-0.043
+47.61
+25.30
+-0.416
+0.389
++ QuEST
+53.21
+24.70
+-0.048
+49.53
+25.26
+-0.413
+0.385
++ QVGen
+113.07
+24.11
+-0.578
+97.25
+24.23
+-0.820
+0.254
++ DMQuant
+40.04
+26.30
+0.633
+28.14
+27.56
+0.358
+0.497
+SenseFlow-SD3.5-Medium (MMDiT, 4 steps)
+W16A16 Full precision
+44.53
+26.10
+0.920
+26.98
+27.07
+0.799
+0.608
+W2A4
+OrbitQuant
+62.11
+25.03
+0.147
+56.22
+23.18
+-0.248
+0.415
++ EfficientDM
+50.21
+25.95
+0.501
+41.21
+25.22
+0.211
+0.488
++ QuEST
+49.02
+25.81
+0.589
+39.62
+25.23
+0.372
+0.488
++ QVGen
+51.65
+25.23
+0.083
+45.11
+23.84
+-0.311
+0.412
++ DMQuant
+48.95
+25.56
+0.704
+41.50
+24.72
+0.469
+0.480
+W2A3
+OrbitQuant
+103.25
+23.56
+-0.673
+105.71
+21.62
+-1.011
+0.244
++ EfficientDM
+66.23
+25.38
+0.200
+58.56
+24.51
+-0.098
+0.401
++ QuEST
+57.81
+25.54
+0.317
+47.85
+24.55
+0.052
+0.422
++ QVGen
+53.00
+25.49
+0.157
+45.45
+24.12
+-0.256
+0.430
++ DMQuant
+61.23
+25.20
+0.458
+57.50
+24.07
+0.208
+0.402
+5.2. Recovering Low-Bit Generation
+DMQuant Performs Consistently Better on One-Step
+Generators. DMQuant gives the best quantized COCO
+FID, CLIP, and ImageReward on both one-step generators
+at W2A4 and W2A3, as shown in Table 1. GenEval also
+improves over PTQ in all four configurations, while recovery
+retains their single sampling step.
+DMQuant Recovers Four-Step Generation at Both Preci-
+sions. On SD3.5, DM improves all metrics over PTQ at both
+precisions, with the highest ImageReward and lowest W2A4
+COCO FID. QVGen and QuEST achieve lower W2A3 FID.
+DMQuant and the strongest baseline have similar W2A4
+FID on four-step SD3.5. Both one-step generators show
+substantially larger recovery gains at both precisions.
+Generalization from COCO to MJHQ.
+Table 1 eval-
+uates COCO-trained generators on MJHQ-5K with fixed
+parameters, quantization, and sampling steps. The change
+in prompt styles and reference images tests cross-domain
+recovery. DM improves FID, CLIP, and ImageReward over
+PTQ at both precisions of PixArt and SDXL, showing that
+6
+
+
+Table 2. Recovery from SVDQuant [23] at W4A4 and W3A4 on COCO-2k. Bold marks the best result per model and precision.
+Bits
+Method
+FID↓
+CLIP↑
+IR↑
+PixArt-OneStep
+W4A4 SVDQuant
+51.15
+25.36
+0.680
+SVDQuant + DMQuant
+49.59
+25.67
+0.717
+W3A4 SVDQuant
+53.93
+24.96
+0.567
+SVDQuant + DMQuant
+50.21
+25.52
+0.652
+SenseFlow-SD3.5-Medium
+W4A4 SVDQuant
+41.97
+25.94
+0.670
+SVDQuant + DMQuant
+42.84
+25.85
+1.019
+W3A4 SVDQuant
+50.59
+25.71
+0.430
+SVDQuant + DMQuant
+43.19
+25.95
+0.940
+50
+70
+90
+COCO-2k FID ↓
+0
+400
+800
+1400
+2000
+Generator updates
+−0.2
+0.2
+0.6
+ImageReward ↑
+DMQuant
+QVGen
+Full precision
+Figure 5. Training progress on PixArt-OneStep with OrbitQuant
+W2A4, following one recovery run per method from the same PTQ
+initialization. Dashed lines mark full-precision quality.
+recovery transfers beyond COCO captions.
+Recovery across PTQ methods.
+Table 2 extends recovery
+to SVDQuant at W3A4 and W4A4. DM improves all three
+metrics at W3A4 on both generators and at W4A4 on PixArt.
+On SD3.5 W4A4, ImageReward increases while FID and
+CLIP remain close to PTQ. Recovery gains extend across
+both rotated-codebook and low-rank residual quantization
+representations.
+Quantization strength.
+Reducing PixArt activation pre-
+cision from four to three bits sharply worsens PTQ quality.
+QuEST and QVGen improve this starting point, while DM
+achieves stronger recovery. SDXL retains similar recov-
+ered quality at both activation precisions. Figure 2 shows
+recovered object structures and coherent scenes.
+Recovery progress and training cost.
+Figure 5 tracks
+recovery from the same PTQ initialization. DM reaches FID
+59.57 after 200 updates and stays near 52 from 800 updates
+PixArt W3A4 PixArt W2A4 SD3.5 W3A4 SD3.5 W2A4
+0
+25
+50
+75
+100
+DMQuant win rate [%]
+78
+81
+75
+81
+73
+79
+76
+83
+74
+81
+80
+74
+77
+71
+82
+73
+Visual quality
+Text alignment
+Structural correctness
+Artifact control
+Figure 6. Human preference for DMQuant over QVGen across four
+criteria, evaluated by 20 independent raters. Values are win rates in
+percent. The dashed line marks equal preference.
+onward. EfficientDM remains near FID 85, while QVGen
+fluctuates at substantially higher FID through 2000 updates.
+ImageReward also increases substantially, indicating that
+the FID improvement accompanies better preference-related
+quality. The early separation between methods persists at
+the common update budget. These trajectories show that the
+final quality gap is established during the initial recovery
+updates.
+Human evaluation. We compare DMQuant with QVGen on
+200 prompts comprising 80 COCO [26], 80 MJHQ [22], and
+40 PartiPrompts [52], using matched prompts and input noise
+with randomized left/right order. Twenty independent raters
+assess visual quality, text alignment, structural correctness,
+and artifact control, with five raters per image pair and ties
+resolved through revoting. Prompt-level majority votes favor
+DMQuant in 71–83% of cases across all four criteria, as
+shown in Figure 6.
+5.3. Ablation Study
+We compare recovery objectives through Regression and
+DM, vary the Regression weight, and evaluate DM without
+the original teacher. We keep the quantized representation
+fixed in these comparisons. The comparisons isolate supervi-
+sion changes within each quantized generator. The generator
+update budget is unchanged across loss weights.
+7
+
+
+Table 3.
+Training cost for 2000 generator updates on PixArt-
+OneStep with OrbitQuant W2A4. DMQuant costs include both
+online-score updates per generator update.
+Method
+Time/update
+[s]
+Total time
+[h]
+Peak memory
+[GB]
+EfficientDM
+1.31
+0.76
+6.4
+QuEST
+1.30
+0.74
+14.8
+QVGen
+1.38
+0.81
+13.1
+DMQuant
+2.38
+1.33
+23.0
+Table 4. Effect of the Regression weight on DM recovery with
+PixArt-OneStep and OrbitQuant W3A4.
+λ
+FID↓
+CLIP↑
+IR↑
+0 (DMQuant)
+49.97
+25.59
+0.704
+0.03
+50.94
+25.51
+0.637
+0.3
+52.07
+25.32
+0.557
+3
+61.29
+25.27
+0.307
+Regression
+62.95
+25.26
+0.251
+PTQ
+50.77
+25.39
+0.631
+Training cost. DM’s extra score updates increase per-update
+cost, as shown in Table 3. Each recovery iteration trains the
+online denoiser and evaluates the frozen target, in addition
+to updating the generator. This raises both recovery time and
+peak training memory. Peak training memory accounts for
+score-network parameters and optimizer state alongside the
+quantized generator. Yet 200 updates, about eight minutes at
+the measured rate, outperform all three baselines at 2000 up-
+dates in FID and ImageReward. The trajectory shows a qual-
+ity advantage early in recovery despite the higher per-update
+expense. The score networks are discarded for inference, so
+their cost adds neither sampling steps nor auxiliary branches
+to the deployed generator.
+5.3.1. Regression and DM
+Regression minimizes Lreg between quantized and full-
+precision outputs from the same prompt and noise.
+DMQuant improves generated quality while allowing a
+larger MSE. Figure 3 shows that Regression suppresses
+middle-band energy, while DMQuant retains energy near
+the full-precision distribution. The supplementary compar-
+ison with Regression (LPIPS) also favors DMQuant in the
+two tested settings reported in Table 7. LPIPS improves on
+MSE Regression, indicating that the metric used to compare
+outputs also affects recovery. The two loss variants con-
+strain individual outputs, while DM uses score estimates to
+supervise the generated distribution.
+5.3.2. Recovery without the Original Teacher
+The original distillation teacher may be absent when a pre-
+trained generator is released. We evaluate recovery using
+only the released full-precision generator, which supplies
+the samples defining the target distribution and the network
+used to learn its denoising behavior.
+Table 5. Recovery with and without the original multi-step teacher
+on PixArt-OneStep with OrbitQuant W2A4. The teacher-free ver-
+sion learns from samples produced by the full-precision one-step
+generator.
+Method
+FID↓
+CLIP↑
+IR↑
+PTQ only
+84.64
+22.75
+-0.229
+DMQuant with teacher
+52.28
+25.01
+0.507
+DMQuant without teacher
+52.39
+25.06
+0.467
+We generate samples from the full-precision model, add
+random noise, and train a copy of that model to remove the
+noise. Varying the noise level turns the generator outputs
+into denoising examples for the fitted supervision network.
+Once fitted, this network is frozen and supplies the super-
+vision used during DM recovery. Neither fitting this network
+nor recovering the quantized generator loads the original
+teacher’s weights or uses real training images. A separate
+online denoiser continues to track the quantized generator as
+its outputs change during recovery.
+Table 5 evaluates this setting on PixArt-OneStep. With-
+out the original teacher, DMQuant reaches FID 52.39, close
+to 52.28 with teacher guidance. Held-out denoising mea-
+surements show that the trained copy models the generator’s
+samples, as reported in Table 9. The supervision networks
+are used only during training. The recovered generator re-
+tains its architecture, precision, and sampling steps at infer-
+ence. Appendix C.2 gives the fitting details and additional
+controls.
+5.3.3. Regression Weight
+We add Regression to DM through Lλ = LDM + λLreg.
+Table 4 varies this weight with the same OrbitQuant W3A4
+representation. Increasing its weight worsens FID, CLIP,
+and ImageReward, while DM remains active at intermedi-
+ate weights. Even the smallest Regression weight reduces
+ImageReward. Enforcing closer agreement with reference
+outputs can therefore oppose distributional recovery, sup-
+porting DM without an additional MSE term in this setting.
+6. Conclusion
+We introduced DMQuant for recovering low-bit diffusion
+generators through distribution matching. Experiments show
+particularly strong gains on one-step models. COCO-only
+recovery also achieves strong results on MJHQ-5K and
+GenEval, showing transfer beyond the recovery prompts.
+Learning supervision from full-precision generator samples
+enables recovery without the original teacher. The super-
+vision networks are used only during training, preserving
+the deployed generator’s architecture, precision, and sam-
+pling budget. Human preference supports improvements in
+visual quality, text alignment, structure, and artifact control.
+Together, these findings support distributional fidelity as an
+objective for recovering compressed generative models.
+8
+
+
+LLM Usage Statement
+OpenAI Codex was used to support manuscript preparation.
+Specifically, the tool assisted in refining academic English ex-
+pression, performing grammar and typography checks, and
+organizing reference literature. The tool was not involved
+in data collection, theoretical modeling, statistical calcula-
+tions, or the interpretation of findings. The authors retain
+full responsibility for the scientific content, methodology,
+and conclusions presented in this work.
+References
+[1] Saleh Ashkboos, Amirkeivan Mohtashami, Maximilian L.
+Croci, Bo Li, Pashmina Cameron, Martin Jaggi, Dan Alistarh,
+Torsten Hoefler, and James Hensman. QuaRot: Outlier-Free
+4-Bit Inference in Rotated LLMs. In NeurIPS, 2024.
+[2] Black Forest Labs. FLUX.1-dev. Model release, 2024.
+[3] Black Forest Labs. FLUX.1-schnell. Model release, 2024.
+[4] Yochai Blau and Tomer Michaeli. The perception-distortion
+tradeoff. In CVPR, pages 6228–6237, 2018.
+[5] Junsong Chen, Jincheng Yu, Chongjian Ge, Lewei Yao, Enze
+Xie, Yue Wu, Zhongdao Wang, James Kwok, Ping Luo,
+Huchuan Lu, and Zhenguo Li. PixArt-α: Fast Training of
+Diffusion Transformer for Photorealistic Text-to-Image Syn-
+thesis. arXiv preprint arXiv:2310.00426, 2023.
+[6] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim En-
+tezari, Jonas M¨uller, Harry Saini, Yam Levi, Dominik Lorenz,
+Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn,
+Zion English, Kyle Lacey, Alex Goodwin, Yannik Marek,
+and Robin Rombach. Scaling Rectified Flow Transform-
+ers for High-Resolution Image Synthesis. arXiv preprint
+arXiv:2403.03206, 2024.
+[7] Steven K. Esser, Jeffrey L. McKinstry, Deepika Bablani,
+Rathinakumar Appuswamy, and Dharmendra S. Modha.
+Learned Step Size Quantization. In ICLR, 2020.
+[8] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan
+Alistarh. GPTQ: Accurate post-training quantization for gen-
+erative pre-trained transformers. In ICLR, 2023.
+[9] Natalia Frumkin and Diana Marculescu.
+Q-Sched:
+Pushing the Boundaries of Few-Step Diffusion Models
+with Quantization-Aware Scheduling.
+arXiv preprint
+arXiv:2509.01624, 2025.
+[10] Xingtong Ge, Xin Zhang, Tongda Xu, Yi Zhang, Xinjie
+Zhang, Yan Wang, and Jun Zhang. SenseFlow: Scaling distri-
+bution matching for flow-based text-to-image distillation. In
+ICLR, 2026.
+[11] Dhruba Ghosh, Hanna Hajishirzi, and Ludwig Schmidt.
+GenEval: An object-focused framework for evaluating text-
+to-image alignment. arXiv preprint arXiv:2310.11513, 2023.
+[12] Yefei He, Luping Liu, Jing Liu, Weijia Wu, Hong Zhou, and
+Bohan Zhuang. PTQD: Accurate Post-Training Quantization
+for Diffusion Models. In NeurIPS, 2023.
+[13] Yefei He, Jing Liu, Weijia Wu, Hong Zhou, and Bohan
+Zhuang.
+EfficientDM: Efficient quantization-aware fine-
+tuning of low-bit diffusion models. In ICLR, 2024.
+[14] Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bern-
+hard Nessler, and Sepp Hochreiter. GANs Trained by a Two
+Time-Scale Update Rule Converge to a Local Nash Equilib-
+rium. In NeurIPS, 2017.
+[15] Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising Diffu-
+sion Probabilistic Models. arXiv preprint arXiv:2006.11239,
+2020.
+[16] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-Rank Adaptation of Large Language Models.
+arXiv preprint arXiv:2106.09685, 2021.
+[17] Yushi Huang, Ruihao Gong, Jing Liu, Tianlong Chen, and
+Xianglong Liu.
+TFMQ-DM: Temporal Feature Mainte-
+nance Quantization for Diffusion Models. arXiv preprint
+arXiv:2311.16503, 2023.
+[18] Yushi Huang, Ruihao Gong, Jing Liu, Yifu Ding, Chengtao
+Lv, Haotong Qin, and Jun Zhang. QVGen: Pushing the limit
+of quantized video generative models. In ICLR, 2026.
+[19] Justin Johnson, Alexandre Alahi, and Li Fei-Fei. Perceptual
+losses for real-time style transfer and super-resolution. In
+ECCV, 2016.
+[20] Christian Ledig, Lucas Theis, Ferenc Huszar, Jose Caballero,
+Andrew Cunningham, Alejandro Acosta, Andrew Aitken,
+Alykhan Tejani, Johannes Totz, Zehan Wang, and Wenzhe
+Shi. Photo-realistic single image super-resolution using a
+generative adversarial network. In CVPR, 2017.
+[21] Donghyun Lee, Jitesh Chavan, Duy Nguyen, Sam Huang,
+Liming Jiang, Priyadarshini Panda, Timo Mertens, and
+Saurabh Shukla. OrbitQuant: Data-agnostic quantization
+for image and video diffusion transformers. arXiv preprint
+arXiv:2607.02461, 2026.
+[22] Daiqing Li, Aleks Kamko, Ehsan Akhgari, Ali Sabet, Lin-
+miao Xu, and Suhail Doshi. Playground v2.5: Three Insights
+towards Enhancing Aesthetic Quality in Text-to-Image Gen-
+eration. arXiv preprint arXiv:2402.17245, 2024.
+[23] Muyang Li, Yujun Lin, Zhekai Zhang, Tianle Cai, Xiuyu
+Li, Junxian Guo, Enze Xie, Chenlin Meng, Jun-Yan Zhu,
+and Song Han. SVDQuant: Absorbing outliers by low-rank
+components for 4-bit diffusion models. In ICLR, 2025.
+[24] Xiuyu Li, Yijiang Liu, Long Lian, Huanrui Yang, Zhen
+Dong, Daniel Kang, Shanghang Zhang, and Kurt Keutzer.
+Q-Diffusion: Quantizing Diffusion Models. arXiv preprint
+arXiv:2302.04304, 2023.
+[25] Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu,
+Qi Zhang, Fengwei Yu, Wei Wang, and Shi Gu. BRECQ:
+Pushing the Limit of Post-Training Quantization by Block
+Reconstruction. arXiv preprint arXiv:2102.05426, 2021.
+[26] Tsung-Yi Lin, Michael Maire, Serge Belongie, Lubomir
+Bourdev, Ross Girshick, James Hays, Pietro Perona, Deva
+Ramanan, C. Lawrence Zitnick, and Piotr Doll´ar.
+Mi-
+crosoft COCO: Common Objects in Context. arXiv preprint
+arXiv:1405.0312, 2014.
+[27] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxim-
+ilian Nickel, and Matt Le. Flow Matching for Generative
+Modeling. arXiv preprint arXiv:2210.02747, 2022.
+[28] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow Straight
+and Fast: Learning to Generate and Transfer Data with Recti-
+fied Flow. arXiv preprint arXiv:2209.03003, 2022.
+9
+
+
+[29] Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge Soran,
+Dhruv Choudhary, Raghuraman Krishnamoorthi, Vikas Chan-
+dra, Yuandong Tian, and Tijmen Blankevoort. SpinQuant:
+LLM quantization with learned rotations. In ICLR, 2025.
+[30] Simian Luo, Yiqin Tan, Longbo Huang, Jian Li, and Hang
+Zhao.
+Latent Consistency Models: Synthesizing High-
+Resolution Images with Few-Step Inference. arXiv preprint
+arXiv:2310.04378, 2023.
+[31] Markus Nagel, Rana Ali Amjad, Mart van Baalen, Christos
+Louizos, and Tijmen Blankevoort. Up or Down? Adaptive
+Rounding for Post-Training Quantization. In ICML, 2020.
+[32] Gaurav Parmar, Richard Zhang, and Jun-Yan Zhu. On Aliased
+Resizing and Surprising Subtleties in GAN Evaluation. arXiv
+preprint arXiv:2104.11222, 2021.
+[33] William Peebles and Saining Xie. Scalable Diffusion Models
+with Transformers. arXiv preprint arXiv:2212.09748, 2022.
+[34] Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann,
+Tim Dockhorn, Jonas M¨uller, Joe Penna, and Robin
+Rombach.
+SDXL: Improving Latent Diffusion Models
+for High-Resolution Image Synthesis.
+arXiv preprint
+arXiv:2307.01952, 2023.
+[35] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever. Learning Transferable Visual
+Models From Natural Language Supervision. arXiv preprint
+arXiv:2103.00020, 2021.
+[36] Robin Rombach, Andreas Blattmann, Dominik Lorenz,
+Patrick Esser, and Bj¨orn Ommer. High-Resolution Image
+Synthesis with Latent Diffusion Models. In CVPR, 2022.
+[37] Tim Salimans and Jonathan Ho. Progressive Distillation for
+Fast Sampling of Diffusion Models. In ICLR, 2022.
+[38] Axel Sauer, Dominik Lorenz, Andreas Blattmann, and Robin
+Rombach. Adversarial Diffusion Distillation. arXiv preprint
+arXiv:2311.17042, 2023.
+[39] Yuzhang Shang, Zhihang Yuan, Bin Xie, Bingzhe Wu, and
+Yan Yan. Post-training Quantization on Diffusion Models. In
+CVPR, 2023.
+[40] Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising
+Diffusion Implicit Models. In ICLR, 2021.
+[41] Yang Song, Jascha Sohl-Dickstein, Diederik P. Kingma, Ab-
+hishek Kumar, Stefano Ermon, and Ben Poole. Score-Based
+Generative Modeling through Stochastic Differential Equa-
+tions. In ICLR, 2021.
+[42] Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever.
+Consistency Models. In ICML, 2023.
+[43] Yang Sui, Yanyu Li, Anil Kag, Yerlan Idelbayev, Junli Cao,
+Ju Hu, Dhritiman Sagar, Bo Yuan, Sergey Tulyakov, and Jian
+Ren. BitsFusion: 1.99 bits weight quantization of diffusion
+model. In NeurIPS, 2024.
+[44] Haoxuan Wang, Yuzhang Shang, Zhihang Yuan, Junyi Wu,
+Junchi Yan, and Yan Yan. QuEST: Low-bit diffusion model
+quantization via efficient selective finetuning. In ICCV, 2025.
+[45] Shiwen Wang, Pengxiang Zhao, and Xiaoming Yuan. Deflat-
+ing the hessian: Rank-4 W4A4 quantization for multimodal
+diffusion transformers. arXiv preprint arXiv:2610.11315,
+2026.
+[46] Wenhao Wang, Jusheng Zhang, Longqi Cai, Taihong Xiao,
+Yuxiao Wang, and Ming-Hsuan Yang. Scaling laws for deep-
+fake detection. arXiv preprint arXiv:2510.16320, 2025.
+[47] Junyi Wu, Haoxuan Wang, Yuzhang Shang, Mubarak Shah,
+and Yan Yan. PTQ4DiT: Post-training quantization for diffu-
+sion transformers. arXiv preprint arXiv:2405.16005, 2024.
+[48] Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien De-
+mouth, and Song Han. SmoothQuant: Accurate and Efficient
+Post-Training Quantization for Large Language Models. In
+ICML, 2023.
+[49] Jiazheng Xu, Xiao Liu, Yuchen Wu, Yuxuan Tong, Qinkai
+Li, Ming Ding, Jie Tang, and Yuxiao Dong. ImageReward:
+Learning and evaluating human preferences for text-to-image
+generation. arXiv preprint arXiv:2304.05977, 2023.
+[50] Tianwei Yin, Micha¨el Gharbi, Taesung Park, Richard Zhang,
+Eli Shechtman, Fr´edo Durand, and William T. Freeman. Im-
+proved distribution matching distillation for fast image syn-
+thesis. In NeurIPS, 2024.
+[51] Tianwei Yin, Micha¨el Gharbi, Richard Zhang, Eli Shecht-
+man, Fr´edo Durand, William T. Freeman, and Taesung Park.
+One-step diffusion with distribution matching distillation. In
+CVPR, pages 6613–6623, 2024.
+[52] Jiahui Yu, Yuanzhong Xu, Jing Yu Koh, Thang Luong, Gunjan
+Baid, Zirui Wang, Vijay Vasudevan, Alexander Ku, Yinfei
+Yang, Burcu Karagol Ayan, Ben Hutchinson, Wei Han, Zarana
+Parekh, Xin Li, Han Zhang, Jason Baldridge, and Yonghui
+Wu. Scaling Autoregressive Models for Content-Rich Text-to-
+Image Generation. arXiv preprint arXiv:2206.10789, 2022.
+[53] Qinglin Zeng, Kaitong Cai, Ruiqi Chen, Qinhan Lv, and
+Keze Wang. CoAgent: Collaborative planning and consis-
+tency agent for coherent video generation. arXiv preprint
+arXiv:2512.22536, 2025.
+[54] Qinglin Zeng, Jing Yang, and Keze Wang. Reflective confi-
+dence: Correcting reasoning flaws via online self-correction.
+In 2026 IEEE International Conference on Acoustics, Speech
+and Signal Processing (ICASSP), pages 1811–1815, 2026.
+[55] Qinglin Zeng, Jusheng Zhang, Jiangqi Huang, Ningyuan Liu,
+Luozhang Xu, Wenhao Wang, and Keze Wang. The illusion
+of expertise: Narrow finetuning induces persistent domain
+priors in vision-language models. In Proceedings of the 2026
+Conference on Empirical Methods in Natural Language Pro-
+cessing, pages 37926–37947. Association for Computational
+Linguistics, 2026.
+[56] Qinglin Zeng, Jusheng Zhang, Jing Yang, Ningyuan Liu, and
+Keze Wang. RACC: Regret-aware confidence calibration
+for consistent masked discrete diffusion decoding. In Find-
+ings of the Association for Computational Linguistics: ACL
+2026, pages 22656–22672. Association for Computational
+Linguistics, 2026.
+[57] Jusheng Zhang, Kaitong Cai, Yijia Fan, Jian Wang, and Keze
+Wang. CF-VLM: Counterfactual vision-language fine-tuning.
+In Advances in Neural Information Processing Systems, 2025.
+[58] Jusheng Zhang, Yijia Fan, Kaitong Cai, Zimeng Huang,
+Xiaofei Sun, Jian Wang, Chengpei Tang, and Keze Wang.
+DrDiff: Dynamic routing diffusion with hierarchical attention
+for breaking the efficiency-quality trade-off. In Proceedings
+of the 2025 Conference on Empirical Methods in Natural Lan-
+10
+
+
+guage Processing, pages 9320–9340. Association for Compu-
+tational Linguistics, 2025.
+[59] Jusheng Zhang, Kaitong Cai, Jing Yang, Ziliang Chen,
+Yongsen Zheng, Kwok-Yan Lam, Liang Lin, and Keze Wang.
+Failure-driven workflow refinement. In Proceedings of the
+43rd International Conference on Machine Learning, pages
+154214–154240. PMLR, 2026.
+[60] Jusheng Zhang, Xiaoyang Guo, Kaitong Cai, Qinhan Lv, Yijia
+Fan, Wenhao Chai, Jian Wang, and Keze Wang. Hybrid token
+compression for vision-language models. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 31889–31899, 2026.
+[61] Jusheng Zhang, Ningyuan Liu, Kaitong Cai, Sidi Liu, Ziliang
+Chen, Wenhao Wang, and Keze Wang. Self-rewarded multi-
+modal coherent reasoning across diverse visual domains. In
+Advances in Neural Information Processing Systems, 2026.
+[62] Jusheng Zhang, Ningyuan Liu, Yijia Fan, Zihao Huang,
+Qinglin Zeng, Kaitong Cai, Jian Wang, and Keze Wang. LLM-
+CAS: Dynamic neuron perturbation for real-time hallucina-
+tion correction. In Proceedings of the AAAI Conference on
+Artificial Intelligence, pages 34746–34754, 2026.
+[63] Jusheng Zhang, Ningyuan Liu, Qinhan Lyu, Jing Yang, and
+Keze Wang. Rational ANOVA networks. arXiv preprint
+arXiv:2602.04006, 2026.
+[64] Jusheng Zhang, Keze Wang, and Liang Lin. Can LLMs
+debug robots by editing their weights?
+arXiv preprint
+arXiv:2611.09376, 2026.
+[65] Jusheng Zhang, Wenhao Wang, Longqi Cai, Liangzhe Yuan,
+Yuxiao Wang, and Ming-Hsuan Yang. Video encoders built
+on image representations. arXiv preprint arXiv:2610.06616,
+2026.
+[66] Jusheng Zhang, Xuekun Wu, Wenhao Wang, Mark Wang,
+and Ming-Hsuan Yang. Markets of minds: A 51-billion-state
+economy of intelligence. arXiv preprint arXiv:2610.32190,
+2026.
+[67] Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shechtman,
+and Oliver Wang. The unreasonable effectiveness of deep
+features as a perceptual metric. In CVPR, pages 586–595,
+2018.
+[68] Tianchen Zhao, Tongcheng Fang, Haofeng Huang, Enshu
+Liu, Rui Wan, Widyadewi Soedarmadji, Shiyao Li, Zinan Lin,
+Guohao Dai, Shengen Yan, Huazhong Yang, Xuefei Ning,
+and Yu Wang. ViDiT-Q: Efficient and accurate quantization of
+diffusion transformers for image and video generation. arXiv
+preprint arXiv:2406.02540, 2024.
+[69] Libo Zhu, Haotong Qin, Kaicheng Yang, Wenbo Li, Yong
+Guo, Yulun Zhang, Susanto Rahardja, and Xiaokang Yang.
+QArtSR: Quantization via reverse-module and timestep-
+retraining in one-step diffusion based image super-resolution.
+arXiv preprint arXiv:2503.05584, 2025.
+11
+
+
+Distributional Fidelity Matters:
+Recovering Low-Bit Diffusion Generators
+Supplementary Material
+A. Experimental Details
+A.1. Datasets and Evaluation
+Training and calibration.
+All recovery prompts come
+from COCO train2017 captions [26]. We use a shared shuf-
+fled caption order to construct model-specific pools: 40,000
+captions for PixArt-OneStep, 10,000 for SDXL-OneStep,
+and 4,000 for SenseFlow-SD3.5-Medium.
+Within each
+model, DMQuant, EfficientDM, QuEST, and QVGen use
+the same pool. All four methods train with text prompts and
+latent noise, without real training images. Text embeddings
+are precomputed. PTQ calibration collects full-precision
+activations from 128 training prompts across the original
+sampling steps.
+Image quality and text alignment.
+COCO-2k uses the
+first 2,000 captions from COCO val2017, held out from the
+train2017 recovery captions. It evaluates generalization to
+new prompts within the COCO domain. We fix the input
+noise for each prompt across methods and fix intermediate
+re-noising variables for few-step sampling. We compute FID
+with Clean-FID, image–text alignment with CLIP ViT-L/14,
+and ImageReward. PixArt-OneStep generates 512 × 512
+images and SenseFlow-SD3.5-Medium generates 1024 ×
+1024 images. SDXL-OneStep uses the released model of Yin
+et al. [50] with a UNet backbone from SDXL [34]. PixArt-
+OneStep uses the PixArt architecture [5] in latent space [36].
+Cross-dataset evaluation.
+MJHQ-5K evaluates 5000
+prompts from MJHQ-30K [22]. Its Midjourney-style de-
+scriptions differ from COCO captions. Neither MJHQ nor
+GenEval prompts are used for recovery, giving zero-shot,
+cross-domain evaluations. All methods use the same MJHQ
+subset and reference images for Clean-FID. Recovered pa-
+rameters remain fixed for cross-dataset evaluation. Metrics
+are measured on images after VAE decoding.
+Compositional generation.
+GenEval [11] uses 553
+prompts with four generated images per prompt, giving
+2,212 images per evaluated model. Its object, counting,
+color, and spatial-relation evaluations complement the image-
+quality and text-alignment metrics.
+A.2. Quantization and Recovery
+Quantization baselines.
+We implement SVDQuant [23]
+and OrbitQuant [21] within a common recovery framework.
+SVDQuant uses smoothing and a rank-32 high-precision
+branch, followed by quantization of the residual weights.
+OrbitQuant applies a fixed input rotation, rowwise weight
+normalization, tokenwise activation normalization, and a
+nonuniform Gaussian codebook. GPTQ uses calibration
+statistics to round the SVDQuant residual or select Or-
+bitQuant weight codewords. Recovery retains each base-
+line’s quantization representation. Quantization is simulated
+by quantize-and-dequantize operations with straight-through
+gradients.
+Quantized layers and precision.
+Attention and feed-
+forward projections use dynamic activation quantization.
+Embeddings, modulation, output heads, convolutions, and
+attention-internal products retain high precision. Auxiliary
+recovery branches are merged or removed before inference.
+Appendix D gives the optimization settings.
+Regression for few-step generators.
+Regression samples
+a step, runs preceding quantized steps without gradients,
+and differentiates through the selected clean-latent predic-
+tion. The full-precision target uses the same step input. The
+published recovery baselines sample states along the full-
+precision generator’s trajectory, following their training pro-
+tocols.
+A.3. Recovery Baselines
+We adapt EfficientDM [13], QuEST [44], and QVGen [18]
+to the shared OrbitQuant/GPTQ model. One-step training
+matches the full-precision distilled student’s outputs on Gaus-
+sian noise and prompts. Four-step training samples states
+uniformly along the full-precision student’s rollout. All
+methods share the caption set and update budget.
+EfficientDM.
+Rank-32 QALoRA updates precede weight
+re-quantization, with quantized base weights frozen and
+weight scales trainable. Adapters are merged before evalua-
+tion.
+QuEST.
+Time-conditioning layers remain in full precision,
+so we skip their quantization-recovery stage and use the full
+update budget to fine-tune feed-forward layers. The loss
+combines the mean MSE at selected-layer outputs with MSE
+at the final generator output.
+QVGen.
+We train the full generator with rank-32 auxil-
+iary branches initialized from the weight quantization resid-
+ual. Their ranks decay through 32, 16, 8, 4, 2, 1, 0, and the
+branches are removed after training.
+Dynamic quantization and initialization.
+Static activa-
+tion step-size learning in EfficientDM and QuEST is omitted
+under dynamic quantization. QVGen clipping is inactive
+12
+
+
+for OrbitQuant’s L2-normalized codebook. We use on-grid
+latent weights for the one-step models.
+B. Analysis of Recovery Objectives
+B.1. Band-Energy Derivation
+Let F = σ(T, c) and m = E[X | F]. The conditional
+mean minimizes squared prediction error. Linearity gives
+Pkm = E[PkX | F], so
+E⟨Pkm, Pk(X −m)⟩= 0.
+(17)
+Expanding the second moment yields
+E∥PkX∥2 = E∥Pkm∥2 + E∥Pk(X −m)∥2.
+(18)
+Rearranging gives Eq. (2). The unresolved energy is also the
+expected trace of the conditional covariance of PkX.
+For the Wiener approximation, the estimated coordinate
+is gj = ajTj with aj = sj/(sj + vj). Its second moment is
+s2
+j/(sj + vj). Summing over coordinates gives Eq. (5). The
+empirical diagnostic uses full-precision energy for the signal
+and PTQ residual energy for the perturbation. The measured
+output energy also reflects the interaction between the signal
+and residual. Writing Y = X + e gives
+E∥PkY ∥2 = Sk + E∥Pke∥2 + 2E⟨PkX, Pke⟩.
+(19)
+This decomposition explains how correlated residuals can
+either add or remove spectral energy. In pixel space, the
+VAE decoder further transforms the latent frequency con-
+tent. Latent measurements therefore connect the recovery
+objective directly to the representation being optimized.
+B.2. An Exactly Solved Generator
+We construct a low-bit generator whose target distribution
+is exactly realizable and compute its global Regression op-
+timum. The optimum contracts output energy despite the
+availability of a distribution-preserving generator at the same
+precision.
+Generator and quantization.
+For Z ∼N(0, I4), let
+S(Z) = AZ, where A = HR, R is orthogonal, and
+H = H2 ⊗H2,
+H2 =
+1
+1
+1
+−1
+
+.
+(20)
+Since HH⊤= 4I, the reference distribution is N(0, 4I) for
+every rotation. The quantized generator is GB(Z) = BZ.
+Its rows satisfy bi = siqi, with continuous scales si ≥0 and
+code vectors qi ∈C4
+b , where
+Cb = {−(2b −1), −(2b −3), . . . , 2b −1}.
+(21)
+The codebook has 2b uniformly spaced values. Activations
+remain continuous, isolating weight quantization.
+Global Regression optimum.
+The population objective
+separates across output rows,
+D∗
+b = min
+B E∥(A −B)Z∥2 = min
+B ∥A −B∥2
+F .
+(22)
+For a candidate q, the optimal row scale is
+s∗
+i (q) = ⟨ai, q⟩+
+∥q∥2
+,
+u+ = max(u, 0).
+(23)
+Enumerating C4
+b and optimizing each scale gives the global
+minimum.
+Each optimal row satisfies ⟨ai −bi, bi⟩= 0. Summing
+over rows yields
+E∥GBreg(Z)∥2 = E∥S(Z)∥2 −D∗
+b.
+(24)
+The remaining Regression error removes output energy at the
+global regression optimum. A positive D∗
+b therefore gives a
+different output distribution.
+Exact distribution recovery.
+The matrix B = H is fea-
+sible at every bitwidth because its entries are ±1. Gaussian
+rotation invariance gives
+HZ
+d= HRZ,
+W 2
+2 (pHZ, pHRZ) = 0.
+(25)
+This generator preserves the target distribution by changing
+the output associated with each seed.
+An explicit two-bit example.
+Choose R = diag(U, U)
+with
+U = 1
+5
+3
+−4
+4
+3
+
+.
+(26)
+Each reference row has two entries of magnitude 7/5 and
+two of magnitude 1/5. Matching their signs and comparing
+the available code magnitudes gives optimal scale 11/25,
+with magnitude 3 on the larger entries and magnitude 1 on
+the smaller entries. Each row has minimum error 16/125,
+giving
+D∗
+2 = 64
+125,
+BregB⊤
+reg = 484
+125I.
+(27)
+Its energy ratio is 121/125, and its squared Wasserstein dis-
+tance is 4(2 −
+p
+484/125)2 ≃0.004163. The feasible gen-
+erator HZ has zero distribution distance. For the same target
+distribution with R = I, Regression also attains zero error.
+This comparison isolates the extra representation burden of
+the seed correspondence.
+Numerical evaluation.
+Table 6 averages population quan-
+tities over 32 QR-generated orthogonal rotations. Gaussian
+W 2
+2 is computed from the output covariance eigenvalues. All
+tested Regression optima have positive error and distribu-
+tion distance, while B = H preserves the target distribution
+exactly.
+13
+
+
+Table 6. Global optima of the four-dimensional quantized generator. Values average 32 orthogonal rotations. The reference energy is 16.
+The distribution-preserving construction attains zero distribution distance at every listed bitwidth.
+Weight bits
+Global Regression optimum
+Distribution solution
+D∗
+b/16 ↓
+Energy ratio
+W 2
+2 ↓
+W 2
+2 ↓
+1
+0.258487
+0.741513
+1.927495
+0
+2
+0.047334
+0.952666
+0.336000
+0
+3
+0.008524
+0.991476
+0.060400
+0
+4
+0.001473
+0.998527
+0.013176
+0
+Table 7. Recovery-objective ablation on PixArt-OneStep. Each configuration shares its PTQ starting point and 2000-update budget.
+Regression uses MSE between outputs from the same prompt and noise. Its LPIPS variant measures the loss on decoded images. Bold
+marks the best result per column.
+Objective
+SVDQuant W3A4
+OrbitQuant W2A4
+FID↓
+CLIP↑
+IR↑
+FID↓
+CLIP↑
+IR↑
+PTQ
+53.93
+24.96
+0.567
+85.13
+22.75
+-0.229
+Regression
+77.76
+24.83
+-0.011
+97.79
+23.97
+-0.339
+Regression (LPIPS)
+52.36
+25.37
+0.617
+54.38
+24.95
+0.427
+DMQuant
+50.21
+25.52
+0.652
+52.28
+25.01
+0.507
+B.3. Empirical Objective Comparisons
+Table 7 compares MSE and LPIPS variants of Regression
+with DM on PixArt-OneStep. LPIPS substantially improves
+on MSE, while DM gives the best FID, CLIP, and ImageRe-
+ward in both configurations.
+Each configuration uses a
+shared PTQ representation and learning rate 10−5. The
+SD3.5 Regression control and SVDQuant W4A4 recovery
+use 10−6.
+Few-step recovery and collapsed initialization.
+On four-
+step SD3.5 at OrbitQuant W2A4, MSE Regression reaches
+FID 50.12, CLIP 25.99, and ImageReward 0.534. DM gives
+lower FID and higher ImageReward, while Regression gives
+higher CLIP. SVDQuant W2A4 produces collapsed outputs
+on PixArt-OneStep and SD3.5, and DM does not restore
+usable generation in these settings.
+Noise-to-image correspondence.
+We compare fixed
+shared-noise and Hungarian-matched latent MSE using 32
+prompts and 64 seeds per prompt. Matching operates within
+each prompt. Across PixArt W2A4, W3A4, and W4A4, the
+cost reduction is at most 0.001 at the reported precision. The
+tested SD3.5 configurations have equal fixed and matched
+costs. Independent full-precision seed sets have no shared-
+noise correspondence and give a lower cost after assignment.
+Recovery dynamics.
+DM improves PixArt FID within 100
+updates at W2A4 and W3A4, sustaining recovery through
+2000 updates. Regression worsens W3A4 by the first evalua-
+tion and progressively worsens W2A4 after 250 updates. At
+W2A4, validation MSE falls from 0.386 to 0.290 while FID
+rises from 85.13 to 98.97. In discrete diffusion, RACC [56]
+also emphasizes feedback across iterations, using confidence
+trajectories to calibrate decoding decisions.
+0
+2000
+4000
+6000
+Generator storage [MB]
+PixArt-OneStep
+SDXL-OneStep
+SD3.5-Medium
+1226.4
+5134.9
+4939.3
+639.7
+2971.0
+3944.7
+0
+100
+200
+300
+Generator latency [ms]
+PixArt-OneStep
+SDXL-OneStep
+SD3.5-Medium
+12.5
+50.9
+256.5
+8.9
+39.8
+229.4
+1.41×
+1.28×
+1.12×
+BF16
+DMQuant W2A4
+Figure 7. Generator storage and generator-only latency on NVIDIA
+RTX PRO 6000 Blackwell at batch size 1. Blue annotations report
+speedup over BF16.
+C. Recovery Extensions and Deployment
+C.1. Deployment Measurements
+Figure 7 uses W2A4 with INT8-expanded weights. Tim-
+ings exclude text encoding and VAE decoding and average
+three rounds of 100 requests; BF16 averages runs before and
+after quantized benchmarking. INT8 tensor-core products
+use INT32 accumulation and a scale epilogue. Resolutions
+14
+
+
+Table 8. Recovery hyperparameters for PixArt-OneStep, SDXL-OneStep, and SD3.5-Medium.
+Method
+Optimizer
+Schedule
+PixArt LR
+SDXL LR
+SD3.5 LR
+EfficientDM AdamW
+Linear
+[1.8, 3.6] × 10−6
+[1.7, 4.8] × 10−6
+[5.1, 10] × 10−5
+QuEST
+Adam
+Constant
+10−5
+10−6
+10−5
+QVGen
+AdamW
+Cosine
+10−5
+10−6/3 × 10−6
+3 × 10−5
+DMQuant
+Adam
+Constant
+10−5
+10−6
+10−6
+Table 9. Held-out PixArt denoising error on 256 prompts. The
+last two columns are targets fitted for 4k updates from teacher or
+student initialization.
+t
+Teacher
+Student
+Teacher init.
+Student init.
+50
+0.562
+0.646
+0.526
+0.527
+100
+0.369
+0.484
+0.345
+0.346
+200
+0.193
+0.344
+0.182
+0.182
+400
+0.0543
+0.1728
+0.0515
+0.0516
+600
+0.0107
+0.0957
+0.01
+0.01
+800
+0.00112
+0.01419
+0.00099
+0.00099
+Table 10. Teacher-initialized target fitting with OrbitQuant.
+Configuration
+FID↓
+CLIP↑
+IR↑
+PixArt W3A4, fit 4k
+49.69
+25.59
+0.665
+SD3.5 W3A4, fit 4k
+43.44
+25.60
+0.652
+SD3.5 W3A4, fit 16k
+46.87
+25.69
+0.503
+4
+18
+30
+40
+42
+44
+FID ↓
+4
+18
+30
+26.0
+26.5
+CLIP ↑
+4
+18
+30
+0.5
+0.6
+0.7
+IR ↑
+Target fitting updates [k]
+Recovered
+PTQ
+Full precision
+Figure 8. Recovery quality after fitting the teacher-initialized target
+on SDXL-Turbo W2A4 for different durations.
+and steps are unchanged. Storage includes persistent buffers;
+SD3.5 positional encodings use 906 MB in float32 after quan-
+tization, versus bfloat16. Hybrid Token Compression [60]
+reduces visual-token budgets, while Video Encoders Built
+on Image Representations [65] allocates them across frames.
+Both offer complementary representation compression.
+C.2. Target Scores from Generated Samples
+Without the original teacher, we fit a denoiser initialized from
+the full-precision generator to its samples, using 4k updates
+and guidance 1. Neither fitting nor recovery loads teacher
+weights, as evaluated in Table 5. Access to expert supervi-
+sion is also a resource constraint in Markets of Minds [66],
+which studies assistance under shared expert-capacity limits.
+Table 11. Four-step FLUX.1-schnell recovery on COCO-2k. Bold
+compares the two W2A4 configurations.
+Configuration
+FID↓
+CLIP↑
+IR↑
+BF16
+37.22
+26.57
+0.990
+W2A4 PTQ
+42.50
+26.44
+0.785
+W2A4 + DMQuant
+39.86
+26.45
+0.976
+Teacher-initialized targets.
+Teacher-initialized recovery
+on PixArt W2A4 gives FID 52.48, CLIP 24.98, and ImageRe-
+ward 0.455. Figure 8 varies fitting on SDXL-Turbo [38]: FID
+is lowest at 18k updates and ImageReward highest at 24k.
+Fitting uses batch size 8 and learning rate 10−5, followed by
+recovery at 10−6. Teacher guidance is 4.5 on PixArt and 4
+on SD3.5.
+Table 10 extends fitting to PixArt and SD3.5 W3A4.
+Longer SD3.5 fitting worsens FID and ImageReward.
+Teacher and generator initialization reach similar held-out
+denoising errors in Table 9.
+C.3. Recovery of FLUX.1-schnell
+Table 11 extends recovery to the 12B-parameter FLUX.1-
+schnell [3], using four steps at 1024 × 1024 and FLUX.1-
+dev [2] as the target score. DMQuant recovers half of the
+FID gap and 93% of the ImageReward gap between W2A4
+PTQ and BF16, while retaining CLIP alignment.
+Recovery settings.
+Recovery uses 4,000 COCO train2017
+captions and uniform W2A4 codebooks with OrbitQuant.
+Sharded AdamW updates the generator at 10−6 with batch
+size 8. Rank-64 online-score LoRA adapters train at 10−5,
+twice per generator step. Independent validation on 1,000
+held-out train2017 captions selects the 250-update model
+by FID to teacher-generated samples, within a 2000-update
+budget. Evaluation prompts remain held out.
+D. Hyperparameters
+Table 8 uses 2000 updates,
+batch sizes 8/4/4 for
+PixArt/SDXL/SD3.5, BF16 mixed precision, and gradient
+checkpointing. EfficientDM uses layer-dependent rates, row-
+norm learning at 10−6, and weight decay 10−2. QVGen
+uses weight decay 10−4, 10% warmup, and AdamW with
+β = (0.9, 0.95). Its SDXL rates are listed as W2A4/W2A3.
+QVGen and both DMQuant networks clip gradient norms to
+1. DMQuant uses equal generator and online-score rates.
+15
+
+
+E. Case Study
+Figures 9, 10, 11, and 12 show additional subjects and scenes from PixArt-OneStep and four-step SenseFlow-SD3.5-Medium,
+using OrbitQuant W2A4 and SVDQuant W3A4. Each row displays its original generation prompt. Columns show the
+reference, PTQ, and recovery results. Regression denotes the MSE objective control. For video extensions, CoAgent [53]
+highlights planning and verification for cross-shot consistency, adding a temporal dimension to the single-image comparisons
+presented here. Counterfactual probes, motivated by CF-VLM [57], could further test compositional fidelity.
+Full precision
+PTQ
+Regression
+DMQuant
+Prompt: An orange and white cat laying on top of a sink.
+Prompt: A cat sleeping with its head resting on a sneaker.
+Prompt: A dirt bike parked near a tent in the woods.
+Prompt: A person is taking a picture of a hotel bathroom.
+Figure 9. Additional PixArt-OneStep examples with OrbitQuant W2A4. The rows show two cat scenes, a motorcycle in a forest, and a
+mirror scene. DMQuant produces recognizable subjects and sharper structures across these scenes. Regression is the MSE objective control.
+16
+
+
+Full precision
+PTQ
+Regression
+DMQuant
+Prompt: A zebra playing on a field with logs of tree
+Prompt: A person setting in a chair in a living room with a fireplace and windows.
+Prompt: A rear view mirror sitting on the side of a yellow bus.
+Prompt: A dog anchored to a fire hydrant by his leash.
+Figure 10. Additional PixArt-OneStep examples with SVDQuant W3A4. The zebra, interior, vehicle mirror, and dog examples compare the
+same quantization representation under Regression and DMQuant. DMQuant recovers stripes, object structure, and scene boundaries.
+17
+
+
+Full precision
+PTQ
+Regression
+DMQuant
+Prompt: a bunch of heart shaped cakes are on display
+Prompt: a giraffe behind a fence eating grass from a feeder
+Prompt: A man in holds a Frisbee in the parking lot by the river.
+Prompt: a yellow and red trains engine on its track
+Figure 11. Additional SenseFlow-SD3.5-Medium examples with OrbitQuant W2A4. The rows show shaped cakes, a giraffe, a person
+holding a Frisbee, and a locomotive. Recovery changes textures and appearance while retaining recognizable scene content.
+18
+
+
+Full precision
+PTQ
+DMQuant
+Prompt: A plane flying over several houses and lots of trees.
+Prompt: A colorful clock tower along a street and near apartments.
+Prompt: A tray topped with two plates of food and a drink.
+Prompt: A laptop in a bright yellow coffee house.
+Figure 12. Additional SenseFlow-SD3.5-Medium examples with SVDQuant W3A4. The comparisons show buildings and an aircraft, a
+clock tower, a meal, and a cafe scene. DMQuant restores more distinct structures and surface appearance from the PTQ starting point.
+Broader context.
+Correction mechanisms include neuron interventions in LLM-CAS [62], confidence-triggered revision in
+Reflective Confidence [54], and targeted robot-policy weight edits [64]. SR-MCR [61] studies reasoning coherence and visual
+grounding, while The Illusion of Expertise [55] diagnoses persistent domain priors after narrow finetuning. Failure-Driven
+Workflow Refinement [59] models recurring workflow failures. Rational ANOVA Networks [63] explore structured function
+parameterization. Dynamic expert routing in DrDiff [58] offers another efficiency mechanism for text diffusion. These
+directions suggest future studies of correction signals, semantic consistency, and architecture-dependent constraints in low-bit
+generation. For forensic evaluation, Scaling Laws for Deepfake Detection [46] examines generalization as real-domain and
+forgery-method diversity increase, suggesting additional tests across recovered generators.
+19

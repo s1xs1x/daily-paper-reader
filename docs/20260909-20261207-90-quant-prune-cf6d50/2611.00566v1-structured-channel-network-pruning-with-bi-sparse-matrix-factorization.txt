@@ -1,0 +1,905 @@
+Title: Structured Channel Network Pruning with Bi-Sparse Matrix Factorization
+
+URL Source: https://arxiv.org/pdf/2611.00566v1
+
+Published Time: Tue, 03 Nov 2026 01:54:44 GMT
+
+Number of Pages: 29
+
+Markdown Content:
+# Structured Channel Network Pruning with Bi-Sparse Matrix Factorization 
+
+Jingjing Liu a,b , Ziyang Wang a, Xianchao Xiu c, ∗, Wanquan Liu d
+
+> a
+
+School of Microelectronics, Shanghai Key Laboratory of Chips and Systems for Intelligent Connected Vehicle, Shanghai University, Shanghai 200444, China 
+
+> b
+
+State Key Laboratory of Integrated Chips and Systems, Fudan University, Shanghai 201203, China 
+
+> c
+
+School of Mechatronic Engineering and Automation, Shanghai University, Shanghai 200444, China 
+
+> d
+
+School of Intelligent Systems Engineering, Sun Yat-sen University, Shenzhen 510275, China 
+
+Abstract 
+
+Structured channel pruning for convolutional neural networks (CNNs) plays an impor-tant role in pattern recognition and deep learning. Nevertheless, existing methods usu-ally calculate channel importance scores based on the magnitudes of individual filters, making it di ffi cult to distinguish shared redundancy from individual channel contribu-tions. To tackle this limitation, we propose a novel structured channel pruning method termed bi-sparse matrix factorization (BSMF). Specifically, BSMF characterizes the convolutional weight matrix as output-channel coe ffi cients over a shared basis with row-wise ℓ2,p-norm and column-wise ℓ2,q-norm regularization terms, respectively. Note that p, q ∈ [0 , 1), which, to our best knowledge, has not been explored in the literature. To solve the resulting non-convex optimization problem, we develop an e ffi cient update scheme built upon the alternating direction method of multipliers (ADMM), in which all subproblems admit closed-form solutions. After that, a compact CNN is obtained by reconstructing the convolutional filters from the learned factors and discarding the re-dundant channels. Extensive experiments on the CIFAR-10 and ImageNet-1K datasets demonstrate that our proposed BSMF achieves significant network compression while maintaining high reconstruction accuracy. The source code is publicly available at 
+
+https://github.com/xianchaoxiu/BSMF .
+
+> ∗
+
+Corresponding author 
+
+Email addresses: jjliu@shu.edu.cn (Jingjing Liu), wangziyang@shu.edu.cn (Ziyang Wang), 
+
+xcxiu@shu.edu.cn (Xianchao Xiu), liuwq63@mail.sysu.edu.cn (Wanquan Liu) arXiv:2611.00566v1 [cs.CV] 31 Oct 2026 Keywords: Network compression, structured pruning, convolutional neural networks, matrix factorization, sparse optimization 
+
+1. Introduction 
+
+Convolutional neural networks (CNNs) have achieved considerable success in com-puter vision [1]. However, when deployed on mobile devices, deeper and wider net-works must operate within limited memory and computation resources, which limits their practical implementation [2]. In this regard, model compression techniques have been developed to reduce network complexity while preserving predictive accuracy. Interested readers are referred to recent surveys [3, 4]. Generally speaking, existing model compression methods are grouped into four categories: pruning, quantization, knowledge distillation, and low-rank decomposition. Among them, pruning eliminates redundant weights or structured units [5], quantiza-tion reduces the precision of weights or activations [6], knowledge distillation trains a compact student model under the supervision of a teacher model [7], and low-rank de-composition factorizes dense weight matrices or tensors into smaller components [8]. Compared with the other three categories, pruning possesses the advantage of achiev-ing flexible trade-o ff s between model performance and computational complexity. As discussed in [9], network pruning methods fall into unstructured and structured prun-ing. Technically, unstructured pruning produces irregular sparsity and usually demands dedicated software or hardware support for speedup. By contrast, structured pruning discards complete convolutional filters, yielding a compact network compatible with standard dense convolution implementations [10]. Consequently, structured pruning has garnered significant attention from both academia and industry [11]. Within structured pruning, filters are commonly selected using cross-layer im-portance evaluation [12], global channel attention [13], or gradient information [14]. Other paradigms include channel masks [15] and dynamic strategies realized by input-dependent gates [16]. Nevertheless, scores based on individual filter responses may fail to characterize shared components and channel-wise contributions. Recent e ff orts have sought to capture interdependencies among filters using independence criteria or tensor 2decomposition techniques [17, 18]. For example, e ffi cient tensor decomposition-based filter pruning represented individual filters using higher-order singular value decompo-sition and identified similar filters from distances between their factors [18]. To exploit filter similarity during optimization, co-synthesizing multiple similar filters (CSMF) grouped similar filters and synchronized their updates using fused gradients and in-dividual weight increments, consolidating their information into representative filters before removal [10]. More recently, dynamic filter pruning via unified importance and redundancy combined filter magnitudes with inter-filter correlations to consider filter importance and redundancy [19]. Although these methods alleviate inter-filter redun-dancy, they do not learn output-channel coe ffi cients over a shared basis. Therefore, by aligning the coe ffi cients in the decomposed representation with the output chan-nels, one can build an explicit connection between shared structural redundancies and channel selection. A complementary strategy is to use sparse regularization terms to induce removable channel structures. Specifically, network slimming using ℓp-norm (0 < p < 1) regu-larization term approximated ℓ0-norm sparsity [5], while channel pruning for convolu-tional neural networks using ℓ0-norm constraints directly constrained nonzero channel indicators [20]. Although these objectives facilitate channel removal, they do not ex-plicitly model the shared structure among filters. This motivates a combined treatment of shared redundancy and channel sparsity. In practice, channel selection must sat-isfy various constraints, such as layer-width requirements, residual connections, and global resource budgets [21, 22]. At the deployment stage, some methods retain the decomposed factors as separate operators during inference, which can introduce addi-tional computational overhead [23]. Therefore, a practical channel pruning framework should connect shared redundancy modeling with channel selection while preserving standard dense convolutions for deployment, without introducing additional factorized operators during inference. 
+
+Motivated by the above observations, we propose bi-sparse matrix factorization (BSMF) for structured channel pruning. This method decomposes each convolutional weight matrix into channel coe ffi cients and a shared basis, where each output channel corresponds to a specific coe ffi cient vector. In addition, we impose structured spar-3Figure 1: Comparison between our BSMF and CSMF [10], where BSMF scores channels using the row-wise norms of ZA, while CSMF co-synthesizes filters using fused gradients and individual weight increments. 
+
+sity on the rows of the coe ffi cient factor and the columns of the basis factor. Here, the row-wise norms of the coe ffi cient are used as a scoring criterion to select chan-nels, while adhering to constraints on layer width, connectivity, and computational resources. Before removing the channels, the factors are recombined to reconstruct the convolutional filters, ultimately yielding a compact network composed of standard dense convolutions. Fig. 1 illustrates the di ff erences between our proposed BSMF and existing CSMF [10]. It can be seen that CSMF coordinates the update process of filters by combining a common fusion gradient with individual weight increments, while our BSMF constructs channel scores by utilizing shared convolutional filter information, and each output filter is represented by a row of coe ffi cients over the shared basis. Fur-thermore, the norm of this row determines the priority for retaining the corresponding filter, which provides greater flexibility. The main contributions of this paper can be summarized as follows. 
+
+• We propose a novel matrix factorization model by imposing non-convex struc-tured regularization on both the output-channel coe ffi cients and the shared basis. 4By leveraging the row-wise norms of the learned coe ffi cients, we derive channel importance scores that account for filter relationships, thereby providing guid-ance for structured channel pruning. 
+
+• We develop an e ffi cient optimization algorithm based on the alternating min-imization framework, where both variables can be solved using ADMM. Al-though establishing strict theoretical convergence is challenging, we empirically verify the convergence numerically. 
+
+• We demonstrate the superiority of the proposed method through su ffi cient ex-periments. Moreover, we visualize the learned importance scores using channel-selection heatmaps and quantify the selection di ff erences by comparing the sets of retained channels via the Jaccard coe ffi cient. The remainder of this paper is organized as follows. Section 2 reviews the related work. Section 3 presents our mathematical formulation, optimization algorithm, and pruning procedure. Section 4 reports the experimental setup, numerical results, abla-tion studies, and further discussions. Section 5 concludes the paper. 
+
+2. Related Work 
+
+This section reviews recent work on channel pruning, structured pruning, and sparse regularization. 
+
+2.1. Channel Pruning 
+
+Channel scoring must distinguish information content from inter-channel redun-dancy. In previous studies, filter pruning using high-rank feature map ranks feature re-sponses but may overlook cross-channel duplication [24]. Later, channel independence-based pruning [25] and automatic network pruning via Hilbert-Schmidt independence criterion lasso under information bottleneck principle [26] capture channel depen-dence or information preservation. However, these methods rely on activation statis-tics derived from sampling when assigning scores. Although the above methods re-duce redundancy, they do not learn sparse channel coe ffi cients within a shared-basis 5framework. Beyond similarity-based pruning, more recent methods including singu-lar value-driven automated filter pruning [27], adding before pruning (ABP) [28], and iterative pruning with prompt knowledge distillation (IPPKD) [29] preserve informa-tion through spectral structure, attention-guided fusion, or distillation, respectively. By contrast, our BSMF uses the row-wise norms of the shared-basis coe ffi cients to score channels, aligning scoring with sparse optimization yet without activation statistics. 
+
+2.2. Structured Pruning 
+
+Structured pruning removes complete filters, and existing methods mainly rely on masks, filter similarity, or factorized representations. Although generative adversarial learning (GAL) [30] and leanflex grouped filter pruning (LeanFlex-GKP) [31] learn structural masks or group configurations, they do not explicitly represent shared filter components. Besides, tensor decomposition-based filter pruning [18] and CSMF [10] characterize inter-filter similarity through decomposition-factor distances and coordi-nated fusion, respectively. However, these methods do not learn channel-aligned sparse coe ffi cients over a shared basis [23]. Our BSMF addresses these limitations by learn-ing a shared representation for channel selection and recombining its factors before removal, thereby preserving standard dense convolutions at deployment. 
+
+2.3. Sparse Regularization 
+
+Sparse regularization methods also di ff er in the granularity of the structures they sparsify. Beyond explicit channel regularizations, feature flow regularization promotes structured sparsity through feature propagation [32]. More recently, double sparse fac-torization learns two element-wise sparse factor matrices [33]. Nevertheless, feature-level or element-wise sparsity does not necessarily eliminate an entire output-channel group. In contrast, our BSMF couples weight reconstruction with ℓ2,p-norm regular-ization on coe ffi cient rows and ℓ2,q-norm regularization on basis columns. The row regularization suppresses complete output-channel groups, whereas the basis-column regularization encourages a compact shared representation. 63. Methodology 
+
+This section first introduces the proposed formulation and optimization algorithm, followed by the pruning strategy. 
+
+3.1. Our Formulation 
+
+For a convolutional layer, unfold its weights into W ∈ Rm×n with m = Cout and n =
+
+Cin h2, where Cout and Cin denote the number of output and input channels, respectively, and h represents the width of the convolution filter. For the sake of convenience, we omit the layer index and approximate the weight matrix as 
+
+W ≈ AB , (1) where A ∈ Rm×r and B ∈ Rr×n, with integer rank 1 ≤ r ≤ min( m, n). In fact, each row of A corresponds to an output channel, while the rows of B form a shared basis and its columns correspond to the input-filter coordinates. To enhance pruning capability, we consider the following model min 
+
+> A,B
+
+12 ∥W − AB ∥2 
+
+> F
+
++ λA∥A∥p 
+
+> 2,p
+
++ λB∥B∥q
+
+> 2,q
+
+, (2) where ∥·∥ F is the Frobenius norm, λA, λ B ≥ 0 are parameters to weight the two sparsity-inducing regularization terms. We would like to point out that 
+
+∥A∥p 
+
+> 2,p
+
+=
+
+> m
+
+X
+
+> i=1
+
+∥Ai,:∥p 
+
+> 2
+
+, ∥B∥q 
+
+> 2,q
+
+=
+
+> n
+
+X
+
+> j=1
+
+∥B:, j∥q 
+
+> 2
+
+(3) where Ai,: denotes the i-row of A and B:, j denotes the j-th column of B. This means that ∥A∥p
+
+> 2,p
+
+, ∥B∥q 
+
+> 2,q
+
+are row-wise and column-wise structured sparsity, respectively. In addition, p, q ∈ [0 , 1), which includes p, q ∈ (0 , 1) in [34] and the special case p, q = 0in [35]. Specifically, when p, q = 0, they are defined as the counts of nonzero rows and nonzero columns, respectively. 73.2. Optimization Algorithm 
+
+Problem (3) involves two variables, making direct optimization quite di ffi cult. In-spired by [33], we adopt an alternating minimization scheme by computing 
+
+
+
+Ak+1 = arg min A
+
+12 ∥W − AB k∥2 
+
+> F
+
++ λA∥A∥p
+
+> 2,p
+
+,
+
+Bk+1 = arg min B
+
+12 ∥W − Ak+1 B∥2 
+
+> F
+
++ λB∥B∥q
+
+> 2,q
+
+.
+
+(4) In what follows, we describe how to solve the subproblems using the alternating direc-tion method of multipliers (ADMM). 
+
+3.2.1. A-subproblem 
+
+With Bk fixed, A-subproblem can be reformulated as min 
+
+> A,ZA
+
+12 ∥W − AB k∥2 
+
+> F
+
++ λA∥ZA∥p
+
+> 2,p
+
+s.t. A = ZA.
+
+(5) The corresponding augmented Lagrangian is 
+
+LA(A, ZA; UA) = 12 ∥W − AB k∥2 
+
+> F
+
++ λA∥ZA∥p 
+
+> 2,p
+
++ ⟨UA, A − ZA⟩ + ρ
+
+2 ∥A − ZA∥2 
+
+> F
+
+, (6) where ⟨· , ·⟩ denotes the inner product and ρ > 0 is the tuning parameter. 
+
+• Update A according to 
+
+Ak+1 = arg min 
+
+> A
+
+12 ∥W − AB k∥2 
+
+> F
+
++ ρ
+
+2 ∥A − ZkA + UkA/ρ ∥2 
+
+> F
+
+. (7) Setting the gradient with respect to A to zero yields (Ak+1 Bk − W)Bk,⊤ + ρ(Ak+1 − ZkA + UkA/ρ ) = 0, (8) where Bk,⊤ denotes the transpose of Bk. Therefore, the closed-form solution of 8problem (7) is 
+
+Ak+1 = (W B k,⊤ + ρZkA − UkA)( Bk Bk,⊤ + ρI)−1, (9) where I ∈ Rr×r is the identity matrix. 
+
+• Update ZA by 
+
+Zk+1 
+
+> A
+
+= arg min 
+
+> ZA
+
+λA∥ZA∥p 
+
+> 2,p
+
++ ρ
+
+2 ∥Ak+1 − ZA + UkA/ρ ∥2
+
+> F
+
+= arg min 
+
+> ZA
+
+λA∥ZA∥p 
+
+> 2,p
+
++ ρ
+
+2 ∥ZA − Vk+1 
+
+> A
+
+∥2 
+
+> F
+
+,
+
+(10) where Vk+1 
+
+> A
+
+= Ak+1 + UkA/ρ . Thus, the closed-form is 
+
+Zk+1 
+
+> A
+
+∈ prox λA 
+
+> ρ∥·∥ p
+> 2,p
+
+(Vk+1 
+
+> A
+
+). (11) Specifically, for the i-th row, it becomes (Zk+1 
+
+> A
+
+)i,: ∈
+
+
+
+prox λA  
+
+> ρ|·| p
+
+(∥(Vk+1 
+
+> A
+
+)i,:∥2) · (Vk+1  
+
+> A)i,:
+> ∥(Vk+1
+> A)i,:∥2
+
+, ∥(Vk+1 
+
+> A
+
+)i,:∥2 > 0,
+
+{0}, ∥(Vk+1 
+
+> A
+
+)i,:∥2 = 0,
+
+(12) and prox is defined in the following lemma. 
+
+Lemma 3.1. For x ∈ R and p ∈ [0 , 1) , consider the proximal operator 
+
+prox λ|·| p (t) = arg min  
+
+> x
+
+λ|x|p + 12 (x − t)2
+
+=
+
+
+
+{0}, |t| < κ (λ, p),
+
+{0, sgn( t)c(λ, p)}, |t| = κ(λ, p),
+
+{sgn( t)ϖp(|t|)}, |t| > κ (λ, p),
+
+(13) 9where c(λ, p) = (2 λ(1 − p)) 12−p > 0,κ(λ, p) = (2 − p)λ 12−p (2(1 − p)) p+1 
+
+> p−2
+
+,ϖp(t) ∈ { x | x − t + λp sgn( x)xp−1 = 0, x > 0}.
+
+(14) 
+
+More details can be found in [36]. 
+
+• Update UA via 
+
+Uk+1 
+
+> A
+
+= UkA + ρ(Ak+1 − Zk+1 
+
+> A
+
+). (15) 
+
+3.2.2. B-subproblem 
+
+With the updated Zk+1 
+
+> A
+
+fixed, B-subproblem can be written as min 
+
+> B,ZB
+
+12 ∥W − Zk+1 
+
+> A
+
+B∥2 
+
+> F
+
++ λB∥ZB∥q
+
+> 2,q
+
+s.t. B = ZB,
+
+(16) and the augmented Lagrangian is 
+
+LB(B, ZB; UB) = 12 ∥W − Zk+1 
+
+> A
+
+B∥2 
+
+> F
+
++ λB∥ZB∥q 
+
+> 2,q
+
++ ⟨UB, B − ZB⟩ + ρ
+
+2 ∥B − ZB∥2 
+
+> F
+
+. (17) Similar to the above updates, the following iterative forms can be obtained. 
+
+• Update B by 
+
+Bk+1 = (Zk+1,⊤ 
+
+> A
+
+Zk+1 
+
+> A
+
++ ρI)−1(Zk+1,⊤ 
+
+> A
+
+W + ρZkB − UkB), (18) where where Zk+1,⊤ 
+
+> A
+
+denotes the transpose of Zk+1 
+
+> A
+
+.
+
+• Update ZB by 
+
+Zk+1 
+
+> B
+
+∈ prox λB 
+
+> ρ∥·∥ q
+> 2,q
+
+(Vk+1 
+
+> B
+
+). (19) where Vk+1 
+
+> B
+
+= Bk+1 + UkB/ρ and its column is defined as (Zk+1 
+
+> B
+
+):, j ∈
+
+
+
+prox λB  
+
+> ρ|·| q
+
+(∥(Vk+1 
+
+> B
+
+):, j∥2) · (Vk+1    
+
+> B):,j
+> ∥(Vk+1
+> B):,j∥2
+
+, ∥(Vk+1 
+
+> B
+
+):, j∥2 > 0,
+
+{0}, ∥(Vk+1 
+
+> B
+
+):, j∥2 = 0.
+
+(20) 10 Algorithm 1 Alternating Minimization for Solving Problem (3) 
+
+Input: Weight W ∈ Rm×n, rank r, iteration K, parameters λA, λ B, p, q, ρ .
+
+Initialize: Compute Wr = PrΣr Q⊤ 
+
+> r
+
+, let Z0 
+
+> A
+
+= PrΣ1/2 
+
+> r
+
+, Z0 
+
+> B
+
+= Σ 1/2 
+
+> r
+
+Q⊤ 
+
+> r
+
+, U0
+
+> A
+
+, U0 
+
+> B
+
+= 0. 
+
+while k < K do 
+
+A-subproblem 
+
+Update Ak+1 using Eq. (9). Update Zk+1 
+
+> A
+
+using Eq. (11). Update Uk+1 
+
+> A
+
+using Eq. (15). 
+
+end 
+
+B-subproblem 
+
+Update Bk+1 using Eq. (18). Update Zk+1 
+
+> B
+
+using Eq. (19). Update Uk+1 
+
+> B
+
+using Eq. (21). 
+
+end 
+
+k ← k + 1. 
+
+end Output: ZKA , ZKB and compute ˆ W using Eq. (22). 
+
+• Update UB by 
+
+Uk+1 
+
+> B
+
+= UkB + ρ(Bk+1 − Zk+1 
+
+> B
+
+). (21) 
+
+3.2.3. Overall Scheme 
+
+After K outer iterations, the weight matrix is reconstructed as ˆW = ZKA ZKB . (22) Finally, Algorithm 1 summarizes the initialization and alternating updates. 
+
+3.3. Pruning Strategy 
+
+This part describes how to use the factor matrix ZKA to rank output channels, con-struct masks, and then convert the masked model into a compact dense network. 
+
+3.3.1. Channel Importance 
+
+Let Cl = ml denote the number of output channels in the l-th layer. Its importance score is defined as 
+
+sl,i = ∥ZKA,l(i, :) ∥2. (23) 11 A smaller score indicates a weaker coe ffi cient group and a lower retention priority. Since the raw score scales may vary across di ff erent layers, the scores are normalized independently for each layer. Let al and bl be the 5th and 95th percentiles of the scores in the l-th layer, respectively. When bl − al ≥ ϵ, define 
+
+esl,i = clip [0 ,1] 
+
+sl,i − al
+
+bl − al + ϵ
+
+!
+
+, (24) where ϵ = 10 −12 and clip [0 ,1] (x) = min {1, max {0, x}} . This robust scaling limits the eff ect of extreme scores while placing layers on a common range. If bl − al < ϵ ,all normalized scores for that layer are set to one, thereby avoiding division by an extremely small value. 
+
+3.3.2. Mask Selection 
+
+Let Lprune ⊆ L be the set of layers eligible for output channel pruning, and let 
+
+N = Pl∈Lprune Cl be the total number of channels across these layers. For a given nominal pruning ratio π ∈ [0 , 1), the normalized scores of all eligible channels are sorted in ascending order as t(1) ≤ · · · ≤ t(N). In addition, the initial threshold is defined as the following empirical lower-tail order statistic 
+
+jπ = min {⌊ πN⌋ + 1, N} , τch = t( jπ). (25) The initial mask is defined as 
+
+m(0)  
+
+> l,i
+
+=
+
+
+
+1, esl,i > τ ch ,
+
+0, esl,i ≤ τch ,
+
+(26) where 1 indicates that the channel is retained, and 0 indicates that it is marked for removal. When all channel scores are distinct, this threshold results in the removal of the jπ channels with the lowest scores, and if any channels have scores equal to the threshold, they are also removed. Thus, π determines the nominal lower-tail proportion. Subsequently, the threshold mask must be refined to satisfy constraints regarding layer width and connectivity. Let c− 
+
+> l
+
+and c+ 
+
+> l
+
+be the allowed minimum and maximum 12 retained widths, where 1 ≤ c− 
+
+> l
+
+≤ c+ 
+
+> l
+
+≤ Cl. If a layer retains fewer than c− 
+
+> l
+
+channels, its highest-scoring discarded channels are restored until the lower bound is met. If it retains more than c+ 
+
+> l
+
+, its lowest-scoring retained channels are removed until the upper bound is met. Let ml,i denote the resulting mask and Il = {i : ml,i = 1} be the cor-responding retained index set. At the adjustment boundaries, if multiple indices share the same score, it is possible to derive several valid masks. Furthermore, if remov-ing certain channels would violate the width constraints imposed by residual addition operations, those channels are protected and retained. 
+
+3.3.3. Network Construction 
+
+For each layer, the dense convolutional filter is reconstructed using Eq. (22), and the output filters indexed by Il are retained. Simultaneously, the associated normaliza-tion parameters and input-channel slices are removed from the subsequent connected layers. After that, the batch-normalization statistics are recalibrated, and the compact model is fine-tuned to recover its accuracy. 
+
+4. Experiments 
+
+To validate the superiority of our proposed BSMF, some state-of-the-art prun-ing methods are selected, including HRank 1, CHIP 2, APIB 3, CORING 4, NORTON 5,CSMF 6, DFPV 7, GAL 8, LeanFlex-GKP 9, ℓ010 ℓp11 , ABP, and IPPKD 12 .Subsection 4.1 describes the datasets, models, and training settings. Subsection 4.2 evaluates the proposed BSMF on the CIFAR-10 and ImageNet-1K datasets in terms of accuracy, floating-point operations (FLOPs), and the number of parameters. Subsection 
+
+> 1https://github.com/lmbxmu/HRank
+> 2https://github.com/Eclipsess/CHIP_NeurIPS2021
+> 3https://github.com/sunggo/APIB
+> 4https://github.com/vantienpham/CORING
+> 5https://github.com/vantienpham/NORTON
+> 6https://github.com/row-niu/CSMF
+> 7https://github.com/MZhangXin/dfpv
+> 8https://github.com/anonymouscvpr1983/GAL
+> 9https://github.com/MorrisZJ/LeanFlex-GKP
+> 10 https://github.com/TCCofWANG/l0_prune
+> 11 https://github.com/Fengrui-Ji/network_pruning
+> 12 https://github.com/tlyslll/IPPKD
+
+13 4.3 examines the roles of individual components, including matrix factorization, bi-sparsity optimization, and channel scoring. Subsection 4.4 provides further analysis of the convergence, resulting channel selections, sensitivity to the regularization order, and distribution of e ff ective weights. 
+
+4.1. Experimental Setup 4.1.1. Datasets and Models 
+
+Experiments are conducted on the CIFAR-10 13 dataset using ResNet-56, ResNet-110, and VGG-16 models, while the ResNet-50 model is used for the ImageNet-1K 14 
+
+dataset. Here, the CIFAR-10 dataset consists of 50,000 training images and 10,000 testing images across 10 classes, with an image size of 32 × 32 pixels. The ImageNet-1K dataset contains approximately 1.28 million training images and 50,000 validation images across 1,000 classes. 
+
+4.1.2. Training Settings 
+
+During the fine-tuning stage, stochastic gradient descent (SGD) is employed. For the CIFAR-10 dataset, the batch size is set to 128 for the ResNet-56, ResNet-110, and VGG-16 models. The learning rates for ResNet-56 at 40% FLOPs reduction, ResNet-110 at approximately 50% FLOPs reduction, and VGG-16 are 0.009, 0.01, and 0.015, respectively. The corresponding momentum values are 0.95, 0.95, and 0.97, with weight decay 5 × 10 −4 for all three. For the ImageNet-1K dataset, ResNet-50 is fine-tuned using Nesterov SGD with a batch size of 256, a learning rate of 0.025, a momentum of 0.9, and a weight decay coe ffi cient of 5 × 10 −5. Furthermore, normal-ization parameters and bias terms are excluded from weight decay. For ResNet-56 and ResNet-110, all comparison methods are reimplemented with their recommended hy-perparameters, using the same pretrained checkpoint, pruning targets, and fine-tuning protocol within each architecture. For VGG-16 and ResNet-50, the comparison results are taken directly from the corresponding papers, together with their original training recipes and dense baselines. 
+
+> 13 https://www.cs.toronto.edu/~kriz/cifar.html
+> 14 https://www.image-net.org/challenges/LSVRC/2012/
+
+14 Table 1: Pruning results for ResNet-56 and ResNet-110 on the CIFAR-10 dataset, where the best and second-best pruned values are shown in bold and underlined, respectively.                                                            
+
+> Model Method Top-1 Accuracy FLOPs (PR) Params (PR) ResNet-56
+> Baseline 93.26% 127.09M (0.0%) 0.85M (0.0%)
+> ℓp[5] 93.87% 75.62M (40%) 0.56M (34%) CORING [18] 93.79% 76.12M (40%) 0.47M (45%) APIB [26] 93.92% 76.35M (40%) 0.53M (37%)
+> BSMF (Ours) 94.18% 75.92M (40%) 0.44M (48%)
+> HRank [24] 92.49% 62.72M (50%) 0.49M (42%) NORTON [23] 92.41% 63.33M (50%) 0.38M (55%)
+> ℓ0Pruner [20] 93.03% 64.04M (50%) 0.36M (58%)
+> BSMF (Ours) 93.84% 62.23M (50%) 0.34M (60%) ResNet-110
+> Baseline 93.50% 257.09M (0.0%) 1.73M (0.0%)
+> ℓp[5] 94.41% 126.70M (50%) 1.11M (36%) APIB [26] 94.45% 127.29M (50%) 0.88M (49%) BSMF (Ours) 94.46% 125.00M (51%) 0.89M (48%)
+> ℓ0Pruner [20] 93.26% 114.92M (55%) 0.69M (60%) HRank [24] 92.96% 105.63M (58%) 0.72M (60%) NORTON [23] 93.58% 102.84M (60%) 0.65M (62%) BSMF (Ours) 94.05% 102.04M (60%) 0.69M (60%)
+
+4.1.3. Evaluation Metrics 
+
+To evaluate the performance of the comparative methods, Top-1 and Top-5 accuracy are used, representing the proportion of cases where the ground-truth label appears within the top 1 and top 5 categories, respectively, based on the predicted scores [37]. A higher value indicates better performance. Additionally, FLOPs and the number of parameters (Params) [24] are considered, where lower values are preferred when accuracy is comparable. For any of the aforementioned resource metrics, the pruning ratio (PR) is calculated as PR = 1 − Cpruned 
+
+Cdense 
+
+!
+
+× 100% . (27) where Cdense and Cpruned are the corresponding counts for the dense baseline and pruned model. A higher PR value indicates a greater relative reduction. 
+
+4.2. Comparison Results 
+
+Table 1 shows that our BSMF achieves the highest accuracy across the evaluated pruning settings. Its gain over the strongest competing method increases from 0.26% and 0.01% under mild pruning to 0.63% and 0.47% under tight pruning on ResNet-56 and ResNet-110, respectively. Its shared-representation-based channel scoring captures 15 Table 2: Pruning results for VGG-16 on the CIFAR-10 dataset, where the best and second-best pruned values are shown in bold and underlined, respectively.                                       
+
+> Model Method Top-1 Accuracy FLOPs (PR) Params (PR) VGG-16
+> Baseline 93.96% 313.73M (0%) 14.98M (0%) LeanFlex-GKP [31] 94.15% 178.17M (43%) 8.29M (44%) GAL-0.1 [30] 93.42% 171.89M (45%) 2.67M (82%) HRank [24] 93.43% 145.61M (54%) 2.51M (83%)
+> DFPV [19] 93.76% 139.30M (56%) 3.25M (78%) IPPKD [29] 94.24% 139.36M (56%) 6.89M (54%) CHIP [25] 93.86% 131.17M (58%) 2.76M (82%) CORING [18] 94.42% 131.44M (58%) 2.76M (82%) APIB [26] 94.08% 125.48M (60%) 3.60M (76%)
+> ℓp[5] 94.36% 123.60M (61%) 2.67M (82%)
+> BSMF (Ours) 94.48% 122.98M (61%) 2.66M (82%)
+
+inter-filter dependencies, helping BSMF retain informative and complementary chan-nels under tight pruning budgets, thereby retaining a more informative channel subset under the same pruning budget. Under mild pruning, ranking di ff erences have limited impact because many redundant channels remain. Under tight pruning, however, an in-correct ranking causes a larger loss of feature coverage, making channel-selection qual-ity decisive. The ablation results in Subsection 4.3 support this interpretation. Overall, our BSMF achieves a more favorable accuracy-e ffi ciency trade-o ff under comparable FLOPs and parameter constraints. Table 2 reports the pruning results of VGG-16 on the CIFAR-10 dataset. Under the high-compression setting, our BSMF achieves an accuracy of 94.48%, the high-est among the compared methods, while substantially reducing both computation and model size. This result shows that BSMF preserves classification performance even when pruning is aggressive. Together with the results on ResNet-56 and ResNet-110, it demonstrates that our BSMF is e ff ective on the CIFAR-10 dataset across both se-quential architectures such as VGG-16 and residual architectures, rather than being limited to a particular network design. Furthermore, Table 3 presents the pruning results for ResNet-50 on the ImageNet-1K dataset. Our BSMF achieves the highest reported Top-1 accuracy of 76.27%, ex-ceeding CHIP by 0.12% while requiring fewer FLOPs (2.07B versus 2.11B) and pa-rameters (13.03M versus 14.23M). This performance is consistent with the coupling of reconstruction and sparse channel selection in BSMF. The reconstruction term pe-nalizes deviations from the original weights, while row-wise regularization suppresses 16 Table 3: Pruning results for ResNet-50 on the ImageNet-1K dataset, where the best and second-best pruned values are shown in bold and underlined, respectively.                                                    
+
+> Model Method Top-1 Accuracy Top-5 Accuracy FLOPs (PR) Params (PR) ResNet-50
+> Baseline [38] 76.15% 92.87% 4.12B (0.0%) 25.50M (0.0%) LeanFlex-GKP [31] 75.62% N/A2.76B (33%) 17.80M (30%) GAL-0.5 [30] 71.95% 90.94% 2.33B (43%) 21.20M (17%) ABP [28] 74.80% 92.36% 2.36B (43%) 13.01M (49%)
+> HRank-1 [24] 74.98% 92.33% 2.30B (44%) 16.15M (37%)
+> ℓ0Pruner [20] 75.18% 92.39% 2.27B (45%) 13.39M (48%)
+> ℓp[5] 76.06% 92.91% 2.22B (46%) 17.14M (33%) CSMF [10] 75.81% N/A2.20B (47%) 14.92M (42%) CHIP [25] 76.15% 92.91% 2.11B (49%) 14.23M (44%) DFPV [19] 75.89% 93.04% 1.99B (52%) 14.05M (45%)
+> BSMF (Ours) 76.27% 92.89% 2.07B (50%) 13.03M (49%)
+
+Table 4: Component ablation results for ResNet-56 on the CIFAR-10 dataset, where the best and second-best pruned values are shown in bold and underlined, respectively.                                                                       
+
+> Method Factor. Sparse opt. Channel score Top-1 Accuracy (%) FLOPs Red. Params
+> Baseline No No None 93.26 0% 0.85M BSMF without pruning Yes Yes None 93 .09 ±0.02 0% 0.85M
+> ℓ2pruning No No filter ℓ2-norm 93 .65 ±0.23 40% 0.55M BSMF +filter ℓ2Yes Yes filter ℓ2-norm 93 .74 ±0.10 40% 0.52M BSMF +filter ℓ1Yes Yes filter ℓ1-norm 93 .91 ±0.09 40% 0.51M Factorization-only pruning Yes No A-row norm 93 .83 ±0.18 40% 0.44M BSMF (Ours) Yes Yes A-row norm 93 .99 ±0.07 40% 0.44M
+
+weak channel coe ffi cients in the shared basis. Ranking channels by these regularized coe ffi cient norms carries the learned suppression directly into pruning decisions, align-ing channel selection with sparse optimization. Together with the CIFAR-10 results, this finding supports the e ff ectiveness of BSMF across the evaluated architectures and its applicability to large-scale image classification. Overall, the results on the CIFAR-10 and ImageNet-1K datasets demonstrate that our BSMF achieves a favorable accuracy-e ffi ciency trade-o ff across both sequential and residual architectures. The larger accuracy gains under more aggressive pruning budgets on ResNet-56 and ResNet-110 further show its e ff ectiveness when the retained model capacity is limited. 
+
+4.3. Ablation Study 
+
+The ablation study compares factorization, bi-sparse optimization, and channel-scoring variants on the CIFAR-10 dataset, then examines their scores and retained-channel sets to explain the resulting selections. 17 4.3.1. Component Contributions 
+
+Table 4 reports the ResNet-56 ablation results on the CIFAR-10 dataset, where accuracy is reported as the mean and standard deviation over three random seeds. It can be concluded that 
+
+• Without pruning, BSMF achieves 93.09% accuracy versus 93.26% for the dense baseline, with unchanged FLOPs and 0.85M parameters. The 0.17-percentage-point decrease shows that factorization, bi-sparse optimization, and filter recov-ery preserve near-baseline performance before channel removal. 
+
+• With identical A-row scoring, 40% FLOPs reduction, and 0.44M parameters, adding bi-sparse optimization to factorization-only pruning raises mean accuracy from 93.83% to 93.99% and reduces the observed standard deviation from 0.18 to 0.07, supporting its e ff ectiveness beyond factorization alone. 
+
+• At 40% FLOPs reduction, adding factorization and bi-sparse optimization to di-rect ℓ2 pruning raises mean accuracy from 93.65% to 93.74% and reduces param-eters from 0.55M to 0.52M. This modest benefit with recovered-filter ℓ2 scoring supports the pipeline’s e ff ectiveness and provides a reference for evaluating A-row scoring. 
+
+• Among the three BSMF scoring variants, filter-ℓ1 improves accuracy over filter-
+
+ℓ2 from 93.74% to 93.91%, while A-row scoring achieves the highest accuracy (93.99%) with the fewest parameters (0.44M). By scoring the regularized coe ffi -cient groups rather than recovered filters, A-row scoring directly connects sparse optimization to channel selection, yielding the best pruning performance among the evaluated configurations. Overall, BSMF maintains near-baseline accuracy before pruning, benefits from bi-sparse optimization, and improves conventional norm-based pruning. Notably, with A-row scoring, it achieves the highest accuracy with the fewest parameters among the evaluated configurations. 18 13579 Stage 1 13579 Stage 2 0 15 31 47 63 13579 Stage 3             
+
+> Channel Index (a) Baseline 1357913579015 31 47 63 13579
+> Channel Index (b) BSMF A-row 1357913579015 31 47 63 13579
+> Channel Index (c) Final Mask Figure 2: Channel-selection heatmaps for ResNet-56, where (a)-(c) show baseline filter ℓ2-norms, BSMF
+> A-row scores, and retention masks, respectively.
+
+4.3.2. E ff ect of Factorized Channel Scoring 
+
+Fig. 2 compares baseline filter ℓ2-norms (a), optimized A-row scores (b), and the final retention mask (c) for ResNet-56. The scores in (b), defined in Eq. (23), measure each channel’s coe ffi cient strength in a shared basis. Compared with (a), they show clearer contrast among channels, particularly in the deeper stages, consistent with row-wise regularization suppressing weak coe ffi cient groups. The mask in (c) is constructed from these scores under the network’s structural constraints, linking the regularized factorized representation to channel selection. 
+
+4.3.3. Comparison of Retained-Channel Sets 
+
+To examine how its channel selections di ff er from those of existing criteria, we compare the retained-channel sets at the same layer using the Jaccard similarity. For layer i, it is defined as 
+
+Ji(A, B) = S (A) 
+
+> i
+
+∩ S (B)
+
+> i
+
+S (A) 
+
+> i
+
+∪ S (B)
+
+> i
+
+, (28) where S (A) 
+
+> i
+
+and S (B) 
+
+> i
+
+are the channel sets retained by methods A and B, respectively. Fig. 3 shows pairwise similarities for representative layers of ResNet-56 and ResNet-19 O-*+ 1  O (% O-*+ 1  O (%                    
+
+> 1        1    1    1        1      1    1
+
+ )(.  
+
+> -*+ 1   (%
+
+-*+ 1   (%                     
+
+> 1         1      1       1        1
+
+ )(.  
+
+> -*+ 1   (%
+
+-*+ 1   (%                    
+
+> 1      1  1      1 1       1      1
+
+ )(.  
+
+> -*+ 1  (%  
+
+-*+ 1  (%                       
+
+> 1       1       1       1       1
+
+ )(.  
+
+> -*+ 1  (%  
+
+-*+ 1  (%                     
+
+> 1   1    1         1   1 1    1       1   1
+
+ )(.  
+
+> -*+ 1  (%  
+
+-*+ 1  (%                       
+
+> 1  1  1   1 1        1   1   1      1
+
+ )(.  
+
+)/ $ &! $"#         !( * 
+
+!( +$'$&*$,0 
+
+-*+ ,) +!&$(! +!&$(! ,) +!&$(! 
+
+)/ $ &! $"#         !( * 
+
+!( +$'$&*$,0 
+
+-*+ ,) +!&$(! +!&$(! ,) +!&$(! Figure 3: Pairwise Jaccard similarity of retained-channel sets on the CIFAR-10 dataset, where the top and bottom rows show ResNet-56 and ResNet-110, respectively. 
+
+110. The mean-similarity plots indicate that BSMF’s selections are generally less sim-ilar to those of the other criteria in the middle and deeper layers, while the trend in shallow layers varies between the two networks. This suggests that BSMF can retain channel sets that di ff er from those selected by conventional criteria, consistent with its factorized channel-scoring mechanism. However, the reasons for the layer-dependent di ff erences in similarity remain unclear and warrant further investigation. The ablations show higher mean accuracy with bi-sparse optimization than with factorization alone at the tested budget, while the retained-set comparisons reveal se-lection di ff erences from the evaluated criteria. BSMF’s key feature is the use of reg-ularized, channel-aligned coe ffi cient groups in a learned shared basis for importance scoring, directly linking sparse optimization to channel selection. 
+
+4.4. Discussion 
+
+This section provides a convergence analysis, examines how regularization orders and architectural constraints a ff ect pruning, and uses e ff ective weight distributions to relate factor sparsity to channel selection. 20 1 10 20 30 40 50 Shrink Iteration 34 36 38 40 42 Objective Function (a) CIFAR-10 on VGG-16 1 10 20 30 40 50 Shrink Iteration 18 19 20 21 Objective Function (b) CIFAR-10 on ResNet-56 1 10 20 30 40 50 Shrink Iteration 22 24 26 28 Objective Function       
+
+> (c) CIFAR-10 on ResNet-110 110 20 30 40 50 Shrink Iteration 145 150 155 Objective Function (d) ImageNet on ResNet-50 Figure 4: Convergence curves of BSMF on di ff erent models and datasets, where (a)-(d) show the objective function values.
+
+4.4.1. Convergence Analysis 
+
+Fig. 4(a)-(d) shows the objective values of problem (3) during Algorithm 1 for VGG-16, ResNet-56, and ResNet-110 on the CIFAR-10 dataset, and ResNet-50 on the ImageNet-1K dataset, respectively. Across all four settings, the objective decreases rapidly in the first few shrink iterations and then approaches a stable level, with only small subsequent changes. BSMF couples the row- and column-group penalties in Eq. (3) to regularize channel coe ffi cients and the shared basis, respectively. The observed stabilization provides numerical support for optimizing this coupled nonconvex formu-lation through alternating ADMM. 
+
+4.4.2. Sensitivity to Regularization Orders 
+
+We evaluate nine pairs ( p, q) ∈ { 0, 1/2, 2/3}2 for the regularization orders in Eq. (3) on ResNet-56 and ResNet-110 using the CIFAR-10 dataset. Fig. 5 reports the mean Top-1 accuracy over three random seeds. The results suggest selecting p and q jointly. For ResNet-110, q = 1/2 generally performs well, suggesting half-order regularization on the shared-basis side while considering several candidate orders on the coe ffi cient 21 p = 0 p = 1/2 p = 2/3 93.4 93.6 93.8 94.0 Top-1 Accuracy (%)   
+
+> 93.64 93.92 93.68 93.85 93.65 93.76 93.88 93.71 93.78
+> q = 0 q = 1/2 q = 2/3
+
+(a) ResNet-56 p = 0 p = 1/2 p = 2/3 93.8 94.0 94.2 94.4 Top-1 Accuracy (%)      
+
+> 94.22 94.11 94.21 94.35 94.28 94.32 94.27 94.20 94.21
+> q = 0 q = 1/2 q = 2/3
+
+(b) ResNet-110 Figure 5: Sensitivity to p and q on the CIFAR-10 dataset, where (a,b) show mean best-checkpoint Top-1 accuracy over three seeds for ResNet-56 and ResNet-110, respectively. 
+
+side. Here, p and q govern row sparsity in channel coe ffi cients and column sparsity in the shared basis, respectively. Overall, the mean accuracy ranges span 0.28 and 0.24 percentage points for ResNet-56 and ResNet-110, respectively, suggesting relative insensitivity to these orders within the tested range. However, the limited grid and small di ff erences between configurations require further evaluation with more seeds and combined consideration of regularization weights, factorization rank, and fine-tuning settings to determine preferred choices. Their applicability to other models also requires validation. 
+
+4.4.3. Channel Allocation and Deployment 
+
+Fig. 6 illustrates channel protection by layer function and pruning sensitivity [22]. VGG-16 (a) compresses earlier layers while preserving its final output width for the classifier, consistent with ThiNet-Tiny’s milder final-layer pruning [39]. ResNet-56 and 110 (b,c) retain block output widths for shortcut compatibility and protect the stem and Stage 1 against early information loss, with stronger protection at the entrances of Stages 2 and 3 for cross-scale transfer and at the end of Stage 3 for classifier inputs. ResNet-50 (d) prunes bottleneck interiors while retaining block outputs and projec-tion shortcuts, as in ThiNet [39]. These constraints preserve feature transfer, residual addition, and classification while concentrating compression on internal computation. Within these constraints, BSMF selects channels using coe ffi cient-row scores learned through bi-sparse shared filter modeling, then recombines the factors and physically removes channels to obtain a compact network with standard dense convolutions. 22 1 3 5 7 9 11 13 Layer Index 0200 400 Number of Channels  Original Pruned (a) VGG-16 1 5 10 15 20 27 BasicBlock Index 050 100 Number of Channels  Original Pruned (b) ResNet-56 1 10 20 30 40 54 BasicBlock Index 050 100 Number of Channels  Original Pruned 
+
+(c) ResNet-110 1 4 8 12 16 Bottleneck Index 01000 2000 3000 Number of Channels  Original Pruned (d) ResNet-50 Figure 6: Channel counts before and after pruning, where counts are shown per VGG-16 layer and summed over the main-branch convolutions of each ResNet block. 
+
+4.4.4. E ff ective Weight Distributions 
+
+Fig. 7 compares original weights (a)-(d) with e ff ective weights (e)-(h), defined for visualization as Weff ,l = diag( gl)Wrec ,l, where Wrec ,l contains dense filters after factor reconstruction and recovery, and gl,i = 0.05 + 0.95 esl,i uses the normalized A-row score in Eq. (24). Across all four architectures, e ff ective weights concentrate more strongly near zero, as illustrated in (a,e). Since each A row represents an output channel, score-based attenuation visualizes the learned coe ffi cient-row sparsity. Under structural con-straints, BSMF converts these scores into pruning masks, translating the sparse struc-ture learned through bi-sparse shared filter modeling into a channel-pruning strategy. 23 −0.1 0 0.1 Weight value 00.5 12Frequency                
+
+> ×10 4
+> (a) ResNet-56: original
+> −0.100.1 Weight value 0246Frequency
+> ×10 4
+> (b) ResNet-110: original
+> −0.100.1 Weight value 00.5 11.5 Frequency
+> ×10 6
+> (c) ResNet-50: original
+> −0.100.1 Weight value 0135Frequency
+> ×10 6
+> (d) VGG-16: original
+> −0.100.1 Weight value 00.4 0.8 1.2 Frequency
+> ×10 5
+> (e) ResNet-56: e ff ective
+> −0.100.1 Weight value 00.5 12Frequency
+> ×10 5
+> (f) ResNet-110: e ff ective
+> −0.100.1 Weight value 0234Frequency
+> ×10 6
+> (g) ResNet-50: e ff ective
+> −0.100.1 Weight value 00.4 0.8 1Frequency
+> ×10 7
+> (h) VGG-16: e ff ective Figure 7: Weight distributions, where (a)-(d) show original weights and (e)-(h) show e ff ective weights con-structed using normalized A-row scores.
+
+5. Conclusion 
+
+This paper proposes a novel structured channel pruning method called BSMF. By expressing convolutional filters as channel-aligned coe ffi cients over a shared basis and applying structured sparsity regularization terms to both factors, our BSMF assesses channel importance within a representation that captures relationships among filters. In algorithms, an e ffi cient alternating minimization strategy is designed based on the ADMM framework. Experiments on the CIFAR-10 and ImageNet-1K datasets demon-strate competitive classification accuracy with reduced FLOPs and parameter counts. These results confirm the significant potential of our proposed pruning model. Of course, there remain some limitations. On one hand, the compression stage requires a significant number of iterative computations, thus a faster and more e ffi cient algorithm should be developed. On the other hand, this work focuses exclusively on CNN-based image models and extending it to large language models would also be a meaningful direction. 24 Acknowledgments 
+
+This work was supported in part by the National Natural Science Foundation of China under Grants 62204044 and 12371306, the State Key Laboratory of Integrated Chips and Systems under Grant SKLICS-K202302, and the Shenzhen Nature Science Research Foundation Key Project under Grant ZDYJ20251211121303005. 
+
+References 
+
+[1] X. Zhao, L. Wang, Y. Zhang, X. Han, M. Deveci, M. Parmar, A review of con-volutional neural networks in computer vision, Artificial Intelligence Review 57 (2024) 99. [2] Z. Li, F. Liu, W. Yang, S. Peng, J. Zhou, A survey of convolutional neural net-works: Analysis, applications, and prospects, IEEE Transactions on Neural Net-works and Learning Systems 33 (2022) 6999–7019. [3] D. Liu, Y. Zhu, Z. Liu, Y. Liu, C. Han, J. Tian, R. Li, W. Yi, A survey of model compression techniques: Past, present, and future, Frontiers in Robotics and AI 12 (2025) 1518965. [4] F. M. A. Khan, M. Hallaq, H. Abou-Zeid, O. Erak, O. Waqar, S. A. Hassan, O. Alhussein, E. Hossain, Model compression for sustainable AI in xG wireless networks: Recent advances, challenges, and future directions, IEEE Communi-cations Surveys & Tutorials (2026). [5] F. Ji, X. Chen, R. Chu, B. Liu, Network slimming using Lp (p < 1) regularization, Pattern Recognition 167 (2025) 111711. [6] L. Wang, C. Zeng, M. Zhang, J. Wu, L. Nie, Domain aware post training quan-tization for vision transformers in deployment, Pattern Recognition 171 (2026) 112182. [7] T. Huang, S. You, F. Wang, C. Qian, C. Xu, DIST +: Knowledge distillation from a stronger adaptive teacher, IEEE Transactions on Pattern Analysis and Machine Intelligence 47 (2025) 5571–5585. 25 [8] M. Gabor, R. Zdunek, Reduced storage direct tensor ring decomposition for con-volutional neural networks compression, Neural Networks 193 (2026) 107994. [9] H. Cheng, M. Zhang, J. Q. Shi, A survey on deep neural network pruning: Taxon-omy, comparison, analysis, and recommendations, IEEE Transactions on Pattern Analysis and Machine Intelligence 46 (2024) 10558–10578. [10] J. Yan, W. Huang, L. Yin, W. Xie, Y. Zhao, Co-synthesizing multiple similar filters to enhance the feature diversity of pruned network, Pattern Recognition 179 (2026) 113948. [11] Y. He, L. Xiao, Structured pruning for deep convolutional neural networks: A sur-vey, IEEE Transactions on Pattern Analysis and Machine Intelligence 46 (2024) 2900–2919. [12] Y. Lian, P. Peng, K. Jiang, W. Xu, Cross-layer importance evaluation for neural network pruning, Neural Networks 179 (2024) 106496. [13] Y. Wang, S. Guo, J. Guo, J. Zhang, W. Zhang, C. Yan, Y. Zhang, Towards performance-maximizing neural network pruning via global channel attention, Neural Networks 171 (2024) 104–113. [14] Z. Zhang, C. Cao, F. Zheng, T. Sun, L. Zhao, GCPNet: Gradient-aware channel pruning network with bilateral coupled sampling strategy, Expert Systems with Applications 266 (2025) 126104. [15] M. Ma, T. Zhang, Z. Wang, Y. Wang, T. Du, W. Li, Global channel pruning with self-supervised mask learning, IEEE Transactions on Circuits and Systems for Video Technology 35 (2025) 2013–2025. [16] M. Shi, C. Liu, J. Jiao, Q. Ye, Self-supervised feature-gate coupling for dynamic network pruning, Pattern Recognition 154 (2024) 110594. [17] L. Yang, S. Gu, C. Shen, X. Zhao, Q. Hu, Soft independence guided filter pruning, Pattern Recognition 153 (2024) 110488. 26 [18] V. T. Pham, Y. Zniyed, T. P. Nguyen, E ffi cient tensor decomposition-based filter pruning, Neural Networks 178 (2024) 106393. [19] A. M. Shaikh, Y. Kang, A. Kumar, Y.-b. Zhao, Dynamic filter pruning via unified importance and redundancy, Information Sciences 729 (2026) 122845. [20] E. Chen, H. Wang, Z. Shi, W. Zhang, Channel pruning for convolutional neural networks using l0-norm constraints, Neurocomputing 636 (2025) 129925. [21] L. Gonzalez-Carabarin, I. A. M. Huijben, B. Veeling, A. Schmid, R. J. G. van Sloun, Dynamic probabilistic pruning: A general framework for hardware-constrained pruning at di ff erent granularities, IEEE Transactions on Neural Net-works and Learning Systems 35 (2024) 733–744. [22] H. Ye, B. Zhang, T. Chen, J. Fan, B. Wang, Performance-aware approximation of global channel pruning for multitask CNNs, IEEE Transactions on Pattern Analysis and Machine Intelligence 45 (2023) 10267–10284. [23] V. T. Pham, Y. Zniyed, T. P. Nguyen, Enhanced network compression through tensor decompositions and pruning, IEEE Transactions on Neural Networks and Learning Systems 36 (2025) 4358–4370. [24] M. Lin, R. Ji, Y. Wang, Y. Zhang, B. Zhang, Y. Tian, L. Shao, HRank: Filter prun-ing using high-rank feature map, in: 2020 IEEE /CVF Conference on Computer Vision and Pattern Recognition, IEEE, 2020, pp. 1526–1535. [25] Y. Sui, M. Yin, Y. Xie, H. Phan, S. Aliari Zonouz, B. Yuan, CHIP: CHan-nel independence-based pruning for compact neural networks, in: M. Ranzato, A. Beygelzimer, Y. Dauphin, P. Liang, J. W. Vaughan (Eds.), Advances in Neural Information Processing Systems, volume 34, Curran Associates, Inc., 2021, pp. 24604–24616. [26] S. Guo, L. Zhang, X. Zheng, Y. Wang, Y. Li, F. Chao, C. Wu, S. Zhang, R. Ji, Au-tomatic network pruning via Hilbert-Schmidt independence criterion lasso under information bottleneck principle, in: 2023 IEEE /CVF International Conference on Computer Vision, IEEE, 2023, pp. 17412–17423. 27 [27] V. T. Pham, Y. Zniyed, T. P. Nguyen, Singular values-driven automated filter pruning, Neural Networks 192 (2025) 107857. [28] G. Tian, Y. Sun, Y. Liu, X. Zeng, M. Wang, Y. Liu, J. Zhang, J. Chen, Adding before pruning: Sparse filter fusion for deep convolutional neural networks via auxiliary attention, IEEE Transactions on Neural Networks and Learning Systems 36 (2025) 3930–3942. [29] Y. Li, L. Wang, X. Tao, IPPKD: An iterative pruning method with prompt knowl-edge distillation, Pattern Recognition 180 (2026) 114640. [30] S. Lin, R. Ji, C. Yan, B. Zhang, L. Cao, Q. Ye, F. Huang, D. Doermann, To-wards optimal structured CNN pruning via generative adversarial learning, in: 2019 IEEE /CVF Conference on Computer Vision and Pattern Recognition, IEEE, 2019, pp. 2785–2794. [31] J. Zhang, S. Zhong, A. Ye, Z. Liu, S. Zhao, K. Zhou, L. Li, S.-H. Choi, R. Chen, X. Hu, S. Xu, V. Chaudhary, Flexible group count enables hassle-free struc-tured pruning, in: 2025 IEEE /CVF Conference on Computer Vision and Pattern Recognition, IEEE, 2025, pp. 4807–4818. [32] Y. Wu, Y. Lan, L. Zhang, Y. Xiang, Feature flow regularization: Improving struc-tured sparsity in deep neural networks, Neural Networks 161 (2023) 598–613. [33] V. Boža, V. Macko, Two sparse matrices are better than one: Sparsifying neu-ral networks with double sparse factorization, in: International Conference on Learning Representations, 2025. [34] Z. Li, F. Nie, J. Bian, D. Wu, X. Li, Sparse PCA via ℓ2,p-norm regularization for unsupervised feature selection, IEEE Transactions on Pattern Analysis and Machine Intelligence 45 (2023) 5322–5328. [35] J. Liu, X. Ju, X. Xiu, W. Liu, Bi-level unsupervised feature selection with ℓ2,0-norm, Pattern Recognition 181 (2027) 114687. 28 [36] X. Xiu, C. Huang, P. Shang, W. Liu, Bi-sparse unsupervised feature selection, IEEE Transactions on Image Processing 34 (2025) 7407–7421. [37] O. Russakovsky, J. Deng, H. Su, J. Krause, S. Satheesh, S. Ma, Z. Huang, A. Karpathy, A. Khosla, M. Bernstein, A. C. Berg, L. Fei-Fei, ImageNet large scale visual recognition challenge, International Journal of Computer Vision 115 (2015) 211–252. [38] K. He, X. Zhang, S. Ren, J. Sun, Deep residual learning for image recognition, in: 2016 IEEE Conference on Computer Vision and Pattern Recognition, IEEE, 2016, pp. 770–778. [39] J.-H. Luo, H. Zhang, H.-Y. Zhou, C.-W. Xie, J. Wu, W. Lin, ThiNet: Pruning CNN filters for a thinner net, IEEE Transactions on Pattern Analysis and Machine Intelligence 41 (2019) 2525–2538. 29

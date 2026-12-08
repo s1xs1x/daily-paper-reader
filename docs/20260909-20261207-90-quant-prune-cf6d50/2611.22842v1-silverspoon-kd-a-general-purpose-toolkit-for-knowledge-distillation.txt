@@ -1,0 +1,1265 @@
+Title: SilverSpoon-KD: A General-Purpose Toolkit for Knowledge Distillation
+
+URL Source: https://arxiv.org/pdf/2611.22842v1
+
+Published Time: Wed, 18 Nov 2026 03:14:36 GMT
+
+Number of Pages: 28
+
+Markdown Content:
+# SilverSpoon-KD: A General-Purpose Toolkit for Knowledge Distillation 
+
+Xaver R. Davey 
+
+KTH Royal Institute of Technology Stockholm, Sweden 
+
+xrdavey@kth.se 
+
+David Broman 
+
+KTH Royal Institute of Technology Stockholm, Sweden 
+
+dbro@kth.se 
+
+## Abstract 
+
+Knowledge distillation transfers deep learning representations from a teacher model to a student model, typically reducing model size or inference cost. How-ever, knowledge distillation tooling has not kept pace with the breadth of research methods: existing toolkits typically support only a limited subset of techniques and use cases. We present SilverSpoon-KD, an open-source PyTorch toolkit that unifies different distillation paradigms and architectural relationships across workloads and applications behind a single API. Moreover, SilverSpoon-KD of-fers the first general-purpose blockwise knowledge distillation implementation with unique scalability features. We validate its versatility across vision, masked language model, and causal language models on tasks spanning homogeneous, heterogeneous, and quantization distillation across paradigms. We also evaluate SilverSpoon-KD by comparing its performance—including throughput and GPU memory usage—with existing toolkits. Despite extensive support for convenience, metric calculation, and tracking, we have found SilverSpoon-KD’s performance to be on par with or better than existing toolkits. 
+
+## 1 Introduction 
+
+Knowledge distillation (KD) [1] is a family of techniques for transferring learned representations from a teacher model (the trained source) to a student model (the target being trained, typically smaller), primarily to reduce inference cost (Figure 1a). KD workflows vary along three largely orthogonal axes (Figure 1b–d): the workload (general task or training objective), the architectural relationship between teacher and student, and the distillation paradigm (how signals flow from teacher to student). Architectural relationships span homogeneous compression (same architecture family, smaller student) [2, 3], heterogeneous transfer (different architecture families with distinct internal operations) [4, 5], quantization-based distillation [6], and self-distillation [7, 8]. These techniques are central to deploying large models at scale, with successes spanning compressed CNN image classifiers [9], encoder language models like DistilBERT [2], and the distillation of modern LLMs [10]. The paradigm axis comprises four families. Response-based KD is the most fundamental approach, matching the teacher’s output distribution [1]. By contrast, feature-based KD aligns intermediate representations either through holistic KD 1[11] or blockwise KD [12], with isolated student blocks trained with teacher-forced inputs. Finally, relation-based KD [13] matches inter-sample relation-ships and can compose orthogonally with any of the other paradigms. Despite the breadth and maturity of KD research, tooling has arguably not kept pace: response-based KD is well-served, but feature-based KD demands capturing intermediate tensors that vary 
+
+> 1We introduce “holistic KD” to name the previously implicit end-to-end default, distinguishing it from blockwise KD. Preprint. arXiv:2611.22842v1 [cs.LG] 17 Nov 2026
+
+(a) What KD does 
+
+> Teacher
+> (inference, larger)
+> Student
+> (trained, smaller)
+> knowledge
+> transferred via logits, intermediate features, or sample relations
+
+(b) Workloads 
+
+> Vision Masked LM Causal LM Others
+
+· · · 
+
+(c) Architectural relationships          
+
+> Homogeneous same arch. family Heterogeneous different arch. family
+> Quantization lower precision Self-distillation teacher ≈student FP32 INT8 self
+
+(d) Distillation paradigms 
+
+ResKD 
+
+> Response-based
+> FeatKD (feature-based)
+
+HKD 
+
+> Holistic (end-to-end)
+
+BKD 
+
+> Blockwise (independent)
+
+RelKD     
+
+> Relation-based
+> logits
+> output distribution only (no intermediate access)
+> features logits
+> bp
+> full student forward; one backward through whole chain
+> features logits
+> bp
+> detached teacher-forced inputs; independent per-block backward
+> x1x2
+> d(T) d(S)
+> match
+> match relationships between samples ;
+> can compose with previous
+
+Figure 1: Knowledge distillation at a glance. KD spans diverse workloads, architectural rela-tionships, and paradigms; existing tooling covers narrow slices of this combinatorial space, moti-vating a general-purpose toolkit. Panel (d) shows the four paradigms used throughout the paper: response-based (ResKD), feature-based (FeatKD), holistic (HKD), blockwise (BKD), and relation-based (RelKD). significantly across architectures, often forcing researchers to build custom pipelines per project. A few dedicated toolkits support only holistic KD, and to our knowledge, no existing toolkit facilitates blockwise KD out of the box. KD tools have also lagged behind the broader deep learning ecosys-tem: the community increasingly expects scalable training infrastructure with built-in evaluation, logging, and multi-device support—as exemplified by Hugging Face’s Transformers [14]. However, current KD tooling often lacks these engineering conveniences. This paper presents SilverSpoon-KD 2, a toolkit designed to be a comprehensive solution for KD. Our key contributions are: • Multi-workload, multi-architecture, multi-paradigm coverage in one API : SilverSpoon-KD supports key workloads (vision, masked LM, causal LM), all architectural relationships, and all four KD paradigms behind a single API. A general-purpose abstraction is a non-trivial contribu-tion (removing hard-coded assumptions while keeping the API ergonomic). • First general-purpose blockwise KD implementation : To our knowledge, SilverSpoon-KD is the first open-source toolkit to provide a general abstraction for blockwise KD. Prior implemen-tations have been narrowly scoped and tied to specific use-cases, leaving users to build custom pipelines. • Practical engineering breadth with measured performance gains : SilverSpoon-KD interoper-ates with PyTorch [15], the HuggingFace Trainer, and the standard parallelism stack (DDP, FSDP, DeepSpeed). It offers flexible teacher placement, automatic teacher–student dimension matching via projectors, asynchronous teacher–student CUDA streams, and built-in evaluation. The result-ing throughput and memory gains over existing toolkits are modest but consistently present across all three workloads; they accrue primarily from the sum of many parts rather than from any single optimization, which is notable given SilverSpoon-KD’s broader feature surface. 
+
+## 2 Related Work 
+
+Several open-source toolkits provide varying degrees of support for KD, though none currently offer the combination of workload, architecture coverage, paradigm breadth, and scalability features that 
+
+> 2
+
+SilverSpoon-KD’s source code: https://github.com/silverspoon-dev/silverspoon-kd 
+
+2Table 1: Feature comparison of knowledge distillation toolkits. SilverSpoon-KD provides the broadest feature surface across the five compared toolkits, including the only general-purpose block-wise KD implementation and FSDP-sharded teacher placement.                                                               
+
+> Feature SilverSpoon-KD torchdistill TextBrewer torchtune DistillKit EasyDistill
+> Distillation paradigms
+> Response-based KD ✓✓✓✓✓✓
+> Holistic feature KD ✓✓✓✓
+> Blockwise feature KD ✓
+> Relation-based KD ✓✓
+> Workload support
+> Encoder NLP (BERT, etc.) ✓✓✓
+> Decoder LLM (GPT-2, Qwen, etc.) ✓✓§✓✓✓
+> Vision (CNN, ViT) ✓✓
+> Training features
+> Auto dimension projectors ✓✓
+> Sub-module alignment (e.g. attention) ✓✓
+> Cross-architecture distillation ✓✓
+> Quantization-aware training ✓∗✓
+> Multi-teacher distillation ✓✓
+> Teacher output caching ✓✓✓
+> Built-in evaluation ✓✓✓
+> Scalability
+> DDP (student) ✓✓✓✓
+> FSDP (student) ✓✓
+> DeepSpeed (student) ✓✓✓
+> FSDP sharding (teacher) ✓✓
+> Pipeline / tensor parallel (teacher) ✓
+> Split-GPU placement (teacher) ✓
+> Chunked KD losses ✓✓
+> Fused kernel KD losses ✓
+> ∗SilverSpoon-KD’s quantization-aware training (QAT) support is via external model preparation, not via built-in QAT recipes; see Appendix C.8. §TextBrewer is documented for encoder NLP only, but response-based KD/holistic KD on decoder LLMs work empirically through its generic distiller.
+
+SilverSpoon-KD targets (see Table 1). The table records which features each toolkit supports, not how well each is implemented; performance benchmarks in §4.3 address the latter. 
+
+General-purpose KD toolkits. The five toolkits in Table 1 are the most directly comparable general-purpose KD libraries. torchdistill [16] is the broadest method library but does not target causal Large Language Models (LLMs) or blockwise training; TextBrewer [17] specializes in holis-tic KD for encoder NLP, with feature alignment restricted to higher-level module outputs; torchtune 
+
+[18] and DistillKit [19] target decoder LLMs, the latter adding hidden-state matching with auto-matic projectors and logit-compressed teacher caching; and EasyDistill [20] emphasizes black-box pipelines (training on teacher-generated text) alongside multi-teacher aggregation and logit caching. 
+
+Adjacent toolkits. Several other toolkits are in an adjacent KD space rather than competing as general-purpose KD toolkits, and so are noted here but excluded from Table 1. RepDistiller [21] is a research benchmark, not a toolkit: it bundles 12 vision KD methods under shared infrastructure for reproducibility studies rather than as a substrate for building new pipelines, and its repository has been unmaintained for years. The other three are broader model-compression libraries that treat limited KD methods as one technique among several. KD-Lib [22] bundles vision KD with pruning (removing redundant weights or neurons), quantization, and integrated hyperparameter tuning, with no decoder LLM or blockwise KD support. NVIDIA ModelOpt [23] integrates LLM logit distilla-tion into NeMo alongside quantization and pruning. Finally, Intel Neural Compressor [24] bundles KD with broader compression across PyTorch and TensorFlow. All three of the latter prioritize de-3ployment optimization over KD methodology breadth, so a feature-by-feature comparison against SilverSpoon-KD’s KD-focused surface would mostly measure scope rather than capability. 
+
+Blockwise Knowledge Distillation. Blockwise KD trains student blocks in isolation against cor-responding teacher blocks, decomposing a difficult end-to-end optimization problem into simpler per-block regression tasks. Wang et al. [12] and Koratana et al. [25] introduced the sequential and isolated per-block formulations; Blakeney et al. [26] and Jang et al. [27] extended these to parallel and pipelined variants; Shen et al. [28] explored progressive network grafting; and Kao et al. [29] and Yu et al. [30] addressed inter-block optimization entanglement and feature-level decoupling. Despite this active research, existing blockwise KD implementations remain tightly coupled to spe-cific experimental setups; SilverSpoon-KD aims to provide a general-purpose blockwise KD toolkit that can accommodate these diverse strategies. 
+
+## 3 System Design and Usage 
+
+We first cover SilverSpoon-KD’s internal architecture (§3.1) and then its programmatic API (§3.2). 
+
+3.1 Design 
+
+SilverSpoon-KD is built on top of the HuggingFace Trainer, which lets the distiller inherit general-purpose deep learning boilerplate while adding KD-specific logic. Figure 2a traces the distiller’s training-step call flow, with nodes color-coded by provenance. The KD-specific surface area is intended to be concentrated to leverage the general training logic provided by Hugging Face. Beyond this scaffolding, three components enable effective KD, each described in turn below. 
+
+(1) Alignments (Figure 2b) map which student modules learn from which teacher modules. SilverSpoon-KD attaches forward hooks that record module inputs and outputs without modifying the underlying models, and a pairing API (module-name list or regex, if more convenient) targets any granularity—whole layers or embedded sub-modules—even across heterogeneous teacher–student naming. (2) Parallelism (Figure 2c) places teacher and student under selectable, independent regimes across devices and uses separate CUDA streams so their forward passes overlap; this works because the two forwards have no data dependency until the loss step. (3) Auto-projectors (Figure 2d) detect teacher–student hidden-dimension mismatches at alignment time and auto-build learnable projectors trained jointly with the student. Among compared toolkits, this combination of arbitrary-granularity alignment and overlapping multi-placement teacher–student forwards is, to our knowledge, unique; DistillKit is the only other compared toolkit with automatic projectors. The load-bearing distinction between holistic and blockwise feature-based KD is whether each stu-dent block receives the previous student block’s output (full end-to-end student forward pass; se-quential gradients) or a detached teacher-forced input (per-block-independent gradients; lower peak memory; parallelizable across alignments). Appendix A visualizes the gradient-flow topologies. 
+
+3.2 Usage 
+
+In contrast to most general-purpose KD toolkits (torchdistill, torchtune, DistillKit, EasyDistill), which expose their main entry point as a YAML or JSON configuration schema, SilverSpoon-KD’s API is intentionally programmatic Python. This keeps integration with bespoke training code direct. Users can embed a distiller inside an existing HuggingFace Trainer workflow, mix in custom call-backs or evaluation hooks, and avoid being locked into a fixed configuration format. The algorithmic difference between paradigms is hidden behind a single class swap (Figure 3): the same alignment objects, training arguments, dataset, and teacher/student models flow into either feature-based dis-tiller, and response-based KD drops the alignments entirely. Paradigm-specific options are surfaced transparently through each constructor. More information is available in the online documentation. 3
+
+4(a) Training Flow 
+
+(b) Alignment mechanism (c) Parallelism (d) Auto-projectors 
+
+from pretrained() create alignments() init () create optimizer() training step() compute dist loss() backward() optimizer.step() log() evaluate() save checkpoint() . . . 
+
+modules=r"layers \.\d+ $"
+
+> user-supplied pattern
+
+Teacher (frozen) 
+
+embed 
+
+layers.0 layers.1 layers.2 
+
+head 
+
+Student 
+
+embed 
+
+layers.0 layers.1 layers.2 
+
+head 
+
+captured pair 
+
+teacher activation 
+
+dT
+
+student activation dS
+
+dT̸ = dS detected 
+
+Linear ( dS → dT )
+
+projected student dT
+
+loss fn 
+
+> teacher placement="sharded" fsdp="full shard"
+
+GPU 0 GPU 1 
+
+T shard 0 T shard 1 S shard 0 S shard 1 
+
+Forward (independent streams) 
+
+> teacher fwd student fwd
+> overlap
+
+Figure 2: SilverSpoon-KD design overview. (a) Training-flow spine, methods color-coded by provenance ( inherited , added , extended ). (b) Regex/list alignment hooks bind teacher–student modules. (c) Independent placement overlaps teacher/student forwards on disjoint GPUs. (d) Auto-projectors bridge hidden-dim mismatches. 
+
+Response-based KD 
+
+# Logit matching only 
+
+distiller = ResponseBasedDistiller( teacher_model=teacher, student_model=student, soft_loss_fn=kl_divergence_loss( temperature=4.0, ), train_dataset=ds, args=TrainingArguments(alpha=0.5), )distiller.train() 
+
+Holistic KD 
+
+# Hook layers + lm_head (final logits) 
+
+alignments = create_alignments( teacher, student, modules=r"^(layers\.\d+|lm_head) $", )for i, a in enumerate(alignments): a.loss_weight = i + 1 distiller = HolisticDistiller( teacher_model=teacher, alignments=alignments, train_dataset=ds, args=TrainingArguments(), )distiller.train() 
+
+Blockwise KD 
+
+# Hook all transformer layers 
+
+alignments = create_alignments( teacher, student, modules=r"^layers\.\d+ $", )distiller = BlockwiseDistiller( teacher_model=teacher, alignments=alignments, train_dataset=ds, args=TrainingArguments(), )distiller.train() 
+
+Figure 3: KD paradigms via class swap. Switching between KD paradigms merely requires swap-ping the distiller class; alignments, training arguments, and dataset flow into all three. teacher ,
+
+student , and train dataset=ds assumed loaded; configurations are illustrative. 5Workload Teacher Student(s) Architecture Relation Paradigms Stages RQ                                                                
+
+> §C.1 VGG Compression CNN VGG-16 VGG-16-DS Homogeneous Res H B ✓1, 2 §C.2 VGG Relational KD CNN ResNet-50 VGG-11-BN Heterogeneous Res H Rel —1§C.3 BERT Pre-Training Lang / Enc. BERT-base T6, T4-tiny Homogeneous Res H B —1, 2 §C.4 BERT Downstream Lang / Enc. BERT-base T6, T4-tiny Homogeneous H B —1, 2 §C.5 GPT-2 Compression Lang / Dec. GPT-2 small GPT-2 96M Homogeneous Res H B ✓1, 2 §C.6 Cross-Architecture Lang / Dec. GPT-2 small DSV3 96M Heterogeneous Res H B ✓1§C.7 GPT-2 Attn. Linear. Lang / Dec. GPT-2 small LoLCATs Heterogeneous Res H B ✓1, 2 §C.8 Qwen3 Quantization Lang / LLM Qwen3-1.7B INT4/5/6 Quantization Res H B —1, 2 §4.3 Toolkit Bench. mixed mixed mixed mixed Res H B —3
+
+Figure 4: Experimental coverage matrix. The eight distillation-quality experiments above the dashed line span vision, encoder LM, and decoder LM workloads under homogeneous, hetero-geneous, and quantization-based settings, exercising all four paradigms; the toolkit-performance benchmark below the line tests SilverSpoon-KD against four peers under matched workloads. Pills:  
+
+> Res
+
+response-based, H holistic, B blockwise, Rel relation-based KD. 
+
+## 4 Experiments 
+
+We evaluate SilverSpoon-KD across eight distillation-quality experiments and a ninth experiment benchmarking throughput and peak memory against four existing KD libraries. Figure 4 summa-rizes the axes each experiment stresses and the SilverSpoon-KD capabilities it exercises; full per-experiment results are in Appendix C. 
+
+4.1 Experimental Setup 
+
+This experimental program addresses three research questions tied to the contributions in the intro-duction: ( RQ1 ) Does the unified API support non-trivial distillation across workloads, architectures, and paradigms? ( RQ2 ) Does SilverSpoon-KD’s blockwise KD implementation deliver useful results across compression regimes, including in multi-stage runs? ( RQ3 ) Does the toolkit’s engineering breadth translate into measured throughput and memory gains over existing libraries? Figure 4’s rightmost column flags which experiments speak to each question. The eight distillation-quality experiments are positioned as workflow demonstrations rather than method-novelty studies: each follows a published recipe or typical KD setup, exercising the toolkit end-to-end through the same unified API to verify that it faithfully covers the workload– architecture–paradigm matrix of Figure 4, with head-to-head comparisons against established toolk-its or reference papers where possible. Most experiments were conducted on NVIDIA A40 GPUs (48GB) from the Alvis cluster at Chalmers University of Technology in Gothenburg, Sweden; the exception is §4.3, where short, hard-to-compute-saturate runs used NVIDIA A100s (40GB). Taken together, these experiments re-quired approximately 2 000 GPU hours. Given the breadth of the workload, architecture, paradigm, and placement matrix, each reported configuration is a single-seed run, with per-experiment system metrics (peak memory, steps/s, wall time) reported alongside accuracy in Appendix C. All the experiment code used for this paper can be found in a GitHub repository. 4
+
+> 3
+
+SilverSpoon-KD’s online documentation: https://kd.silverspoon.dev 
+
+> 4
+
+SilverSpoon-KD’s experiments repository: https://github.com/silverspoon-dev/ silverspoon-kd-paper-experiments 
+
+64.2 Distillation-Quality Results 
+
+Figure 5 summarizes the headline metric for each of the eight distillation-quality experiments. Full per-run results are reported in Appendix C.      
+
+> 020 40 60 80 100
+> Teacher Baseline BKD ResKD BKD →FT BKD →HKD BKD →ResKD
+> 87 .26 82 .69 72 .49 84 .35 88 .92 87 .97 90 .42
+> CIFAR-10 Test Acc. (%)
+
+[1] VGG Compression       
+
+> 020 40 60 80 100
+> Teacher Baseline ResKD ( T=16 )HKD (MSE) RelKD dist RelKD angle RelKD d+a
+> 77 .81 65 .16 73 .65 72 .78 70 .471 .01 71 .61
+> CIFAR-100 Test Acc. (%)
+
+[2] VGG Relational KD      
+
+> 020 40 60 80 100
+> Teacher T6 Baseline T6 BKD T6 HKD T6 ResKD T4 Baseline T4 BKD T4 HKD T4 ResKD
+> 83 .59 77 .29 79 .13 80 .33 79 .01 66 .92 66 .170 .44 67 .83
+> MNLI Acc. (%)
+
+[3] BERT Pre-Training       
+
+> 020 40 60 80 100
+> Teacher T6 Baseline T6 TextBrewer T6 HKD →FT T4 Baseline T4 TextBrewer T4 HKD →FT T4 BKD →FT
+> 83 .59 78 .47 80 .09 83 .47 31 .82 81 .280 .87 66 .01
+> MNLI-m Acc. (%)
+
+[4] BERT Downstream     
+
+> 010 20 30 40
+> Teacher Baseline BKD HKD ResKD BKD →HKD BKD →HKD →LoRA
+> 32 .56 15 .25 017 .74 6.48 16 .919 .56
+> LAMBADA Acc. (%)
+
+[5] GPT-2 Compression     
+
+> 010 20 30 40
+> Teacher Baseline HKD ResKD HKD →FT ResKD →FT
+> 32 .56 16 .34 0.87 6.02 15 .06 14 .96
+> LAMBADA Acc. (%)
+
+[6] Cross-Architecture     
+
+> 010 20 30 40
+> Teacher Baseline BKD HKD BKD →HKD ResKD BKD →ResKD BKD →FT
+> 32 .56 30 .55 30 .89 30 .91 30 .86 30 .95 30 .95 31 .05
+> LAMBADA Acc. (%)
+
+[7] GPT-2 Linearization      
+
+> 020 40 60 80 100
+> bf16 ceiling INT4 PTQ INT4 QAT INT4+BKD INT4+HKD INT4+ResKD
+> 55 .55 40 .71 41 .542 .67 48 .26 43 .75
+> MMLU Acc. (%)
+
+[8] Qwen3 INT4 QAT 
+
+Figure 5: Per-experiment results summary. Colored bars are SilverSpoon-KD runs: single-stage bars use paradigm colors ( BKD , HKD , ResKD , RelKD ), and multi-stage chains use green, with the chain (e.g., BKD →HKD →LoRA) shown in the row label. Gray bars are reference points (not SilverSpoon-KD): teacher (dark), no-distillation student baseline (light), and external comparison from a competing toolkit or reference paper (medium). FT = full fine-tuning; LoRA = low-rank adapters, base frozen. 
+
+Vision (Figure 5, panels 1–2). VGG Compression (Appendix C.1) replicates Wang et al. [12] by distilling VGG-16 into a depthwise-separable VGG-16-DS on CIFAR-10 [31]; the BKD → ResKD pipeline reaches 90.42% (vs. teacher 87.26%, baseline 82.69%), with auto-projectors handling channel-dimension mismatches transparently. This demonstrates that the block abstraction gen-eralizes to convolutional networks. VGG Relational KD (Appendix C.2) replicates Park et al. [13] (ResNet-50 → VGG-11-BN on CIFAR-100), exercising SilverSpoon-KD’s pluggable loss-function architecture: ResKD leads at 73.65% and the relation-based variants (distance, angle, dis-tance+angle) span 70.40–71.61%, all reachable through configuration-only changes. 
+
+BERT (Figure 5, panels 3–4). BERT Pre-Training (Appendix C.3) distills BERT-base into bert T6 ( ≈59% of teacher params) and bert T4 tiny ( ≈13% ) on Dolma; HKD wins at both com-pression levels but the gap widens dramatically with aggressiveness—the three paradigms clus-7ter within ≈1.3 percentage points (pp) at T6 (HKD +3.04pp MNLI [32]) and fan out to a 5.2pp spread at T4-tiny, where HKD remains strongest (+3.52pp) while BKD turns actively harmful, ex-posing a compression–paradigm interaction that the unified class-swap API made cheap to surface. BERT Downstream (Appendix C.4) compares against TextBrewer on its own MNLI benchmark: HKD → fine-tune (FT) matches BERT-base within 0.12pp on T6 and beats TextBrewer by 3.38pp. 
+
+Decoder LLM, compression and transfer (Figure 5, panels 5–6). GPT-2 Compression (Ap-pendix C.5) aggressively shrinks an already-small 124M GPT-2 ( n inner 3,072 → 1,536, a 50% MLP-width reduction); standalone BKD diverges to perplexity (PPL) 245,281, but the three-stage BKD → HKD → LoRA pipeline rescues it (PPL 93.39, +28% LAMBADA [33] over baseline). Cross-Architecture (Appendix C.6) distills GPT-2 → DeepSeek-V3 across multi-head attention (MHA) vs. MLA, learned vs. RoPE, and GELU vs. SiLU; BKD was not feasible because per-block teacher-forced inputs land in a representation the student’s blocks cannot consume. The teacher– student performance gap is notable, drawing a practical limit on how heterogeneous KD can be. 
+
+Decoder LLM, capability showcases (Figure 5, panels 7–8). GPT-2 Attention Linearization (Appendix C.7) exercises a unique SilverSpoon-KD capability— granular sub-module targeting ,where Blockwise Knowledge Distillation (BKD) aligns only the attention mechanism within each layer rather than the full layer output; BKD → FT (PPL 52.01) is the only configuration that beats the LoLCATs [34] no-KD floor of 53.49, and the experiment shows that comparable toolkits would require manual hook plumbing for this configuration. Qwen3 INT4 QAT (Appendix C.8) distills Qwen3-1.7B into a simulated quantized student: at INT4, HKD lifts MMLU [35] by 6.76pp toward the bf16 ceiling and delivers the lowest perplexity, ResKD edges out perplexity at INT5, and BKD provides distillation at zero memory overhead vs. QAT alone. 
+
+4.3 Toolkit Benchmarking 
+
+We benchmark SilverSpoon-KD against four comparison toolkits on a featured use case of each: torchdistill (vision, response-based), TextBrewer (encoder NLP, response-based and holistic), torch-tune (decoder LLM, response-based+LoRA), and DistillKit (decoder LLM, holistic), matching each toolkit’s default setup as closely as possible; full per-toolkit configurations and additional placement sweeps are in Appendix C.9. The other toolkits in Table 1 are excluded for methodological reasons: EasyDistill’s pre-cached-teacher pipeline is incommensurable with our live-teacher comparison, and KD-Lib and RepDistiller target vision only. Table 2: Head-to-head toolkit benchmark (fixed batch size, single GPU unless noted). SilverSpoon-KD wins peak memory in all 5 settings and wall time in 3/5. ∆ columns are SilverSpoon-KD relative to comparison; negative is better. Bold = winner per metric.                                                                         
+
+> Setting Toolkit Wall (s) Tput (samp/s) Peak Mem (MB) ∆Wall ∆Mem
+> ResNet-50 →ResNet-18 / ImageNet (vision, Response-Based Knowledge Distillation (ResKD), DDP ×2)
+> torchdistill 232.0 551.7 1 341 ——SilverSpoon-KD 219.6 582.8 1 014 −5.3% −24 .4%
+> BERT-base →T6 / MNLI (encoder NLP, ResKD, DDP ×2)
+> TextBrewer 130.1 491.8 2 758 ——SilverSpoon-KD 124.5 514.1 2 747 −4.3% −0.4%
+> BERT-base →T6 / MNLI (encoder NLP, Holistic Knowledge Distillation (HKD))
+> TextBrewer (default) 425.5 300.8 6 360 ——SilverSpoon-KD 449.6 284.7 6 356 +5 .7% −0.1%
+> Qwen3-4B →0.6B / Dolma (decoder LLM, HKD, bf16)
+> DistillKit (gradient ckpt) 294.4 3.4 23 992 ——SilverSpoon-KD (Liger fused) 288.6 3.5 20 750 −2.0% −13 .5%
+> Qwen3-4B →0.6B / Dolma (decoder LLM, ResKD+LoRA, bf16)
+> torchtune 639.1 3.1 23 090 ——SilverSpoon-KD 675.3 3.0 19 609 +5 .7% −15 .1%
+
+SilverSpoon-KD is within ±6% wall time of every comparison toolkit while using less GPU memory in all four (13–24.4% reductions). The capability frontier (Table 3) sweeps teacher size on 2 ×A100: at modest scales (Qwen3-4B, 8B) all toolkits achieve comparable throughput, but at Qwen3-14B 8Table 3: Capability frontier as teacher size grows on 2 ×A100 ( ∼40 GB per-GPU), Qwen3-0.6B student, seq=1024. SilverSpoon-KD is the only setup that scales to Qwen3-14B with batch > 1; DistillKit OOM s at 14B. Bold = best per metric per teacher.                                 
+
+> Teacher Toolkit Batch Tput (tok/s) Peak Mem (MB) Qwen3-4B (8 GB) DistillKit 415 184 37 967 TextBrewer 515 786 35 510
+> SilverSpoon-KD 614 700 37 333 Qwen3-8B (16 GB) DistillKit 211 161 33 027
+> TextBrewer 311 514 34 119 SilverSpoon-KD 49 975 34 842 Qwen3-14B (28 GB) DistillKit OOM
+> TextBrewer 16 217 37 379
+> SilverSpoon-KD 36 812 37 397
+
+(28 GB bf16 weights), DistillKit fails to fit and TextBrewer collapses to bs=1, while SilverSpoon-KD’s FSDP-sharded teacher halves the per-GPU teacher footprint, fits 3 × TextBrewer’s batch, and overtakes both on tokens/sec. 
+
+4.4 Discussion 
+
+Three cross-workload patterns emerge. First, multi-stage chaining wins consistently: essentially every workload’s headline result comes from a chain (BKD → ResKD on VGG, HKD → FT on BERT, BKD → HKD → LoRA on GPT-2), making SilverSpoon-KD’s easy setup a key composition mechanism rather than mere convenience. Second, paradigm–setting interactions emerge cheaply: BKD’s role shifts from competitive at mild BERT compression to actively harmful at aggressive compression, and which paradigm wins partitions across three axes under Qwen3 INT4 QAT, both surfaced through class-swap rather than re-implementation. Finally, the toolkit recovers workflows where distillation alone fails: standalone-BKD divergence on GPT-2 is rescued by chaining, and attention-linearization PPL inflation by granular sub-module targeting plus a fine-tune. Together with §4.3, these address RQ1 –RQ3 of §4. 
+
+## 5 Limitations and Conclusion 
+
+SilverSpoon-KD assumes white-box access to the teacher—its hidden states and logits, computed live during student training—which rules out black-box regimes (where the student trains on teacher-generated text without logits) [36] and cached white-box pipelines that pre-compute teacher outputs offline; a run also currently trains a single student against a single teacher. QAT is supported via externally prepared quantized models, with native per-block precision reserved for future work. Methodological observations the evaluation surfaces (e.g., BKD → HKD pipelines recovering from standalone-blockwise divergence on autoregressive LLMs) open natural directions for focused study. Other promising extensions include heterogeneous teacher–student hardware, multi-teacher distil-lation, black-box pipelines for closed-weight teachers [20], teacher-output caching with logit com-pression, and a declarative (YAML/JSON) configuration layer. SilverSpoon-KD unifies four KD paradigms behind a single API and provides, to our knowledge, the first general-purpose blockwise KD; with FSDP-sharded teacher placement, it fits 14B-parameter teachers on 2 ×A100 where compared toolkits run out of memory. The unified API also made several methodological observations cheap to surface: multi-stage chaining produced essentially every headline result; paradigm–setting interactions partitioned cleanly across compression and quantization regimes; and standalone-blockwise divergence on autoregressive LLMs was rescued by chaining—each obtained through configuration rather than re-implementation. SilverSpoon-KD enables systematic paradigm comparison that would otherwise require bespoke pipelines. 9Acknowledgments and Disclosure of Funding 
+
+We thank Oscar Eriksson, Shubhra Mishra, Martin Orrje, Viktor Palmkvist, and John Wikman for insightful discussions that informed this work. This project was partially supported by the Digital Futures Research Center and by the Swedish Research Council (Vetenskapsr˚ adet, grant no. 2024-05043). The computations were enabled by resources provided by the National Academic Infrastructure for Supercomputing in Sweden (NAISS), partially funded by the Swedish Research Council through grant agreement no. 2022-06725. 
+
+## References 
+
+[1] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the knowledge in a neural network. 
+
+arXiv preprint arXiv:1503.02531 , 2015. [2] Victor Sanh, Lysandre Debut, Julien Chaumond, and Thomas Wolf. Distilbert, a distilled version of bert: smaller, faster, cheaper and lighter. arXiv preprint arXiv:1910.01108 , 2019. [3] Xiaoqi Jiao, Yichun Yin, Lifeng Shang, Xin Jiang, Xiao Chen, Linlin Li, Fang Wang, and Qun Liu. Tinybert: Distilling bert for natural language understanding. In Findings of the association for computational linguistics: EMNLP 2020 , pages 4163–4174, 2020. [4] Zhiwei Hao, Jianyuan Guo, Kai Han, Yehui Tang, Han Hu, Yunhe Wang, and Chang Xu. One-for-all: Bridge the gap between heterogeneous architectures in knowledge distillation. 
+
+Advances in Neural Information Processing Systems , 36:79570–79582, 2023. [5] Jhe-Hao Lin, Yi Yao, Chan-Feng Hsu, Hongxia Xie, Hong-Han Shuai, and Wen-Huang Cheng. Feature-based one-for-all: A universal framework for heterogeneous knowledge distillation. 
+
+arXiv e-prints , pages arXiv–2501, 2025. [6] Antonio Polino, Razvan Pascanu, and Dan Alistarh. Model compression via distillation and quantization. arXiv preprint arXiv:1802.05668 , 2018. [7] Tommaso Furlanello, Zachary Lipton, Michael Tschannen, Laurent Itti, and Anima Anand-kumar. Born again neural networks. In International conference on machine learning , pages 1607–1616. PMLR, 2018. [8] Linfeng Zhang, Jiebo Song, Anni Gao, Jingwei Chen, Chenglong Bao, and Kaisheng Ma. Be your own teacher: Improve the performance of convolutional neural networks via self distil-lation. In Proceedings of the IEEE/CVF international conference on computer vision , pages 3713–3722, 2019. [9] Lucas Beyer, Xiaohua Zhai, Am´ elie Royer, Larisa Markeeva, Rohan Anil, and Alexander Kolesnikov. Knowledge distillation: A good teacher is patient and consistent. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 10925–10934, 2022. [10] Dan Busbridge, Amitis Shidani, Floris Weers, Jason Ramapuram, Etai Littwin, and Russ Webb. Distillation scaling laws. arXiv preprint arXiv:2502.08606 , 2025. [11] Adriana Romero, Nicolas Ballas, Samira Ebrahimi Kahou, Antoine Chassang, Carlo Gatta, and Yoshua Bengio. Fitnets: hints for thin deep nets (2014). arXiv preprint arXiv:1412.6550 ,3, 2014. [12] Hui Wang, Hanbin Zhao, Xi Li, and Xu Tan. Progressive blockwise knowledge distillation for neural network acceleration. In IJCAI , pages 2769–2775, 2018. [13] Wonpyo Park, Dongju Kim, Yan Lu, and Minsu Cho. Relational knowledge distillation. In 
+
+Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 3967–3976, 2019. [14] Thomas Wolf, Lysandre Debut, Victor Sanh, Julien Chaumond, Clement Delangue, Anthony Moi, Pierric Cistac, Tim Rault, R´ emi Louf, Morgan Funtowicz, et al. Transformers: State-of-the-art natural language processing. In Proceedings of the 2020 conference on empirical methods in natural language processing: system demonstrations , pages 38–45, 2020. 10 [15] Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga, et al. Pytorch: An imperative style, high-performance deep learning library. Advances in neural information processing systems , 32, 2019. [16] Yoshitomo Matsubara. torchdistill: A modular, configuration-driven framework for knowl-edge distillation. In International Workshop on Reproducible Research in Pattern Recognition ,pages 24–44. Springer, 2021. [17] Ziqing Yang, Yiming Cui, Zhipeng Chen, Wanxiang Che, Ting Liu, Shijin Wang, and Guop-ing Hu. Textbrewer: An open-source knowledge distillation toolkit for natural language pro-cessing. In Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics: System Demonstrations , pages 9–16, 2020. [18] torchtune maintainers and contributors. torchtune: PyTorch’s finetuning library. https:// github.com/meta-pytorch/torchtune , 2024. [19] Arcee AI. Arcee AI DistillKit. https://github.com/arcee-ai/DistillKit , 2024. [20] Chengyu Wang, Junbing Yan, Wenrui Cai, Yuanhao Yue, and Jun Huang. Easydistill: A com-prehensive toolkit for effective knowledge distillation of large language models. In Proceed-ings of the 2025 Conference on Empirical Methods in Natural Language Processing: System Demonstrations , pages 787–795, 2025. [21] Yonglong Tian, Dilip Krishnan, and Phillip Isola. Contrastive representation distillation. arXiv preprint arXiv:1910.10699 , 2019. [22] Het Shah, Avishree Khare, Neelay Shah, and Khizir Siddiqui. Kd-lib: A pytorch library for knowledge distillation, pruning and quantization. arXiv preprint arXiv:2011.14691 , 2020. [23] NVIDIA Corporation. NVIDIA Model Optimizer. https://github.com/NVIDIA/ Model-Optimizer , 2024. [24] Intel Corporation. Intel Neural Compressor. https://github.com/intel/ neural-compressor , 2022. [25] Animesh Koratana, Daniel Kang, Peter Bailis, and Matei Zaharia. Lit: Block-wise intermediate representation training for model compression. arXiv preprint arXiv:1810.01937 , 2018. [26] Cody Blakeney, Xiaomin Li, Yan Yan, and Ziliang Zong. Parallel blockwise knowledge dis-tillation for deep neural network compression. IEEE Transactions on Parallel and Distributed Systems , 32(7):1765–1776, 2020. [27] Hongsun Jang, Jaewon Jung, Jaeyong Song, Joonsang Yu, Youngsok Kim, and Jinho Lee. Pipe-bd: Pipelined parallel blockwise distillation. In 2023 Design, Automation & Test in Europe Conference & Exhibition (DATE) , pages 1–6. IEEE, 2023. [28] Chengchao Shen, Xinchao Wang, Youtan Yin, Jie Song, Sihui Luo, and Mingli Song. Pro-gressive network grafting for few-shot knowledge distillation. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 35, pages 2541–2549, 2021. [29] Shiu-hong Kao, Jierun Chen, and SH Chan. Stablekd: Breaking inter-block optimization en-tanglement for stable knowledge distillation. arXiv preprint arXiv:2312.13223 , 2023. [30] Chengting Yu, Fengzhao Zhang, Ruizhe Chen, Aili Wang, Zuozhu Liu, Shurun Tan, and Er-Ping Li. Decoupling dark knowledge via block-wise logit distillation for feature-level align-ment. IEEE Transactions on Artificial Intelligence , 6(5):1143–1155, 2024. [31] Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple layers of features from tiny images. 2009. [32] Adina Williams, Nikita Nangia, and Samuel Bowman. A broad-coverage challenge corpus for sentence understanding through inference. In Proceedings of the 2018 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long Papers) , pages 1112–1122, 2018. 11 [33] Denis Paperno, Germ´ an Kruszewski, Angeliki Lazaridou, Ngoc-Quan Pham, Raffaella Bernardi, Sandro Pezzelle, Marco Baroni, Gemma Boleda, and Raquel Fern´ andez. The lam-bada dataset: Word prediction requiring a broad discourse context. In Proceedings of the 54th annual meeting of the association for computational linguistics (volume 1: Long papers) ,pages 1525–1534, 2016. [34] Michael Zhang, Simran Arora, Rahul Chalamala, Alan Wu, Benjamin Spector, Aaryan Sing-hal, Krithik Ramesh, and Christopher R´ e. Lolcats: On low-rank linearizing of large language models. arXiv preprint arXiv:2410.10254 , 2024. [35] Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and Jacob Steinhardt. Measuring massive multitask language understanding. arXiv preprint arXiv:2009.03300 , 2020. [36] Xiaohan Xu, Ming Li, Chongyang Tao, Tao Shen, Reynold Cheng, Jinyang Li, Can Xu, Dacheng Tao, and Tianyi Zhou. A survey on knowledge distillation of large language models. 
+
+arXiv preprint arXiv:2402.13116 , 2024. [37] Luca Soldaini, Rodney Kinney, Akshita Bhagia, Dustin Schwenk, David Atkinson, Russell Authur, Ben Bogin, Khyathi Chandu, Jennifer Dumas, Yanai Elazar, et al. Dolma: An open corpus of three trillion tokens for language model pretraining research. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 15725–15788, 2024. [38] Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, Elena Buchatskaya, Trevor Cai, Eliza Rutherford, DDL Casas, Lisa Anne Hendricks, Johannes Welbl, Aidan Clark, et al. Training compute-optimal large language models. arXiv preprint arXiv:2203.15556 , 10, 2022. [39] Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. Hellaswag: Can a machine really finish your sentence? In Proceedings of the 57th annual meeting of the association for computational linguistics , pages 4791–4800, 2019. [40] Aviv Bick, Kevin Li, Eric Xing, J Zico Kolter, and Albert Gu. Transformers to ssms: Distill-ing quadratic knowledge to subquadratic models. Advances in neural information processing systems , 37:31788–31812, 2024. [41] Patrick Haller, Jonas Golde, and Alan Akbik. Empirical evaluation of knowledge distillation from transformers to subquadratic language models. arXiv preprint arXiv:2504.14366 , 2025. [42] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, et al. Qwen3 technical report. arXiv preprint arXiv:2505.09388 , 2025. [43] Pin-Lun Hsu, Yun Dai, Vignesh Kothapalli, Qingquan Song, Shao Tang, Siyu Zhu, Steven Shimizu, Shivam Sahni, Haowen Ning, and Yanning Chen. Liger kernel: Efficient triton ker-nels for llm training. arXiv preprint arXiv:2410.10989 , 2024. [44] Hao Zhang, Aining Jia, Weifeng Bu, Yushu Cai, Kai Sheng, Hao Chen, and Xin He. Flexq: Efficient post-training int6 quantization for llm serving via algorithm-system co-design. arXiv preprint arXiv:2508.04405 , 2025. [45] Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and Oyvind Tafjord. Think you have solved question answering? try arc, the ai2 reasoning challenge. arXiv preprint arXiv:1803.05457 , 2018. [46] Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W Mahoney, and Kurt Keutzer. Squeezellm: Dense-and-sparse quantization. arXiv preprint arXiv:2306.07629 , 2023. [47] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale hierarchical image database. In 2009 IEEE conference on computer vision and pattern recognition , pages 248–255. Ieee, 2009. 12 Appendix 
+
+Contents 
+
+• A Training Paradigm Visualizations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13 
+
+– Figure 6 Standard Training . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 14 
+
+– Figure 7 Response-Based KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 14 
+
+– Figure 8 Holistic KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 15 
+
+– Figure 9 Blockwise KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 15 
+
+– Figure 10 Multi-Stage Pipeline . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 16 • B Full Algorithms . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17 
+
+– Algorithm 1 Response-Based KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17 
+
+– Algorithm 2 Block Capture . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17 
+
+– Algorithm 3 Blockwise KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 18 
+
+– Algorithm 4 Holistic KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 19 • C Detailed Experimental Results. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .19 
+
+– C.1 VGG Compression . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 19 
+
+– C.2 VGG Relational KD . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 20 
+
+– C.3 BERT Pre-Training . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21 
+
+– C.4 BERT Downstream . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21 
+
+– C.5 GPT-2 Compression. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .23 
+
+– C.6 Cross-Architecture . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 23 
+
+– C.7 GPT-2 Attention Linearization . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 24 
+
+– C.8 Qwen3 Quantization . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 25 
+
+– C.9 Toolkit Benchmarking . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 26 
+
+## A Training Paradigm Visualizations 
+
+The following figures illustrate the forward and backward pass data flow for standard train-ing, response-based KD, holistic KD, and blockwise KD, plus a multi-stage pipeline that chains paradigms by initializing each stage from the previous stage’s trained student. Black arrows denote the forward pass and are labeled with the block output hSi (or hTi ) that they carry, where hSi is the output of student block i (equivalent to hSout as used in the System Design algorithm boxes). Red arrows denote backpropagation and are labeled with the upstream activation gradient ∂L/∂h Si that they transmit during the chain-rule traversal. A small red annotation inside each student block shows the parameter gradient ∂L/∂θ Si that is computed locally at that block from the arriving upstream gradient and subsequently used to update the block’s weights. Teacher parameters are frozen (no red arrows or in-block annotations). 13 Student Model Input 
+
+X
+
+Block 1 
+
+θ1
+
+> ∂L/∂θ 1
+
+Block 2 
+
+θ2
+
+> ∂L/∂θ 2
+
+Block N 
+
+θN
+
+> ∂L/∂θ N
+
+Student Prediction 
+
+ˆY
+
+Loss 
+
+L
+
+Hard-Labels 
+
+Y 
+
+> h1hN∂L
+> ∂h N∂L
+> ∂h 2
+> ∂L
+> ∂h 1
+
+Figure 6: Standard training from hard labels (no teacher). The student’s learnable parameters θ are updated via backpropagation to minimize the loss between its prediction and the ground-truth labels. 
+
+Teacher Model Student Model Block 1 
+
+θS
+
+> 1
+> ∂L/∂θ S
+> 1
+
+Block 2 
+
+θS
+
+> 2
+> ∂L/∂θ S
+> 2
+
+Block N 
+
+θSN
+
+> ∂L/∂θ SN
+
+Student Prediction 
+
+ˆYS
+
+Block 1 
+
+θT
+
+> 1
+
+Block 2 
+
+θT
+
+> 2
+
+Block N 
+
+θTN
+
+Soft-Labels 
+
+ˆYT
+
+Input 
+
+X
+
+Loss 
+
+L  
+
+> hT
+> 1hTN
+> hS
+> 1hSN∂L
+> ∂h SN∂L
+> ∂h S
+> 2
+> ∂L
+> ∂h S
+> 1
+
+Figure 7: response-based KD: a teacher model produces soft-labels that the student learns to match. Only the student’s parameters θS are updated; the teacher is frozen. 14 Teacher Model Student Model Block 1 
+
+θS   
+
+> 1
+> ∂L1/∂θ S
+> 1
+> +∂L2/∂θ S
+> 1
+> +∂LN/∂θ S
+> 1
+
+Block 2 
+
+θS  
+
+> 2
+> ∂L2/∂θ S
+> 2
+> +∂LN/∂θ S
+> 2
+
+Block N 
+
+θSN 
+
+> ∂LN/∂θ SN
+
+Student Prediction 
+
+ˆYS
+
+Block 1 
+
+θT
+
+> 1
+
+Block 2 
+
+θT
+
+> 2
+
+Block N 
+
+θTN
+
+Soft-Labels 
+
+ˆYT
+
+Input 
+
+X
+
+Loss 
+
+LN
+
+L1 L2  
+
+> hT
+> 1hTN
+> hS
+> 1hSN∂LN∂h SN∂LN∂h S
+> 2
+> ∂LN∂h S
+> 1
+> ∂L2
+> ∂h S
+> 2
+> ∂L2
+> ∂h S
+> 1
+> ∂L1
+> ∂h S
+> 1
+
+Figure 8: holistic KD, a FeatKD strategy. The student performs a full end-to-end forward pass, and intermediate block outputs are compared with the corresponding teacher block outputs. Losses 
+
+L1...N all contribute gradients to θS 
+
+> 1
+
+(since all subsequent outputs depend on Block 1), losses L2...N 
+
+update θS 
+
+> 2
+
+, while θSN only receives gradients from LN .
+
+Teacher Model Student Model Block 1 
+
+θS
+
+> 1
+> ∂L1/∂θ S
+> 1
+
+Block 2 
+
+θS
+
+> 2
+> ∂L2/∂θ S
+> 2
+
+Block N 
+
+θSN 
+
+> ∂LN/∂θ SN
+
+Student Prediction 
+
+ˆYS
+
+Block 1 
+
+θT
+
+> 1
+
+Block 2 
+
+θT
+
+> 2
+
+Block N 
+
+θTN
+
+Soft-Labels 
+
+ˆYT
+
+Input 
+
+X
+
+Loss 
+
+LN
+
+L1 L2 
+
+> hT
+> 1hTN
+> hT
+> 1
+> hSN
+> hS
+> 1
+> hS
+> 2
+> ∂LN∂h SN∂L2
+> ∂h S
+> 2
+> ∂L1
+> ∂h S
+> 1
+
+Figure 9: blockwise KD, a FeatKD strategy. Each student block receives the same input as the corresponding teacher block, and loss is calculated by comparing the resulting outputs. Since each student block is only used to calculate its own output and is not used for subsequent student blocks, only the configuration of student learnable parameters θSi influences the loss Li, meaning backprop-agation does not propagate to non-involved earlier student blocks. 15 f T            
+
+> 1fT
+> 2fT
+> 3
+> fS
+> 1fS
+> 2fS
+> 3
+> L1L2L3Input X
+> Teacher Model Student Model
+
+Stage 1: blockwise KD                  
+
+> init: scratch trains: all θSi, projectors Φ
+> objective: per-block Li
+> fT
+> 1fT
+> 2fT
+> 3
+> fS
+> 1fS
+> 2fS
+> 3
+> L1L2L3Input X
+
+Stage 2: holistic KD                     
+
+> init: θS
+> (1) from Stage 1 trains: all θSiend-to-end objective: P
+> iwiLi
+> fT
+> 1fT
+> 2fT
+> 3
+> fS
+> 1fS
+> 2fS
+> 3
+> ∆S
+> 1∆S
+> 2∆S
+> 3
+> LInput X
+
+Stage 3: LoRA fine-tune (response-based)          
+
+> init: θS
+> (2) frozen, adapters ∆Sirandom trains: ∆Sionly objective: response loss L
+> init Stage 2 from θS
+> (1)
+> init Stage 3 from θS
+> (2)
+
+Figure 10: Multi-stage distillation pipeline (BKD → HKD → LoRA, the headline GPT-2 Compres-sion configuration of Appendix C.5). Each stage reuses the same frozen teacher T and the trained student from the prior stage, switching distiller class to apply a different paradigm; the trained stu-dent weights θS 
+
+> (k)
+
+from stage k become the initialization for stage k+1 . Stage 1 (BKD) trains all student blocks under per-block teacher-forced losses with no cross-block gradient flow; Stage 2 (HKD) keeps Stage 1’s per-layer alignments but propagates gradients end-to-end through the full student chain; Stage 3 freezes the post-Stage-2 student weights, attaches LoRA adapters ∆Si on top, and trains only the adapters under a single response-based loss (no feature alignments). The optimizer state is reset at every stage boundary. Per-paradigm internals (forward chains, parameter-gradient annotations, alignment-loss formulae) are detailed in Figures 7–9. 16 B Full Algorithms 
+
+This appendix gives the full formal algorithms referenced from Section 3. These algorithms de-scribe three distillation paradigms (each well-established in prior work) as they are exposed by SilverSpoon-KD’s unified API; the contribution of the toolkit is not the algorithms themselves but the shared infrastructure—C APTURE FEATURES (Algorithm 2), learnable projectors, per-alignment optimizers, and the evaluation suite—that makes switching between them a single configuration change. 
+
+Algorithm 1 Response-Based Knowledge Distillation (ResKD) 
+
+Input: Teacher Model T with output logits zT = T (x).
+
+Input: Student Model S with output logits zS = S(x).
+
+Input: Training data X , ground-truth labels y.
+
+Input: Soft loss Lsof t (e.g., temperature-scaled KL divergence), hard-label weight α ∈ [0 , 1] .
+
+Input: Optimizer Opt, max gradient norm gmax . 
+
+> 1:
+
+procedure TRAIN RESPONSE BASED (S, T , X , α ) 
+
+> 2:
+
+Freeze all parameters of T . 
+
+> 3:
+
+for each batch (x, y) ∈ X do  
+
+> 4:
+
+zT ← T (x) ▷ Teacher forward pass (no gradient)  
+
+> 5:
+
+zS , L hard ← S (x, y) ▷ Student forward pass with hard loss  
+
+> 6:
+
+Lsof t ← L sof t (zS , zT ) ▷ Soft distillation loss  
+
+> 7:
+
+L ← (1 − α) · Lsof t + α · Lhard ▷ α =0 : pure distillation  
+
+> 8:
+
+BACKPROPAGATE (L, θ S ) 
+
+> 9:
+
+CLIP GRADIENTS (θS , g max ) 
+
+> 10:
+
+Opt.S TEP 11: end for  
+
+> 12:
+
+return S 
+
+> 13:
+
+end procedure Algorithm 2 Block Capture Algorithm 
+
+Input: Model sequence B = ( b1, . . . , b N ) where bi implements fi(·; θi).
+
+Input: Input tensor x.
+
+Input: Set S ⊂ B of blocks to capture, optional terminal block bstop .
+
+Input: Boolean capture inputs : whether to record block inputs (used by blockwise KD). 
+
+Output: Dictionary D mapping blocks to captured tensors.  
+
+> 1:
+
+procedure CAPTURE FEATURES (B, x, S, b stop , capture inputs ) 
+
+> 2:
+
+D ← ∅  
+
+> 3:
+
+h ← x ▷ Initialize hidden state with input  
+
+> 4:
+
+for i ← 1 to N do  
+
+> 5:
+
+bcurr ← bi 
+
+> 6:
+
+if bcurr ∈ S and capture inputs then  
+
+> 7:
+
+D[bcurr ]in ← h ▷ Capture input to function fi 
+
+> 8:
+
+end if  
+
+> 9:
+
+h ← fi(h; θi) ▷ Apply block function  
+
+> 10:
+
+if bcurr ∈ S then  
+
+> 11:
+
+D[bcurr ]out ← h ▷ Capture output of function fi 
+
+> 12:
+
+end if  
+
+> 13:
+
+if bcurr = bstop then  
+
+> 14:
+
+break ▷ Early exit optimization  
+
+> 15:
+
+end if  
+
+> 16:
+
+end for  
+
+> 17:
+
+return D 
+
+> 18:
+
+end procedure 
+
+17 Algorithm 3 blockwise KD Algorithm 
+
+Input: Teacher Model T with blocks {f Tj }.
+
+Input: Student Model S with blocks {f Si }.
+
+Input: Mapping M = {(i, j )} pairing Student block i to Teacher block j.
+
+Input: Output selectors σTi , σ Si per alignment (extract relevant sub-tensors). 
+
+Input: Optional Projector sets Φin = {ϕin,i } and Φout = {ϕout,i } for each Student block i.
+
+Input: Training data X , Loss function L, per-alignment Optimizers {Opt i}, max gradient norms 
+
+{gmax,i }. 
+
+> 1:
+
+procedure TRAIN BLOCK WISE (S, T , M, Φ, X ) 
+
+> 2:
+
+Freeze all parameters of T . 
+
+> 3:
+
+Breq ← { bTj | (i, j ) ∈ M} ▷ Required Teacher blocks  
+
+> 4:
+
+blast ← max order (Breq ) ▷ Last required Teacher block  
+
+> 5:
+
+for each batch x ∈ X do  
+
+> 6:
+
+DT ← CAPTURE FEATURES (T , x, Breq , b last , true ) ▷ Truncated teacher forward  
+
+> 7:
+
+for each (i, j ) ∈ M do ▷ Parallelizable: blocks are independent  
+
+> 8:
+
+hTin ← D T [bTj ]in ▷ Teacher block input (detached)  
+
+> 9:
+
+hTout ← σTi (DT [bTj ]out ) ▷ Select from teacher output  
+
+> 10:
+
+if ϕin,i ∈ Φin then ▷ Input projection: Teacher dim → Student dim  
+
+> 11:
+
+hSin ← ϕin,i (hTin ) 
+
+> 12:
+
+else  
+
+> 13:
+
+hSin ← hTin  
+
+> 14:
+
+end if  
+
+> 15:
+
+hSout ← σSi (f Si (hSin ; θSi )) ▷ Student forward + select (teacher-forced input)  
+
+> 16:
+
+if ϕout,i ∈ Φout then ▷ Output projection: Student dim → Teacher dim  
+
+> 17:
+
+hpred ← ϕout,i (hSout ) 
+
+> 18:
+
+else  
+
+> 19:
+
+hpred ← hSout  
+
+> 20:
+
+end if  
+
+> 21:
+
+Li ← L (hpred , hTout ) 
+
+> 22:
+
+BACKPROPAGATE (Li, {θSi , ϕ in,i , ϕ out,i }) ▷ Per-block gradient, no cross-block flow  
+
+> 23:
+
+CLIP GRADIENTS ({θSi , ϕ in,i , ϕ out,i }, g max,i ) 
+
+> 24:
+
+Opt i.S TEP 25: end for  
+
+> 26:
+
+end for  
+
+> 27:
+
+return S, Φ 
+
+> 28:
+
+end procedure 
+
+18 Algorithm 4 holistic KD Algorithm 
+
+Input: Teacher Model T with blocks {f Tj }.
+
+Input: Student Model S with blocks {f Si }.
+
+Input: Mapping M = {(i, j )} pairing Student block i to Teacher block j.
+
+Input: Output selectors σTi , σ Si per alignment. 
+
+Input: Optional Projector set Φout = {ϕout,i } for each Student block i.
+
+Input: Training data X , Loss function L, per-alignment loss weights {wi}.
+
+Input: Optimizer Opt over the full student (and projectors Φout ), max gradient norm gmax .
+
+Input: Boolean magnitude aware : normalize losses by magnitude before weighting.  
+
+> 1:
+
+procedure TRAIN HOLISTIC (S, T , M, Φout , X ) 
+
+> 2:
+
+Freeze all parameters of T . 
+
+> 3:
+
+BTreq ← { bTj | (i, j ) ∈ M} ▷ Required Teacher blocks  
+
+> 4:
+
+BSreq ← { bSi | (i, j ) ∈ M} ▷ Required Student blocks  
+
+> 5:
+
+for each batch x ∈ X do  
+
+> 6:
+
+DT ← CAPTURE FEATURES (T , x, BTreq , None , false ) ▷ Teacher outputs only (detached)  
+
+> 7:
+
+DS ← CAPTURE FEATURES (S, x, BSreq , None , false ) ▷ Student outputs only (gradients retained)  
+
+> 8:
+
+Ltotal ← 0 
+
+> 9:
+
+for each (i, j ) ∈ M do  
+
+> 10:
+
+hTout ← σTi (DT [bTj ]out ) ▷ Select from teacher output (detached)  
+
+> 11:
+
+hSout ← σSi (DS [bSi ]out ) ▷ Select from student output (with gradient)  
+
+> 12:
+
+if ϕout,i ∈ Φout then ▷ Output projection: Student dim → Teacher dim  
+
+> 13:
+
+hpred ← ϕout,i (hSout ) 
+
+> 14:
+
+else  
+
+> 15:
+
+hpred ← hSout  
+
+> 16:
+
+end if  
+
+> 17:
+
+Li ← L (hpred , hTout ) 
+
+> 18:
+
+if magnitude aware then ▷ Normalize so gradients ∝ wi 
+
+> 19:
+
+Ltotal ← Ltotal + wi · Li / |Li|detach  
+
+> 20:
+
+else  
+
+> 21:
+
+Ltotal ← Ltotal + wi · Li 
+
+> 22:
+
+end if  
+
+> 23:
+
+end for  
+
+> 24:
+
+BACKPROPAGATE (Ltotal , {θS , Φout }) ▷ End-to-end gradient flow  
+
+> 25:
+
+CLIP GRADIENTS ({θS , Φout }, g max ) ▷ Single global gradient clip  
+
+> 26:
+
+Opt.S TEP ▷ Single optimizer step over the full student  
+
+> 27:
+
+end for  
+
+> 28:
+
+return S, Φout  
+
+> 29:
+
+end procedure 
+
+## C Detailed Experimental Results 
+
+This appendix presents the full per-experiment results for the eight distillation-quality experiments summarized in §4.4. Each subsection corresponds to one experiment and contains the experimen-tal setup, the full results table, and a discussion of the findings. Subsection ordering matches the canonical ordering of the companion experiments repository and the experimental coverage ma-trix (Figure 4). Throughout, model and dataset identifiers in monospace (e.g., Qwen/Qwen3-4B ,
+
+timm/vgg16.tv in1k , allenai/dolma3 pool ) are HuggingFace Hub paths. 
+
+C.1 VGG Compression 
+
+This experiment validates that SilverSpoon-KD supports blockwise KD and works beyond trans-former workflows by distilling a VGG-16 teacher ( timm/vgg16.tv in1k ) into a VGG-16-DS student that replaces standard convolutions with depthwise-separable convolutions on CIFAR-10, replicating the setup of [12], one of the foundational papers for blockwise KD. Twelve cross-depth alignment points span the internal convolutional layers; SilverSpoon-KD automatically inserts in-19 put and output projectors to bridge channel-dimension mismatches, and BKD additionally uses 
+
+copy matching initialization to seed the student with the teacher’s classifier head and first convolu-tion (frozen). We compare single-paradigm runs (blockwise KD; response-based KD with temper-ature T =2 and soft/hard mixing α=0 .5) and three two-stage pipelines (blockwise KD → fine-tune, blockwise KD → holistic KD, blockwise KD → response-based KD) against a no-teacher baseline and the VGG-16 teacher ceiling. All runs use AdamW (LR 10 −3, cosine schedule with 5% warmup, weight decay 0, max grad norm 1.0), batch size 128, and float32 precision; single-stage and stage-2 distillation runs train 100 epochs while stage-2 fine-tuning runs 60 epochs. Table 4: VGG Compression on CIFAR-10. BKD → ResKD wins accuracy at 90.42% (+3.16pp over teacher). Bold = best per column among non-teacher rows.                                       
+
+> Method Test Acc. (%) Peak Mem (MB) Steps/s Time (h) Baseline (no teacher) 82.69 692 29.09 0.37 BKD 72.49 9 991 32.60 0.33 BKD →Fine-tune 88.92 692 28.45 0.23
+> BKD →HKD 87.97 1 200 14.90 0.73 ResKD 84.35 720 20.16 0.54 BKD →ResKD 90.42 1 048 18.16 0.60 Teacher (VGG-16) 87.26 734 81.54 0.13
+
+Multi-stage chaining delivers gains beyond the teacher ceiling: the best result, blockwise KD → response-based KD (90.42%), exceeds the VGG-16 teacher (87.26%) by 3.16pp and the no-teacher baseline (82.69%) by 7.73pp. Standalone blockwise KD dips below baseline (72.49%), but the same blockwise initialization followed by fine-tuning (88.92%), holistic KD (87.97%), or response-based KD (90.42%) all yield strong final students—each chain recovers more than 15pp over standalone blockwise KD and outperforms standalone response-based KD (84.35%). Block-wise alignment behaves here as a useful initialization rather than a standalone training procedure, validating SilverSpoon-KD’s multi-stage pipeline as the central mechanism for harnessing block-wise KD in settings where it diverges in isolation. The result also demonstrates that the block abstraction generalizes beyond transformers (depthwise-separable CNNs are accommodated trans-parently) and that automatic projectors bridge the resulting channel-dimension mismatches without manual configuration. 
+
+C.2 VGG Relational KD 
+
+We replicate the setup of Park et al. [13] to validate SilverSpoon-KD’s relation-based KD support: a ResNet-50 teacher (77.81% on our CIFAR-100 split) and a VGG-11-BN student. All runs train for 200 epochs at batch size 128 in float32 with SGD (momentum 0.9, weight decay 5×10 −4), starting from learning rate 0.1 and decaying ×0.2 at epochs 60, 120, and 160. We compare response-based KD (Hinton KD, temperature T =16 with hard-label weight α ≈ 0.06 to match Hinton’s 
+
+λ=16 soft/hard mixing), holistic KD with MSE on global-pool features, and three relation-based KD configurations—distance loss, angle loss, and their combination—against Park et al.’s reported numbers and a no-teacher baseline. Feature alignment is placed on the global-pool layer (2048-d for ResNet-50, 512-d for VGG-11-BN); HKD with MSE bridges this dimension mismatch via SilverSpoon-KD’s auto-projectors, while the relation-based variants disable auto-projection because their losses (pairwise distances, triplet angles) are computed within each side and compared struc-turally, requiring no pointwise dimension matching. The relation-based KD variants are followed by a CE fine-tune of the classifier head, since the holistic KD stage trains feature layers only and leaves the head randomly initialized. This experiment exercises SilverSpoon-KD’s pluggable loss functions: switching between distance, angle, and combined relation-based KD losses requires only a configuration change. All distillation variants improve substantially over the no-teacher baseline (65.16%), with response-based KD leading at 73.65%—within 0.61pp of Park et al.’s reported 74.26%, despite our weaker baseline (65.16% vs. 71.26%). Holistic KD with MSE on global-pool features reaches 72.78%, between response-based KD and the relation-based variants. The three relation-based KD config-urations (distance, angle, distance+angle) range from 70.40% to 71.61%, modestly trailing both response-based KD and Park et al.’s reported relation-based KD numbers (72.27–72.97%) but con-firming relation-based KD’s capacity to transfer relational structure across the cross-architecture 20 Table 5: VGG Relational KD on CIFAR-100 (ResNet-50 → VGG-11-BN). ResKD leads our results at 73.65%; relation-based variants span 70.40–71.61%. All paradigms reachable through configuration-only changes. Bold = best per column among non-teacher rows (within Ours column).                                          
+
+> Method Ours (%) Park et al. (%) Peak Mem (MB) Steps/s Time (h) Teacher (ResNet-50) 77.81 —4 212 7.89 2.75 Baseline (VGG-11-BN, no teacher) 65.16 71.26 750 32.20 0.67
+> ResKD ( T=16 )73.65 74.26 1 190 13.20 1.64 HKD (MSE) 72.78 —1 190 12.97 1.67 HKD ( distance) 70.40 72.27 1 192 12.75 1.70 HKD ( angle) 71.01 —1 192 12.33 1.76 HKD ( dist. + angle) 71.61 72.97 1 192 11.91 1.82
+
+(ResNet-50 → VGG-11-BN) gap. Beyond the headline numbers, this experiment exercises SilverSpoon-KD’s pluggable loss-function architecture: switching between distance, angle, and combined relation-based KD losses requires only a configuration change, with no per-loss training-loop modifications. 
+
+C.3 BERT Pre-Training 
+
+We distill BERT-base-uncased (12 layers, 768 hidden, 110M parameters) during masked language model pre-training on Dolma [37] ( allenai/dolma3 pool ) into two students with different com-pression regimes: bert T6 (6 layers, hidden 768, intermediate 3072, ≈65 M parameters, ≈59% of teacher) and bert T4 tiny (4 layers, hidden 312, intermediate 1200, ≈14 M parameters, ≈13% ). Both students are constructed by pruning BERT-base layers (T6 keeps layers {1, 3, 5, 7, 9, 11 }, T4-tiny keeps {2, 5, 8, 11 } and additionally narrows the hidden dimension), and cross-depth alignment maps each retained student layer to its pre-pruning teacher counterpart. T4-tiny’s narrower hid-den dimension is bridged automatically by SilverSpoon-KD’s auto-projectors at every alignment point; T6 shares the teacher’s hidden size so no projector is needed. Stage-1 distillation runs for 20,000 steps in float32 at batch size 16 with sequence length 512, using AdamW (LR 2 × 10 −4,constant-with-warmup schedule, 10% warmup, weight decay 0, max grad norm 1.0). Every dis-tilled checkpoint is then fine-tuned on MNLI in Stage 2 for 30 epochs at batch size 128 (AdamW, LR 1 × 10 −4, linear schedule, 10% warmup, weight decay 0.01, max grad norm 1.0) to measure downstream transfer. Beyond demonstrating SilverSpoon-KD’s support for encoder pre-training with cross-depth alignment, this experiment surfaces a paradigm–compression interaction discussed below. All three paradigms improve MNLI over the no-teacher baseline at T6 compression ( ≈59% of teacher parameters), and holistic KD leads (80.33%, +3.04pp over baseline 77.29%), followed by blockwise KD (79.13%, +1.84pp) and response-based KD (79.01%, +1.72pp). At the more aggres-sive T4-tiny compression ( ≈13% ), holistic KD’s lead widens substantially: 70.44% (+3.52pp over baseline 66.92%) while standalone blockwise KD actually hurts ( −0.82pp) and response-based KD provides only modest gains (+0.91pp). The same paradigms that cluster within ≈1.3pp of each other at T6 fan out to a 5.2pp spread at T4-tiny: as the teacher–student structural gap widens, end-to-end alignment (HKD) becomes increasingly indispensable while strict per-block matching (BKD) degrades into actively harmful supervision. The Stage-1 masked language modeling per-plexity columns reflect the same gradient—both BKD and ResKD diverge to four-digit perplexities at T4-tiny while HKD’s Stage-1 PPL stays substantially closer to the no-teacher baseline. This compression–paradigm interaction is exactly the kind of empirical finding SilverSpoon-KD’s uni-fied API is designed to surface, since switching paradigms across compression regimes requires only a class swap (Figure 3) rather than a re-implementation of the training loop. 
+
+C.4 BERT Downstream 
+
+We directly compare SilverSpoon-KD against TextBrewer on MNLI, one of TextBrewer’s primary benchmarks [17]. The teacher is BERT-base-cased fine-tuned on MNLI; the two students are again T6 ( ≈65 M params) and T4-tiny ( ≈14 M params), constructed by pruning teacher layers (T6: 
+
+{1, 3, 5, 7, 9, 11 }; T4-tiny: {2, 5, 8, 11 } with hidden-dim narrowing). All runs train for 30 epochs at batch size 128 with AdamW (LR 1×10 −4, linear schedule, 10% warmup, weight decay 0.01, max 21 Table 6: BERT distillation (pre-training + downstream MNLI). HKD wins MNLI at both com-pression levels (T6: 80.33%, +3.04pp; T4-tiny: 70.44%, +3.52pp); the paradigm spread fans from 
+
+∼1.3pp at T6 to 5.2pp at T4-tiny, where standalone BKD turns harmful. Bold = best per column within each student-size group; Teacher row excluded from competition.                                                                          
+
+> Student Method Align Loss MLM PPL MNLI (%) Peak Mem Steps/s Time (Stage 1) (Stage 1) (Stage 2) (MB) (h) T6 Baseline —14.08 77.29 6 588 6.45 0.86
+> T6 BKD 0.077 297.02 79.13 12 334 3.31 1.68 T6 HKD 0.408 40.57 80.33 13 774 2.45 2.27 T6 ResKD 1.661 36.51 79.01 9 746 1.94 2.86 T4-tiny Baseline —24.42 66.92 5 458 12.97 0.43
+> T4-tiny BKD 0.359 2545.72 66.10 2 962 5.18 1.07 T4-tiny HKD 0.548 2802.10 70.44 3 904 3.97 1.40 T4-tiny ResKD 2.187 6413.97 67.83 8 160 2.72 2.04 Teacher (BERT-base) ——83.59 ———
+
+grad norm 1.0); TextBrewer additionally uses early stopping with patience 5, while SilverSpoon-KD’s runs train for the full epoch budget. TextBrewer’s GeneralDistiller uses hidden mse for per-layer intermediate alignment and CE-soft KD on logits at temperature T =8 , with linear projec-tors where T4-tiny’s hidden dimension differs from the teacher’s. SilverSpoon-KD’s holistic KD is configured as a single-stage run combining hidden-state alignment with a response-based loss at T =8 (response weight 1/T 2 to cancel SilverSpoon-KD’s internal T 2 scaling so the effective KD weight matches TextBrewer’s); SilverSpoon-KD’s blockwise KD is a two-stage pipeline—per-block alignment, then a standard fine-tune at LR 2 × 10 −5. Because TextBrewer cannot express blockwise KD, this experiment tests how a paradigm absent from existing toolkits fares against holistic methods, particularly under aggressive compression, on TextBrewer’s own turf—the only direct head-to-head comparison against an established encoder-distillation toolkit in this paper. On the T6 student ( ≈59% of teacher parameters), SilverSpoon-KD’s holistic KD reaches 83.47% MNLI-m—outperforming TextBrewer T6 (80.09%) by 3.38pp and matching the BERT-base teacher (83.59%) within 0.12pp—on TextBrewer’s own benchmark and against a toolkit specifically opti-mized for the encoder-NLP domain. At T4-tiny ( ≈13% ), TextBrewer narrowly leads SilverSpoon-KD’s holistic KD (81.20% vs. 80.87%), reflecting its mature encoder-specific tuning at extreme compression, while SilverSpoon-KD’s blockwise KD → fine-tune pipeline reaches only 66.01%, confirming that blockwise alignment alone struggles when the structural gap is too wide—consistent with the pre-training findings of Appendix C.3. SilverSpoon-KD additionally enables blockwise KD on encoder tasks, a paradigm unavailable in TextBrewer; while blockwise KD does not outperform holistic KD here, its availability widens the experimental design space practitioners can explore. Table 7: BERT Downstream MNLI: SilverSpoon-KD vs. TextBrewer. HKD → FT matches the BERT-base teacher within 0.12pp at T6 (83.47% vs. 83.59%) and beats TextBrewer by 3.38pp; at T4-tiny TextBrewer narrowly leads (81.20% vs. 80.87%). Reference-only rows (Teacher, baselines, TextBrewer) lack our system metrics. The T4-tiny HKD → FT row’s MNLI-mm cell is empty by design. 6 Bold = best per column within each student-size group; Teacher and TextBrewer rows excluded from competition.                                                      
+
+> Run MNLI-m (%) MNLI-mm (%) Peak Mem (MB) Steps/s Time (h) Teacher (BERT-base) 83.59 83.76 ———
+> T6 ( ≈59% of teacher)
+> Baseline (no distillation) 78.47 78.99 ———TextBrewer 80.09 80.48 ———SilverSpoon HKD →FT 83.47 83.93 6 154 3.57 7.16
+> T4-tiny ( ≈13% of teacher)
+> Baseline (no distillation) 31.82 31.82 ———TextBrewer 81.20 81.42 ———SilverSpoon HKD →FT 80.87 —2 960 4.61 5.54 SilverSpoon BKD →FT 66.01 65.79 3 786 23.84 1.07
+
+22 C.5 GPT-2 Compression 
+
+This experiment highlights multi-stage pipelines on a causal language model. The teacher is GPT-2 Small (124M, 12 layers, hidden 768, n inner 3072); the student is a GPT-2 variant with reduced MLP width (96M parameters, 12 layers, hidden 768, n inner 1536—a 50% MLP-width reduction), keeping the teacher’s hidden size so no projectors are required at any cross-depth alignment. All runs train on Dolma at context length 1024 with AdamW (LR 1×10 −3) in bf16, with step budgets sized to keep training tokens approximately constant across paradigms: standalone blockwise KD and the no-teacher baseline run 60,000 steps at batch size 32 ( ≈1.97 B tokens), while standalone holistic KD, response-based KD, and the BKD → HKD continuation run 117,000 steps at batch size 16 ( ≈1.92 Btokens). The final LoRA stage of the three-stage pipeline runs 60,000 steps at batch size 32 with rank 64, α=128 , and dropout 0.05 over the Conv1D projection modules ( c attn , c proj , c fc ). Multi-stage pipelines chain paradigms by initializing each stage from the previous stage’s trained student checkpoint. GPT-2 Small was chosen for its combination of historical importance and small size, which kept the many iterations needed to approach a Chinchilla-style token-to-parameter ratio [38] computationally tractable. Table 8: GPT-2 Compression. The three-stage BKD → HKD → LoRA pipeline rescues standalone-BKD divergence (PPL 245k →93) and yields the best LAMBADA (19.56%, +28% over baseline). Benchmarks: LAMBADA [33], HellaSwag [39]. Bold = best per column among non-teacher rows.                                                       
+
+> Method Wiki PPL LAMBADA (%) HellaSwag (%) Peak Mem (MB) Steps/s Time (h) Baseline (no teacher) 107.15 15.25 27.24 20 848 1.78 9.36 BKD 245,281.09 0.00 25.48 27 304 4.53 3.68
+> HKD 97.69 17.74 26.59 23 288 1.15 28.21 ResKD 133.99 6.48 26.74 25 598 1.52 21.32 BKD →HKD 109.56 16.90 27.12 23 210 1.95 16.68 BKD →HKD →LoRA 93.39 19.56 27.21 21 720 1.75 9.52 Teacher (GPT-2 Small) 37.37 32.56 31.14 ———
+
+Standalone blockwise KD catastrophically diverges (PPL 245,281, 0% LAMBADA), confirming that blockwise alignment in isolation is unstable for autoregressive language models that lack an end-to-end generation signal. Multi-stage chaining—which initializes each stage from the previous stage’s trained student—rescues this failure mode entirely: blockwise KD → holistic KD reaches PPL 109.56 (within 12 PPL of standalone holistic KD at 97.69), and the three-stage blockwise KD → holistic KD → LoRA pipeline becomes the strongest configuration overall (PPL 93.39, LAMBADA 19.56%—a 28% relative improvement over baseline LAMBADA at 15.25%). This BKD-divergence-then-recovery sequence is the central result for SilverSpoon-KD’s multi-stage ca-pability and, to our knowledge, the first open report of blockwise KD → holistic KD chaining re-covering from standalone-blockwise KD divergence on autoregressive LLMs. Standalone response-based KD reduces perplexity (133.99) but degrades LAMBADA from 15.25% to 6.48%, suggesting it transfers fluency without the task-specific knowledge that hidden-state alignment captures. Ultimately, this experiment is one of the strongest demonstrations of SilverSpoon-KD’s multi-stage pipeline mechanism. The blockwise KD-alone divergence and subsequent multi-stage recovery is a result that was obtained entirely within the SilverSpoon-KD library, demonstrating a capability and outcome unique to this KD toolkit. 
+
+C.6 Cross-Architecture 
+
+This experiment pushes cross-architecture distillation within the context of FeatKD to its limit: teacher and student share no architectural lineage. The teacher is GPT-2 Small (124M, 12 layers, standard multi-head attention, learned positional embeddings, GELU activations); the student is a 96M-parameter model built on the DeepSeek-V3 architecture with Multi-head Latent Attention (kv lora rank 96, q lora rank 256), RoPE positional embeddings, SiLU activations, and dense (non-mixture-of-experts) MLPs. The student has 6 layers mapped to teacher layers {0, 2, 4, 6, 8, 10 }
+
+via cross-depth alignment. Hidden size is intentionally shared (768) to isolate the architectural vari-able from projector effects, so all alignments are projector-free and the only difference between this and the same-family GPT-2 compression setting (Appendix C.5) is the layer architecture it-23 self. Standalone-paradigm runs (HKD, ResKD) and the no-teacher baseline train for 60,000 steps at batch size 32 on Dolma at context length 1024 with AdamW (LR 1 × 10 −3) in bf16; stage-2 fine-tunes from HKD and ResKD start from those checkpoints and continue for 60,000 steps at LR 
+
+5×10 −4 so the student can shake off any architecture-incompatible representations imposed by stage 1. Cross-architecture HKD additionally bumps the response-loss weight from the default ( ≈2 for 6 alignments) to 30 and uses temperature 4: the 6 feature-level MSE alignments otherwise dominate the single response alignment 3:1 and force the student’s hidden states into a GPT-2-shaped repre-sentation the DeepSeek-V3 block cannot naturally produce, so the optimization is shifted toward output-distribution matching while feature alignment becomes a weaker regularizer. We attempted blockwise KD as well, but per-block alignment is not viable in this regime: teacher-forced GPT-2 hidden-state inputs land in a representation space (MHA + learned positional encoding) that the DeepSeek-V3 block (MLA + RoPE) cannot consume compatibly, and the run did not yield re-portable results. Table 9: Cross-Architecture Distillation (GPT-2 → DeepSeek-V3, no shared architectural lineage). Standalone KD degrades LAMBADA below baseline; FT-recovery (HKD → FT, ResKD → FT) brings results back near baseline. Bold = best per column among non-teacher rows.                                               
+
+> Method Wiki PPL LAMBADA (%) HellaSwag (%) Peak Mem (MB) Steps/s Time (h) Baseline (no teacher) 117.78 16.34 27.48 22 484 2.57 6.48 HKD 246.44 0.87 26.29 33 978 7.29 2.29
+> ResKD 127.14 6.02 26.47 39 804 0.38 43.82 HKD →Fine-tune 118.49 15.06 27.67 17 706 2.60 6.41 ResKD →Fine-tune 117.28 14.96 27.65 22 484 2.60 6.41 Teacher (GPT-2 Small) 37.37 32.56 31.14 ———
+
+Cross-architecture distillation between teacher and student that share no architectural lineage (multi-head vs. multi-head latent attention, learned vs. RoPE positional embeddings, GELU vs. SiLU) is feasible but more delicate than the same-family setting. Standalone holistic KD diverges (PPL 246.44 vs. baseline 117.78, with LAMBADA collapsing from 16.34% to 0.87%) even with the rebalanced response-loss weight, and standalone response-based KD also degrades LAMBADA (16.34% → 6.02%) despite a smaller perplexity hit. Multi-stage recovery via fine-tuning brings both paradigms back to near-baseline: holistic KD → FT reaches PPL 118.49 with LAMBADA 15.06%, and response-based KD → FT reaches PPL 117.28 with LAMBADA 14.96%. As described above, blockwise KD is not reported because its teacher-forced inputs land in a hidden-state space the DeepSeek-V3 block cannot consume compatibly—a hard limit of feature-based KD when per-block input geometry diverges, one that no projector or alignment weight resolves at the per-block level. While the absolute gains over baseline are smaller than in the same-family GPT-2 setting (Appendix C.5), the experiment establishes that SilverSpoon-KD’s cross-architecture layer-mapping and multi-stage chaining together make HKD- and ResKD-driven cross-family distillation tractable across fundamentally different attention mechanisms, positional encodings, and activation functions—a setting where the toolkit’s flexible alignment and multi-stage pipeline are jointly load-bearing. This experiment extends SilverSpoon-KD’s applicability beyond model compression to cross-family knowledge transfer. It demonstrates that distillation has the potential to be viable even between fundamentally different architectures and outside of pure response-based KD, relevant for distilling from proprietary architectures into customized deployment models. 
+
+C.7 GPT-2 Attention Linearization 
+
+This experiment distills standard softmax attention into a linearized-attention variant of the same model family (LoLCATs [34]), a cross-architecture scenario that builds on prior softmax-to-subquadratic distillation work [40, 41]. The teacher is GPT-2 Small (124M, 12 layers, softmax atten-tion); the student replaces each layer’s softmax attention with LoLCATs’ hybrid attention—sliding-window softmax over the most recent 64 tokens combined with low-rank linear attention over older tokens—while all other weights are copied from the teacher and frozen ( freeze copied=true ), so only the new attention modules are trained. All runs train on Dolma at context length 1024 for 76,000 steps with AdamW in bf16. Standalone HKD and ResKD use batch size 16 with two-step gradient accumulation (effective batch 32) due to memory pressure from caching hidden states 24 across all 12 layers; BKD, baseline, and the stage-2 fine-tune use batch size 32 directly. Stage-1 distillation runs use LR 1×10 −2 (the higher rate reflects training only the freshly initialized atten-tion modules); stage-2 fine-tune and HKD/ResKD continuations use LR 1×10 −3. The benefits of attention linearization tend to come at much larger context lengths and model sizes than tested here (given the efficiency of quadratic attention kernels at the time of writing), but this experiment serves as a proof of application of SilverSpoon-KD to the domain. Beyond full-layer blockwise KD, we exercise SilverSpoon-KD’s granular sub-module targeting : a blockwise KD variant whose align-ment pattern ( ^transformer.h. \d+.attn $) targets only the attention sub-module within each layer rather than the full layer output, isolating the swap-in linearization to its own alignment loss. Table 10: Attention Linearization (softmax → LoLCATs hybrid attention). Only BKD → FT (PPL 52.01) beats the LoLCATs no-KD floor (53.49); standalone KDs push PPL above 230. Granular sub-module targeting makes this attention-only alignment accessible. Bold = best per column among non-teacher, non-LoLCATs-baseline rows.                                                             
+
+> Method Wiki PPL LAMBADA (%) HellaSwag (%) Peak Mem (MB) Steps/s Time (h) LoLCATs baseline (no KD) 53.49 30.55 31.00 25 408 2.31 7.22 BKD 235.37 30.89 31.26 25 428 2.19 7.61 HKD 320.55 30.91 31.03 42 620 1.01 16.44 BKD →HKD 285.53 30.86 31.34 42 622 0.64 12.94 ResKD 441.36 30.95 30.85 44 130 3.62 4.61
+> BKD →ResKD 267.22 30.95 31.29 43 066 0.56 37.56 BKD →Fine-tune 52.01 31.05 31.08 25 408 2.29 9.22 Teacher (GPT-2, softmax) 37.37 32.56 31.14 ———
+
+In this linearization setting—where the student replaces softmax attention with a linearized vari-ant while retaining the teacher’s other weights—distillation alone consistently degrades perplex-ity relative to the LoLCATs no-KD baseline (53.49). Standalone blockwise KD, holistic KD, and response-based KD all push PPL above 230, and even multi-stage chains without fine-tuning (block-wise KD → holistic KD, blockwise KD → response-based KD) remain in the 250–290 range. Only blockwise KD → fine-tune produces a net gain (PPL 52.01), narrowly beating the no-KD baseline. The setting nonetheless exercises a unique SilverSpoon-KD capability: comparable toolkits would require manual hook plumbing for the attention-only alignment used here, while SilverSpoon-KD exposes it through the same alignment configuration as full-layer blockwise KD—making the dis-tinction one of pattern syntax rather than custom code, and showing that the toolkit is at least usable for—if not yet decisive in—the practically motivated path from softmax to O(n) attention. 
+
+C.8 Qwen3 Quantization 
+
+This experiment combines quantization-aware training (QAT) with KD for a practical compression scenario. The teacher is Qwen3-1.7B [42] at bf16 full precision; the student is the same archi-tecture loaded from the same pretrained weights but with simulated low-precision integer weights through the straight-through estimator (STE). All runs train on Dolma for 20,000 steps with the 8-bit AdamW optimizer at LR 2 × 10 −5 on a cosine schedule. The QAT baseline and blockwise KD use batch size 4 directly, while holistic KD uses batch size 2 with four-step gradient accumu-lation (effective batch 8) plus gradient checkpointing, and response-based KD uses batch size 2 with gradient checkpointing—both due to additional activation memory beyond the per-block-only gradients of BKD. Holistic KD additionally bumps the response-loss weight to 30 (mirroring the cross-architecture rebalance of Appendix C.6), and response-based KD uses pure soft distillation (α=0 , T =1 ) routed through a fused KD loss kernel from the Liger Kernel library [43] on lm head .We sweep INT4, INT5, and INT6: INT6 post-training quantization (PTQ) is already nearly loss-less and serves as a practical upper bound for the sweep, while sub-INT6 precisions are becoming end-to-end viable as a new generation of kernels and hardware support matures—FlexQ [44], for instance, delivers real memory and throughput gains for INT6 LLM serving, alongside emerging FP4 and MXFP microscaling formats. Simulated quantization at these bit-widths is therefore no longer purely academic: weights trained at these precisions can actually be deployed at them. The key question is how much accuracy each distillation paradigm recovers at each precision relative to its PTQ floor and the bf16 ceiling. 25 Table 11: Qwen3-1.7B INT4/INT5/INT6 QAT with distillation. HKD dominates at INT4 (+6.76pp MMLU vs. QAT-alone, +9.42pp ARC-E); paradigms converge at INT5 and INT6 where PTQ already approaches the bf16 ceiling. Benchmarks: ARC-E/C [45], HS = HellaSwag, (N) = normalized accuracy. Bold = best per column within each precision group; bf16 ceiling and PTQ floor rows excluded from competition.                                                                                                                                             
+
+> Method MMLU ARC-E ARC-C(N) HS(N) Wiki PPL Peak Mem Steps/s Time(h) bf16 pretrained (ceiling) 55.55 72.26 43.09 60.35 21.05 ———INT4 PTQ (floor) 40.71 58.46 32.42 54.26 37.20 ———INT4 QAT (no teacher) 41.50 58.96 32.85 54.53 36.15 29 144 MB 1.76 3.16
+> INT4 QAT + BKD 42.67 59.51 33.87 54.41 33.70 29 144 MB 1.76 3.16
+> INT4 QAT + HKD 48.26 65.57 36.69 54.66 29.98 35 162 MB 0.80 6.97 INT4 QAT + ResKD 43.75 63.85 35.07 53.94 31.11 32 436 MB 0.92 6.02 INT5 PTQ (floor) 53.32 71.09 40.78 59.54 25.89 ———INT5 QAT (no teacher) 53.27 70.96 41.47 59.68 25.30 33 624 MB 1.13 4.90
+> INT5 QAT + BKD 54.96 72.77 42.49 59.23 22.39 40 258 MB 0.86 6.44 INT5 QAT + HKD 54.89 72.81 42.49 59.73 22.09 35 162 MB 0.79 6.99 INT5 QAT + ResKD 51.99 70.83 41.47 59.75 21.96 31 972 MB 0.86 6.43 INT6 PTQ (floor) 54.66 72.77 43.26 60.18 21.26 ———INT6 QAT (no teacher) 55.33 72.69 43.60 60.29 20.77 33 624 MB 1.14 4.89
+> INT6 QAT + BKD 54.36 73.40 42.49 59.91 21.41 40 260 MB 0.78 7.15 INT6 QAT + HKD 55.58 73.02 43.86 59.89 21.66 35 162 MB 0.80 6.94 INT6 QAT + ResKD 55.83 73.44 43.43 60.23 21.36 31 972 MB 0.86 6.47
+
+Distillation paradigms recover accuracy beyond QAT alone most clearly at the most aggressive pre-cision: at INT4, holistic KD lifts MMLU from QAT-alone 41.50% to 48.26% (+6.76pp toward the bf16 ceiling of 55.55%) and simultaneously delivers the lowest perplexity (29.98 vs. 36.15 for QAT alone), while response-based KD lands in between on accuracy (43.75% MMLU, 31.11 PPL) and blockwise KD trails (42.67% MMLU, 33.70 PPL). At INT5, the three paradigms converge— all reach 51.99–54.96% MMLU within the noise of QAT-alone (53.27%)—and response-based KD edges out the others on perplexity (21.96 vs. 22.09 HKD, 22.39 BKD). At INT6, where PTQ is al-ready nearly lossless (54.66% MMLU, 21.26 PPL), distillation contributes little, confirming INT6 as a practical upper bound for sweep-relevant quantization. Beyond accuracy recovery, the experiment exercises a unique SilverSpoon-KD differentiator: blockwise KD provides distillation at the same GPU memory cost as the QAT baseline (29 144 MB at INT4) because per-block gradients eliminate the need to materialize hidden states across the full network simultaneously, whereas holistic KD adds ≈6 GB and response-based KD adds ≈3 GB. For QAT on large models where GPU memory is the binding constraint, blockwise KD’s zero-overhead property is a unique practical advantage. This experiment validates SilverSpoon-KD in a practical production scenario (INT4 quantization of a 1.7B-parameter model) and reveals clear paradigm-specific trade-offs—holistic KD for the largest accuracy gains at the most aggressive precision (INT4), response-based KD for slightly better per-plexity at INT5, and blockwise KD wherever GPU memory is the binding constraint—that directly inform practitioner guidance for QAT-distillation pipelines. The setup also leaves a natural path open to non-uniform quantization research [46], where SilverSpoon-KD’s per-alignment configura-tion could compose with mixed-precision per-layer quantization. 
+
+C.9 Toolkit Benchmarking 
+
+This appendix documents the per-toolkit configurations behind the head-to-head benchmark (Ta-ble 2) and the capability-frontier sweep (Table 3) of §4.3. Each comparison is driven by a self-contained benchmarking script under scripts/toolkit comparison/ in the experiments repository that runs both toolkits against an identical teacher checkpoint, dataset, batch size, step count, and learning-rate schedule, with toolkit-specific defaults preserved wherever they are pub-licly documented—each setting therefore reflects the configuration a typical user of the compar-ison toolkit would write. Wall time, throughput, and peak GPU memory are recorded under 
+
+torch.cuda.max memory allocated on a freshly initialized CUDA context per run. 26 Vision DDP (torchdistill, ResNet-50 →ResNet-18 / ImageNet [47], ResKD, 2 ×A40). Teacher and student are loaded from timm/resnet50.a1 in1k and timm/resnet18.a1 in1k respec-tively; both toolkits use AdamW (LR 2 × 10 −4, batch size 32 per GPU, fp32, 2,000 steps, 10% linear warmup). KD is response-based at temperature T =2 with soft/hard mixing α=0 .5. Both runs use PyTorch DDP across two A40s, matching torchdistill’s recommended multi-GPU configuration. 
+
+Encoder NLP, ResKD (TextBrewer, BERT-base →T6 / MNLI, 2 ×A40). The teacher is our fine-tuned bert-base-cased MNLI checkpoint and the student is a 6-layer T6 initialized by copying teacher layers {1, 3, 5, 7, 9, 11 }. Both toolkits use AdamW (LR 1×10 −4, batch 32 per GPU, max sequence length 128, 1,000 steps, 10% linear warmup) and response-based KD at temperature T =4 .TextBrewer uses its GeneralDistiller with soft-CE; SilverSpoon-KD uses its response-based distiller with KL-divergence loss. 
+
+Encoder NLP, HKD (TextBrewer, BERT-base →T6 / MNLI, 1 ×A40). Same teacher, student, and dataset as the ResKD setting; this configuration runs single-GPU and adds hidden-state align-ment via TextBrewer’s hidden mse on every layer pairing alongside response-based KD on logits at temperature T =4 . SilverSpoon-KD’s HKD configuration matches: per-layer MSE on aligned hid-den states, response loss with T =4 , and the response weight set to 1/T 2 to cancel SilverSpoon-KD’s internal T 2 scaling so the effective KD weight matches TextBrewer’s. 
+
+Decoder LLM, HKD (DistillKit, Qwen3-4B →0.6B / Dolma, 1 ×A100). Both toolkits load 
+
+Qwen/Qwen3-4B as teacher and Qwen/Qwen3-0.6B as student in bf16 with gradient checkpoint-ing. Training: 500 steps, batch size 2, sequence length 1024, AdamW with cosine sched-ule (LR 1 × 10 −3). Both combine hidden-state alignment with response-based KD ( wKL =0 .5,
+
+wCE =0 .5, T =2 ). DistillKit’s HKD path uses linear projectors where dimensions mismatch (force hidden state projection ); SilverSpoon-KD’s auto-projectors handle the same align-ment. SilverSpoon-KD additionally routes the response loss through Liger Kernel’s fused KD loss, while DistillKit uses an unfused implementation. 
+
+Decoder LLM, ResKD+LoRA (torchtune, Qwen3-4B →0.6B / Dolma, 1 ×A100). Same teacher and student as the DistillKit comparison, in bf16. Training: 1,000 steps, batch size 2, sequence length 1024, AdamW (LR 1×10 −3). The student is wrapped in LoRA adapters on the q/v/output projections and MLP modules (rank 64, α=128 , dropout 0.05); torchtune trains only the adapters via its ForwardKLLoss with kd ratio 0.5, while SilverSpoon-KD applies the same LoRA configura-tion through its standard adapter integration with response-based KD. torchtune’s ForwardKLLoss 
+
+does not expose a temperature parameter; SilverSpoon-KD’s reported numbers correspond to its toolkit-default T =2 , α=0 .5 to keep the comparison representative of typical use rather than artifi-cially matched. 
+
+Capability frontier (Qwen3-{4B, 8B, 14B }→0.6B / Dolma, 2 ×A100). For each (teacher, toolkit) pair the benchmarking script binary-searches the maximum batch size that fits on 2×A100 (40 GB per-GPU) at sequence length 1024, then measures throughput at that batch size in bf16 with AdamW. SilverSpoon-KD is configured with FSDP-sharded teacher placement (teacher placement="fsdp" ), splitting the 14B teacher’s ∼28 GB of bf16 weights across the two GPUs at ∼14 GB per GPU; DistillKit and TextBrewer support only replicated teachers (the full ∼28 GB on each GPU), which leaves no headroom for student parameters, optimizer states, gradients, and activations on a 40 GB card and forces DistillKit to OOM and TextBrewer to bs=1. Reported peak memory and throughput are averaged over the post-warmup measurement window; incremental JSON saves between (toolkit, teacher) pairs let preempted jobs retain partial measure-ments. 
+
+Additional placement sweeps (not reported in §4.3). The benchmarking driver supports three further sweeps beyond the head-to-head and teacher-scaling settings, exercised during development but kept out of the headline tables to preserve focus. (1) A teacher-placement comparison on 4 ×A40 contrasts replicated, FSDP-sharded, and split-GPU placement (teacher on GPUs 2–3, student DDP on GPUs 0–1) at fixed batch size; the FSDP-sharded and split-GPU variants are unavailable in Dis-tillKit and TextBrewer. (2) An OOM-boundary probe extends the batch-size search at sequence lengths {1024 , 2048 , 4096 } on 2 ×A40, surfacing each toolkit’s per-placement maximum batch. (3) A FSDP-vs.-tensor-parallel probe on 4 ×A40 substitutes tensor-parallel teacher inference for 27 FSDP all-gather, trading a per-step weight gather for activation-communication cost; the trade-off is teacher-size-dependent. All three are reproducible from the experiments repository. The configurations above establish that the headline numbers in Table 2 reflect each comparison toolkit’s default or recommended setup rather than a stripped-down version, and that the capability-frontier discrepancy at Qwen3-14B (Table 3) is driven by SilverSpoon-KD’s FSDP-sharded teacher placement rather than incidental engineering differences—the only configurable axis on which the compared toolkits genuinely diverge at scale. 28

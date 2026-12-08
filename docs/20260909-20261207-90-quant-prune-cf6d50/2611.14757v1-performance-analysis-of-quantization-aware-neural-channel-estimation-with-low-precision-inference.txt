@@ -1,0 +1,719 @@
+Performance Analysis of Quantization-Aware Neural
+Channel Estimation with Low-Precision Inference
+Joonas T¨orm¨al¨a†, SaiKrishna Saketh Yellapragada∗, Eeli Susan†, Esa Ollila∗
+†Nokia Solutions and Networks Oy, Finland, ∗Aalto University, Finland
+Abstract—Neural channel estimators can improve radio per-
+formance of 5G receivers, but real-time deployment in Radio
+Access Network (RAN) imposes strict latency and power budgets.
+Prior studies of quantized neural channel estimators assess this
+cost through mean-squared error or analytic operation counts. In
+this paper, we train a 1D-Convolutional Neural Network (CNN)
+channel estimator for the 5G New-Radio (NR) Physical Uplink
+Shared Channel (PUSCH) with INT8 and FP8 Quantization-
+Aware Training (QAT), and we evaluate its radio performance
+together with its latency, power, and energy on an NVIDIA
+H100 Graphics Processing Unit (GPU). On TDL-A and TDL-
+C channel at User Equipment (UE) speeds up to 35 m/s, both
+8-bit models stay within 0.025 dB of FP32 at 10% Block Error
+Rate (BLER). At batch size 128, INT8 reduces the latency by
+16%, the incremental GPU power by 33%, and the energy per
+query by 26%, compared with 6%, 26%, and 21% for FP8. INT8
+is therefore the preferred format.
+Index Terms—channel estimation, quantization-aware training,
+QAT, convolutional neural networks, 5G NR, PUSCH, INT8, FP8
+I. INTRODUCTION
+Deep learning-based physical-layer processing is now a
+practical means of enhancing wireless receiver performance.
+Channel estimation is a key operation in the physical-layer
+receiver chain, since channel-estimate quality sets the reliabil-
+ity of the subsequent equalization and decoding. Conventional
+model-based estimators, including Least-Squares (LS) and
+Linear Minimum Mean Squared Error (LMMSE) methods,
+remain the reference for Orthogonal Frequency Division Mul-
+tiplexing (OFDM) and for terrestrial 5G New-Radio (NR) [1]–
+[3]. Learned neural receivers and neural channel estimators
+improve on LS and LMMSE channel estimation in standard-
+compliant 5G NR [4]–[7]. Accuracy gains of learned neural
+receivers and neural channel estimators commonly come from
+architectures with a large computational and memory footprint,
+and a large footprint restricts deployment on platforms with
+tight latency and power limits.
+Neural channel estimators learn the channel, and learned
+receivers can fold equalization and demapping into the same
+model, but real-time Radio Access Networks (RANs) imposes
+strict latency and power budgets. Reduced precision is one
+way to meet those budgets. The authors of [5] run Multi-User
+Multiple-Input Multiple-Output (MU-MIMO) Physical Uplink
+Shared Channel (PUSCH) processing that adapts to varying
+Modulation and Coding Schemes (MCSs) without retraining,
+and achieve sub-millisecond inference with TensorRT on an
+NVIDIA A100 Graphics Processing Unit (GPU) using FP16
+weights. Convolutional Neural Network (CNN) models retain
+near full-precision Block Error Rate (BLER) under 8-bit Post-
+Training Quantization (PTQ), and Quantization-Aware Train-
+ing (QAT) extends this robustness down to 4-bit weights [8],
+[9].
+Architecture-level redesign also lowers the computational
+cost of learned baseband models. SpikingRx replaces artifi-
+cial neurons in a CNN-based model with spiking neurons,
+which approaches the link performance of the corresponding
+artificial-neuron model at an estimated 9× lower energy, and
+remains robust to 8-bit weight quantization [10]. For channel
+estimation, the authors of [11] proposed a single-hidden-layer
+Deep Neural Network (DNN) that estimates the channel im-
+pulse response from Sounding Reference Signal (SRS) pilots,
+and INT8 weights of the single-hidden-layer DNN cause negli-
+gible Mean Squared Error (MSE) degradation. CHEA replaces
+global attention with windowed multi-resolution attention for
+5G NR MU-MIMO PUSCH channel estimation [12]. A single
+trained CHEA model supports different Physical Resource
+Block (PRB) allocations, and its Multiply–accumulate (MAC)
+count scales linearly with the number of subcarriers. In ad-
+dition, CHEA reports the lowest MSE among the compared
+LS, LMMSE, convolutional, and attention-based estimators, at
+2.8× to 22.0× fewer MACs than the attention-based estima-
+tors. Channelformer obtains a comparable parameter reduction
+by pruning an attention-based channel estimator, removing
+up to 70% of the Channelformer parameters with little loss
+in estimation accuracy [6]. Lightweight convolutional channel
+estimators for onboard inference report accuracy as MSE and
+cost as a floating-point operation count [13].
+No prior work has jointly quantified how INT8 and FP8
+QAT of a neural channel estimator affects BLER, inference
+latency, power, and energy on a GPU. We close that gap
+for a One Dimensional (1D) CNN estimator of the 5G NR
+PUSCH, trained in both formats and measured with TensorRT
+on an NVIDIA H100 GPU. The comparison covers BLER
+under User Equipment (UE) mobility, including a channel
+model withheld from training, together with measured latency,
+incremental GPU power, and energy per query, and it uses
+those measurements to choose between the two 8-bit formats.
+The rest of the paper is organized as follows. Section II
+introduces the uplink model and QAT. Section III describes
+the quantized channel estimator. Section IV presents the link-
+level and hardware results, and Section V concludes the paper.
+arXiv:2611.14757v1  [eess.SP]  10 Nov 2026
+
+
+II. SYSTEM MODEL AND QUANTIZATION-AWARE
+TRAINING
+A. Uplink Setup
+We consider a 5G NR Single-Input-Multiple-Output (SIMO)
+uplink in which a single-antenna UE transmits an OFDM
+PUSCH to a base station with NRx receive antennas. The
+payload bits are encoded with a Low-Density Parity-Check
+(LDPC) code and mapped to Quadrature Amplitude Modula-
+tion (QAM) symbols on a resource grid of T OFDM symbols
+and F subcarriers, indexed by the symbol n and the subcarrier
+k. A Type 1 Demodulation Reference Signal (DMRS) occupies
+every second subcarrier of two OFDM symbols and provides
+P pilots per DMRS symbol. We denote the set of DMRS-
+symbol indices by NDMRS, with NDMRS = |NDMRS| = 2, and
+the set of pilot-subcarrier indices in DMRS symbol n by Pn,
+with |Pn| = P for every n ∈NDMRS. The channel follows a
+3GPP Tapped Delay Line (TDL) model at carrier frequency fc.
+For a UE speed v, the maximum Doppler shift is fD = vfc/c,
+where c denotes the speed of light.
+At the receiver, after cyclic-prefix removal and the Fast
+Fourier Transform (FFT), the received vector at symbol n and
+subcarrier k is
+yn,k = hn,k xn,k + nn,k,
+(1)
+where yn,k ∈CNRx×1 is the received signal vector, hn,k ∈
+CNRx×1 is the channel frequency response, xn,k is the transmit-
+ted symbol with E[|xn,k|2] = 1, and nn,k ∼CN(0, σ2INRx) is
+the noise. Here, CN denotes a circularly symmetric complex
+Gaussian distribution, and INRx is the NRx-dimensional identity
+matrix. The scalar channel coefficient on receive antenna r
+is denoted by hr,n,k, so that hn,k = [h1,n,k, . . . , hNRx,n,k]⊤.
+Similarly, yr,n,k denotes the r-th component of yn,k. Table I
+summarizes the link, training, and evaluation parameters.
+TABLE I: Simulation parameters.
+Parameter
+Value
+Link
+Receive antennas NRx
+4
+Subcarrier spacing
+15 kHz
+OFDM symbols T
+14
+Subcarriers F
+96 (8 PRBs)
+DMRS
+Type 1, 2 symbols
+Pilots per DMRS symbol P
+48
+Modulation and coding
+64-QAM (MCS 20)
+Carrier frequency fc
+3.5 GHz
+Delay spread
+100 ns
+Training
+Channel
+TDL-A
+UE speed v
+U(0, 35) m/s
+Signal-to-Noise-Ratio (SNR)
+U(−5, 20) dB
+Epochs × steps
+100 × 200
+Optimizer
+Adam
+Learning rate
+Cosine, 10−3 to 10−5
+Evaluation
+Channels
+TDL-A, TDL-C
+UE speed v
+10, 20, 35 m/s
+Eb/N0 range
+6 to 7.5 dB, 0.1 dB step
+Slots per Eb/N0 point
+25,600
+(a) FP32
+2
+16
+32
+64
+32
+2
+2
+2
+Conv1d (k=5) + ReLU
+ˆhLS
+r,n
+48×2
+Conv1d
+k=5
+Lin.
+48→96
+ar,n
+96×2
+(b) INT8 / FP8 QAT
+Q
+Q
+Q
+Q
+Q
+Q
+W1
+Q
+W2
+Q
+W3
+Q
+W4
+Q
+W5
+float
+float
+Q: quantize–dequantize. INT8: per-tensor weights and activations.
+FP8 E4M3: per-channel weights, per-tensor activations.
+Fig. 1: 1D CNN channel estimator: (a) FP32 model and (b)
+QAT model with Quantize-Dequantize (Q-DQ) nodes on the
+input, the weights, and the Rectified Linear Unit (ReLU)
+outputs. Block height grows with the number of output chan-
+nels, indicated above each block. Every convolution keeps
+the length of 48 pilots, and the last convolution and the
+upsampling remain in floating point.
+B. Channel Estimation
+At pilot subcarrier p ∈Pn of DMRS symbol n ∈NDMRS,
+the LS estimate on receive antenna r is
+ˆhLS
+r,n,p = yr,n,p/xn,p.
+(2)
+These estimates are noisy and available on only half of the
+subcarriers. The baseline LS estimator of Sionna [14] averages
+each pair of adjacent pilot estimates, which separates the
+ports of a Code Division Multiplexing (CDM) group, and
+then interpolates linearly in frequency and time to the full
+resource grid. Our channel estimator in Section III replaces
+the averaging and the frequency interpolation: for each receive
+antenna r and DMRS symbol n, it maps the P pilot-based
+estimates {ˆhLS
+r,n,p : p ∈Pn} to the full set of F subcarrier
+estimates {ˆhr,n,k : k = 1, . . . , F}. Linear interpolation in time
+between the two DMRS symbols provides the channel on the
+data symbols. Both receivers then apply LMMSE equalization
+with the error variance of the averaged LS estimate, soft
+demapping, and LDPC decoding.
+C. Quantization-Aware Training
+QAT simulates the target numerical format by inserting fake
+quantizers, implemented as Q-DQ nodes, into the forward
+pass. Each node quantizes a tensor and immediately dequan-
+tizes it, so that the loss accounts for the rounding error of that
+format. For 8-bit integer quantization (INT8), each real-valued
+entry x with scale s is mapped to
+˜x = s · clip
+ ⌊x/s⌉, qmin, qmax
+
+,
+(3)
+
+
+5
+6
+7
+8
+9
+10
+11
+Eb/N0 (dB)
+10−3
+10−2
+10−1
+100
+BLER
+TDL-A, UE Speed = 10 m/s
+5
+6
+7
+8
+9
+10
+11
+Eb/N0 (dB)
+TDL-A, UE Speed = 20 m/s
+5
+6
+7
+8
+9
+10
+11
+Eb/N0 (dB)
+TDL-A, UE Speed = 35 m/s
+5
+6
+7
+8
+9
+10
+11
+Eb/N0 (dB)
+10−3
+10−2
+10−1
+100
+BLER
+TDL-C, UE Speed = 10 m/s
+5
+6
+7
+8
+9
+10
+11
+Eb/N0 (dB)
+TDL-C, UE Speed = 20 m/s
+5
+6
+7
+8
+9
+10
+11
+Eb/N0 (dB)
+TDL-C, UE Speed = 35 m/s
+5.5
+6.0
+6.5
+7.0
+10−2
+10−1
+100
+6.0
+6.5
+7.0
+10−2
+10−1
+100
+7.5
+8.0
+8.5
+9.0
+10−2
+10−1
+100
+5.5
+6.0
+6.5
+7.0
+10−2
+10−1
+100
+6.0
+6.5
+7.0
+10−2
+10−1
+100
+7.5
+8.0
+8.5
+9.0
+10−2
+10−1
+100
+baseline-perfect-csi
+cnn-fp32
+cnn-qat-int8
+cnn-qat-fp8
+baseline-ls-estimation
+10% BLER
+Fig. 2: BLER versus Eb/N0 for 64-QAM (MCS 20) with ideal Channel State Information (CSI) and the baseline LS, FP32,
+INT8 and FP8 estimators. Rows show TDL-A and TDL-C, columns show UE speeds of 10, 20 and 35 m/s, and the insets
+enlarge the shaded 5.5–7 dB, 5.8–7.3 dB and 7.5–9 dB regions respectively.
+where ⌊·⌉denotes rounding to the nearest integer and
+[qmin, qmax] is the range of a signed or unsigned 8-bit integer.
+For 8-bit floating-point quantization (FP8), we use the Open
+Compute Project (OCP) E4M3 format, which allocates one
+sign bit, four exponent bits, and three mantissa bits. The fake
+quantizer rounds x/s to the nearest E4M3 value and multiplies
+the result by s. The E4M3 levels are nonuniform and are dens-
+est near zero. The scale s is either common to a tensor (per-
+tensor) or specific to each output channel of a weight tensor
+(per-channel); Section III-B states which choice each format
+uses. In the backward pass, the Straight-Through Estimator
+(STE) [15] passes the gradient through the rounding operation
+unchanged, so the optimizer updates the full-precision weights.
+III. QUANTIZED CHANNEL ESTIMATOR
+A. Network Architecture
+The estimator fθ processes each receive antenna and each
+DMRS symbol independently. For receive antenna r and
+DMRS symbol n ∈NDMRS, its input ˆhLS
+r,n ∈RP ×2 contains
+the real and imaginary parts of the P LS estimates in (2). As
+shown in Fig. 1(a), the network consists of five 1D convo-
+lutional layers with kernel size 5 and the channel sequence
+2→16→32→64→32→2, and each of the first four layers is
+followed by a ReLU. The upsampling from the pilot grid to the
+subcarrier grid has no trainable parameters, so we implement
+it as a fixed linear interpolation U, applied separately to the
+two output feature channels, that maps the P outputs to the
+F subcarriers,
+ar,n = U
+ fθ(ˆhLS
+r,n)
+
+∈RF ×2.
+(4)
+The resulting complex channel estimate at subcarrier k is
+ˆhr,n,k = [ar,n]k,1 + j[ar,n]k,2,
+k = 1, . . . , F,
+(5)
+The model has 23,666 parameters and requires 1.13 × 106
+MAC operations per receive antenna and DMRS symbol,
+of which the two 64-channel layers account for 87%. One
+DMRS symbol over all NRx = 4 antennas thus requires
+4.52 × 106 MACs, whereas the upsampling adds fewer than
+103 operations.
+B. INT8 and FP8 Quantization
+For QAT, Brevitas [16] inserts the fake quantizers of Sec-
+tion II-C on the network input, the weights, and the ReLU
+outputs (Fig. 1(b)). INT8 uses per-tensor scales for weights
+and activations. For FP8, the weights use per-output-channel
+scales, so that the weights of each filter use the full dynamic
+range of E4M3, whereas the activations use per-tensor scales.
+Both quantized models are exported through Open Neural
+Network Exchange (ONNX) to TensorRT for inference.
+The FP32 weight distributions further motivate this quanti-
+zation strategy. As illustrated in Fig. 3, all five convolutional
+
+
+Fig. 3: Weight distribution across the convolutional layers of
+the trained FP32 channel estimator. Boxes show the interquar-
+tile range, center lines the median, whiskers extend to 1.5
+times the interquartile range, and circles denote outliers. The
+central distributions are compact and centered near zero, while
+isolated outliers widen the ranges of Conv3 and Conv4. Such
+weight distributions motivate 8-bit QAT, since INT8 per-tensor
+scaling and FP8 per-output-channel scaling can capture the
+layer-wise dynamic range with limited quantization error.
+layers are centered near zero. Conv2–Conv5 have compact
+central distributions, while the wider layer-wise ranges of
+Conv3 and Conv4 are caused by relatively few outliers. INT8
+maps each layer’s signed range to 8 bits with a per-tensor
+scale, whereas FP8 combines the exponent range of E4M3
+with per-output-channel scaling. Both formats can therefore
+capture the observed dynamic range while retaining resolution
+around zero, which helps explain the small BLER penalty
+reported in Section IV.
+The estimator consists only of standard 1D convolutions,
+ReLU activations, and linear interpolation, for which com-
+mon deep learning frameworks and GPU libraries provide
+optimized low-precision kernels [17]–[23]. It can therefore be
+deployed without custom operators.
+C. Loss and Training Schedule
+We train the estimator to minimize the per-subcarrier nor-
+malized squared error between the estimate and the true
+channel coefficients of the DMRS symbols. Let hb,r,n,k and
+ˆhb,r,n,k denote the true and estimated channel coefficients for
+slot b, receive antenna r, OFDM symbol n, and subcarrier k.
+We define Ntr = BNRxNDMRS as the total number of receive-
+antenna and DMRS-symbol pairs across all slots in the batch.
+The loss is
+L(θ) =
+1
+NtrF
+B
+X
+b=1
+NRx
+X
+r=1
+X
+n∈NDMRS
+F
+X
+k=1
+|ˆhb,r,n,k −hb,r,n,k|2
+|hb,r,n,k|2 + ϵ
+. (6)
+where ϵ = 10−7 stabilizes the denominator. The SNR and UE
+speed of each TDL-A training slot are drawn uniformly from
+the ranges in Table I. The FP32 model is trained with Adam
+FP32
+INT8
+FP8
+0
+50
+100
+150
+127.4
+84.9
+93.7
+Incremental power (W)
+(a)
+FP32
+INT8
+FP8
+0
+5
+10
+15
+13.15
+9.72
+10.34
+Energy per query (mJ)
+(b)
+Fig. 4: GPU efficiency on an NVIDIA H100 with TensorRT at
+batch size 128. (a) Mean power above the 70.1 W idle level.
+(b) Energy per query.
+and a cosine learning-rate schedule, using a batch size of B =
+128 slots, so that Ntr = BNRxNDMRS = 1024. Both quantized
+models warm-start from the trained FP32 weights and are fine-
+tuned with the same schedule and the fake quantizers active.
+IV. EXPERIMENTAL RESULTS
+We evaluate the FP32, INT8 and FP8 estimators in terms
+of BLER and GPU efficiency.
+Evaluation setup. We simulate the BLER in Sionna [14]
+on TDL-A and on TDL-C, which is not seen during training.
+Effect of UE speed. Fig. 2 and Table II show that the FP32
+estimator operates close to ideal CSI at low speed. At 10%
+BLER, the gap is 0.24 dB at 10 m/s and 0.45 dB at 20 m/s.
+At 35 m/s, which corresponds to a maximum Doppler shift
+of 408 Hz at 3.5 GHz, the gap grows to about 1.8 dB, and the
+BLER remains near 1.4×10−3 at 12 dB. This floor appears for
+all three precisions, so we attribute it to the pilot layout rather
+than to quantization. The CNN refines each DMRS symbol
+only in frequency, and linear interpolation between the two
+DMRS symbols cannot follow the channel variation within
+the slot. The results on TDL-A and TDL-C differ by at most
+0.03 dB.
+TABLE II: Eb/N0 (dB) at 10% BLER and the penalty of the
+quantized models relative to FP32.
+Channel, speed
+Ideal
+FP32
+∆INT8
+∆FP8
+TDL-A, 10 m/s
+5.95
+6.19
++0.010
++0.011
+TDL-A, 20 m/s
+5.99
+6.43
++0.015
++0.018
+TDL-A, 35 m/s
+6.16
+7.93
++0.020
++0.015
+TDL-C, 10 m/s
+5.94
+6.17
++0.015
++0.016
+TDL-C, 20 m/s
+5.98
+6.41
++0.024
++0.025
+TDL-C, 35 m/s
+6.14
+7.93
++0.016
++0.021
+Effect of quantization. As Table II shows, INT8 and FP8
+need 0.010–0.025 dB more Eb/N0 than FP32 in all six cases.
+Between 6 and 7.5 dB, their BLER is on average 1.10–1.33
+times that of FP32 at 10 and 20 m/s. At 35 m/s, the ratio
+drops to 1.02, because mobility dominates the estimation error.
+The penalty is thus small, but it is consistent across both
+channels and all speeds. In contrast, INT8 and FP8 show no
+consistent ordering relative to each other.
+Hardware efficiency. Fig. 5 shows the mean TensorRT
+latency on an NVIDIA H100 as a function of batch size. At
+
+
+21
+23
+25
+27
+29
+211
+213
+10−1
+100
+Batch size
+Mean latency (ms)
+FP32
+INT8
+FP8
+Fig. 5: Mean TensorRT latency on an NVIDIA H100 versus
+batch size for the FP32, INT8 and FP8 estimators.
+batch size of 128, INT8 reduces the latency by 16%, from
+0.064 to 0.054 ms, whereas FP8 reduces it by 6%. Power and
+energy follow the same order (Fig. 4). Above the idle level
+of 70.1 W, the GPU draws additional 127.4 W with FP32,
+84.9 W with INT8 and 93.7 W with FP8. The energy per
+query decreases accordingly, from 13.15 mJ to 9.72 mJ and
+10.34 mJ. The reduction is larger at large batches: at batch size
+16,384, INT8 reduces the GPU compute time by 57% and FP8
+by 40%. Since both formats give the same radio performance,
+we consider INT8 the more efficient format.
+V. CONCLUSION AND FUTURE WORK
+In this work, we evaluated quantization-aware training of
+a 1D CNN channel estimator for 64-QAM and UE speeds
+up to 35 m/s. Eight-bit QAT costs at most 0.025 dB at
+10% BLER on both TDL-A and the unseen TDL-C, and we
+observe no consistent difference between INT8 and FP8. On
+an H100, INT8 reduces the incremental GPU power by 33%
+and the energy per query by 26% relative to FP32, whereas
+FP8 reduces them by 26% and 21%. INT8 is therefore the
+preferred format. At 35 m/s, all precisions lose about 1.8 dB
+to ideal CSI, because two DMRS symbols with linear time
+interpolation cannot track the channel within the slot. Recent
+works on neural receivers have shown that FP4 microformat
+variants can outperform classical full-precision approaches
+with pruning and quantization [24]. Further optimization of
+the neural channel estimator using microformat approaches
+can be considered as future work.
+Acknowledgment
+The work of the second author has been supported by
+the 6GARROW project which has received funding from the
+Smart Networks and Services Joint Undertaking (SNS JU)
+under the European Union’s Horizon Europe research and
+innovation programme under Grant Agreement No 101192194
+and from the Institute for Information & Communications
+Technology Promotion (IITP) grant funded by the Korean
+government (MSIT) (No. RS-2024-00435652).
+REFERENCES
+[1] J. J. van de Beek, O. Edfors, M. Sandell, S. K. Wilson, and P. O.
+B¨orjesson, “On channel estimation in OFDM systems,” in Proc. IEEE
+Veh. Technol. Conf. (VTC), 1995, vol. 2, pp. 815–819.
+[2] Y. Li, L. J. Cimini, and N. R. Sollenberger, “Robust channel estimation
+for OFDM systems with rapid dispersive fading channels,”
+IEEE
+Transactions on Communications, vol. 46, no. 7, pp. 902–915, 1998.
+[3] V. Savaux and Y. Lou¨et, “LMMSE channel estimation in OFDM context:
+a review,” IET Signal Processing, vol. 11, no. 2, pp. 123–134, 2017.
+[4] M. Honkala, D. Korpi, and J. Huttunen, “DeepRx: Fully Convolutional
+Deep Learning Receiver,” IEEE Transactions on Wireless Communica-
+tions, vol. 20, no. 6, pp. 3925–3940, 2021.
+[5] R. Wiesmayr, S. Cammerer, F. A. Aoudia, J. Hoydis, J. Zakrzewski, and
+A. Keller, “Design of a standard-compliant real-time neural receiver
+for 5G NR,” in Proc. IEEE Int. Conf. Mach. Learn. Commun. Netw.
+(ICMLCN), 2025, pp. 1–6.
+[6] D. Luan and J. Thompson,
+“Channelformer: Attention based neural
+solution for wireless channel estimation and effective online training,”
+IEEE Transactions on Wireless Communications, vol. 22, no. 10, pp.
+6562–6577, 2023.
+[7] S. S. Yellapragada, A. K. Kocharlakota, M. Costa, E. Ollila, and S. A.
+Vorobyov,
+“Computationally efficient neural receiver via axial self-
+attention,”
+in Proc. IEEE Int. Workshop on Signal Processing and
+Artificial Intelligence in Wireless Communications (SPAWC), 2026.
+[8] S. S. Yellapragada, E. Ollila, and M. Costa,
+“Efficient Deep Neural
+Receiver with Post-Training Quantization,” in Proc. 59th Asilomar Conf.
+Signals, Syst., Comput., 2025, arXiv:2508.06275.
+[9] S. S. Yellapragada, E. Ollila, and M. Costa, “Efficient Quantization-
+Aware Neural Receivers: Beyond Post-Training Quantization,”
+in
+Proc. IEEE Int. Conf. Acoust., Speech Signal Process. (ICASSP), 2026,
+arXiv:2509.13786.
+[10] A. Gupta, O. Dizdar, Y. Chen, and S. Wang,
+“Neuromorphicrx:
+From neural to spiking receiver,”
+IEEE Transactions on Wireless
+Communications, vol. 25, pp. 10161–10174, 2026.
+[11] H. W. Lee and S. W. Choi, “A light-weighted machine learning approach
+to channel estimation for new-radio systems,” Electronics, vol. 12, no.
+23, pp. 4740, 2023.
+[12] M. Abdollahpour, M. Bertuletti, Y. Zhang, Y. Li, L. Benini, and
+A. Vanelli-Coralli, “Scalable attention for 5G NR channel estimation,”
+in 2026 IEEE 37th International Symposium on Personal, Indoor and
+Mobile Radio Communications (PIMRC), 2026, pp. 1–6.
+[13] M. Abdollahpour, B. De Filippo, C. Amatetti, and A. Vanelli-
+Coralli, “On-board AI-based channel estimation for LEO NTNs,” 2026,
+arXiv:2607.15127.
+[14] J. Hoydis, S. Cammerer, F. A. Aoudia, M. Nimier-David, L. Maggi,
+G. Marcus, A. Vem, and A. Keller, “Sionna,” https://nvlabs.github.io/
+sionna/, 2022, Version 1.1.0.
+[15] Y. Bengio, N. L´eonard, and A. Courville, “Estimating or propagating
+gradients through stochastic neurons for conditional computation,” arXiv
+preprint arXiv:1308.3432, 2013.
+[16] G. Franco, P. Monteagudo-Lago, I. Colbert, A. Pappalardo, and N. J.
+Fraser, “Xilinx/brevitas,” https://doi.org/10.5281/zenodo.3333552, 2026.
+[17] S. Chetlur, C. Woolley, P. Vandermersch, J. Cohen, J. Tran, B. Catanzaro,
+and E. Shelhamer,
+“cuDNN: Efficient primitives for deep learning,”
+2014, arXiv:1410.0759.
+[18] Advanced Micro Devices,
+“AMD ROCm software documentation,”
+https://rocm.docs.amd.com, Accessed Sep. 30, 2026.
+[19] J. Khan, P. Fultz, A. Tamazov, D. Lowell, C. Liu, M. Melesse, M. Nand-
+himandalam, K. Nasyrov, I. Perminov, T. Shah, et al., “MIOpen: An open
+source library for deep learning primitives,” 2019, arXiv:1910.00078.
+[20] A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury, G. Chanan,
+T. Killeen, Z. Lin, N. Gimelshein, L. Antiga, et al.,
+“PyTorch: An
+imperative style, high-performance deep learning library,” in Advances
+in Neural Information Processing Systems, 2019.
+[21] M. Abadi, P. Barham, J. Chen, Z. Chen, A. Davis, J. Dean, M. Devin,
+S. Ghemawat, G. Irving, M. Isard, et al., “TensorFlow: A system for
+large-scale machine learning,” in Proc. 12th USENIX Symposium on
+Operating Systems Design and Implementation (OSDI), 2016, pp. 265–
+283.
+[22] J. Bradbury, R. Frostig, P. Hawkins, M. J. Johnson, C. Leary, D. Maclau-
+rin, G. Necula, A. Paszke, J. VanderPlas, S. Wanderman-Milne, and
+Q. Zhang,
+“JAX: Composable transformations of Python+NumPy
+programs,” https://github.com/jax-ml/jax, 2018.
+
+
+[23] NVIDIA Corporation, “TensorRT developer guide,” https://docs.nvidia.
+com/deeplearning/tensorrt/, Accessed Sep. 30, 2026.
+[24] S. S. Yellapragada, E. Ollila, M. Costa, and Y. Li,
+“Floating-point
+microformat quantization and pruning for efficient MU-MIMO neural
+receivers,” 2026, arXiv:2609.31177.

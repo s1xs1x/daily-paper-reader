@@ -1,0 +1,1237 @@
+Title: Teaching Students to Stand on Their Own: Distilling Vision Foundation Models for Fine-Grained Few-Shot Class-Incremental Learning
+
+URL Source: https://arxiv.org/pdf/2611.33749v1
+
+Published Time: Thu, 26 Nov 2026 02:00:06 GMT
+
+Number of Pages: 20
+
+Markdown Content:
+# Teaching Students to Stand on Their Own: Distilling Vision Foundation Models for Fine-Grained Few-Shot Class-Incremental Learning 
+
+Junsu Kim Seungryul Baek 
+
+Ulsan National Institute of Science and Technology, South Korea 
+
+Abstract 
+
+Fine-grained few-shot class-incremental learning (FG-FSCIL) aims to incrementally learn visually similar new classes from limited images without catastrophic forgetting. Prior work typically learns strong representations on base classes or leverages vision foundation models (VFMs) directly as backbones or via knowledge distillation. However, VFM backbones incur high computational costs and do not guarantee fine-grained recognition. Although knowledge distillation reduces inference cost, our preliminary experiments reveal that distilled students still lag substantially behind their VFM teachers, particularly on new classes. To address this limitation, we propose STAND, a systematic VFM-to-student distillation design tailored for FG-FSCIL. Specifically, STAND connects the teacher and student by equipping the student with a fixed copy of the teacher’s classifier, aligning their outputs via projectors, and feeding both models composite images that combine different training images. On these composite images, relation distillation matches how the teacher and the student relate each image to other images, while difference distillation matches how this relation changes between two composite images. Finally, we freeze the student and classify new classes using length-calibrated prototypes, which restore the reduced similarity of few-shot prototypes. Extensive evaluations demonstrate that STAND achieves state-of-the-art performance across FG-FSCIL datasets at low computational cost, while generalizing across student backbones and broader datasets. 
+
+## 1. Introduction 
+
+Deep neural networks recognize a fixed set of classes well, yet new classes keep appearing after training. To handle this, class-incremental learning (CIL) [1–3] adds new classes over sessions while keeping earlier classes recognizable. In real-world scenarios, new classes often come with limited images, driving the emergence of few-shot class-incremental learning (FSCIL) [4–6], where a model is first trained on base classes with sufficient images and then learns each new class from only a few images. Yet prior FSCIL methods mostly target datasets with clearly distinct classes ( e.g ., miniImageNet [7] and CIFAR-100 [8]) and fall short on fine-grained classes, which differ only in subtle visual details and are common in practice. Fine-grained FSCIL (FG-FSCIL) [9–11] thus asks a model to learn such classes from limited images. In this setting, methods [9, 12] typically freeze the representation learned from the base classes and represent each new class by a prototype built from the mean feature of its images. Since this base representation is not updated for new classes, FG-FSCIL needs it to already capture the subtle details that separate these classes. Accordingly, existing work strength-ens it in two directions: learning more from the base images and leveraging large pretrained models. The first direction learns more from the base images to prepare for new classes. Some methods derive virtual classes from these images to reserve room for them in the feature space [6, 11, 13], while others refine fine-grained features with frequency components [9] or masked images [12]. De-spite these additions, the effectiveness remains limited on fine-grained datasets, as shown in Fig. 1. The second direction leverages large pretrained models Method  Venue  Backbone                                         
+
+> Average accuracy (%)
+> FGVC-Aircraft Stanford Cars
+> 60 base + 8 × 5-way 5-shot 106 base + 9 × 10-way 5-shot
+> FSCIL methods
+> CVPR’22 ResNet-12 40.5 56.2
+> CVPR’23 ResNet-18 64.3 65.9
+> NeurIPS’23 ResNet-12 43.4 57.4
+> CVPR’24 ViT-B/16 45.9 47.2
+> ECCV’24 ResNet-12 48.1 53.8
+> AAAI’25 ResNet-12 45.2 46.5
+> CVPR’25 ViT-B/16 79.4
+> CVPR’26 ViT-B/16 48.0 76.2
+> Fine-grained FSCIL methods
+> PR’24 ResNet-12 43.1 58.1 NeurIPS’25 ResNet-12 59.2 68.4
+> IJMIR’26 ResNet-12 55.1 63.0
+> ResNet-12 76.6 85.6 STAND (ours) ICONIP’25 ResNet-12 49.5 60.1
+> ↑12.3 ↑6.2
+> 49.5
+> FACT SAVC †
+> TEEN PriViLege †
+> CLOSER ADBS BiMC †
+> HyCal †
+> PFR MEL
+> PE-Net
+> LGF
+> (†pretrained)
+> [6] [13] [25] [14] [26] [27] [15] [16] [9] [10] [12] [11]
+
+Figure 1. FG-FSCIL performance comparison. STAND (ours) achieves substantial gains in average accuracy on FGVC-Aircraft and Stanford Cars with ResNet-12 (scratch), even surpassing pre-trained ResNet-18 and vision transformers (ViTs). Arrows give our gain over the second-best method, which is underlined. 
+
+called vision foundation models (VFMs), which carry gen-eral visual knowledge from large-scale pretraining. The most direct way to harness them is to use them as backbones, as in PriViLege [14], which tunes a pretrained vision transformer (ViT) with prompts, and in BiMC [15] and HyCal [16], which classify with prototypes built on frozen CLIP [17] features. Yet none of them stays strong on both fine-grained datasets in Fig. 1, showing that a large model alone does not ensure fine-grained recognition. Moreover, it incurs a high computational cost, naturally motivating knowledge distilla-tion (KD) [18], which transfers a large teacher’s knowledge into a small student. LGF [11] applies it with a CLIP teacher, yet its accuracy in Fig. 1 remains modest. This raises a ques-
+
+1arXiv:2611.33749v1 [cs.CV] 25 Nov 2026 tion: Do VFMs hold the knowledge that FG-FSCIL needs, and if so, how much of it reaches a small student? 
+
+To answer this, we conduct a pilot study (Sec. 3.2) with several VFMs. First, we train a linear classifier on their frozen features [19, 20] with the base classes. Second, we distill each VFM into a small student using standard KD [18], recent distillation methods [21, 22], or MixUp inputs [23, 24]. The strongest VFMs far exceed recent FG-FSCIL methods, suggesting that they hold the knowl-edge that FG-FSCIL needs. However, much of it fails to reach the student. Even the best student stays well below its teacher, particularly on new classes, while also lagging on base classes. These observations motivate a more systematic distillation design that keeps the base representation useful for new classes. In this paper, we propose STAND, a systematic design that distills VFM knowledge into a small student for FG-FSCIL by shaping the structure, inputs, and objectives of distillation together. First, we connect the two models by giving the student a copy of a classifier trained on the teacher and aligning their outputs with projectors. Next, we feed both models composite images that combine different train-ing images, exposing the student to richer visual information than individual base classes offer. Finally, based on these inputs, we propose relation distillation and difference distilla-tion, which teach the student how the teacher compares each input with other images and how this comparison changes between two inputs, respectively. These choices let VFM knowledge reach the student, which then stands on its own beyond the base classes. Further, since new classes have only a few images, their prototypes are less similar to test images than those of base classes, so we introduce length-calibrated prototypes, which restore this similarity and let new classes compete with base classes. Extensive experiments show that STAND achieves state-of-the-art performance on FG-FSCIL datasets, and our analyses verify its flexibility across student backbones, generality on broader datasets, and efficiency. Our contributions are as follows: • We propose STAND, a systematic design that distills VFM knowledge into a small student for FG-FSCIL, keeping the base representation useful for new classes. • We introduce length-calibrated prototypes, which restore the reduced similarity of few-shot prototypes. • We demonstrate the effectiveness, flexibility, generality, and efficiency of STAND through in-depth analyses. 
+
+## 2. Related work 
+
+2.1. Continual learning (CL) 
+
+Few-shot class-incremental learning (FSCIL). In CIL, re-play methods revisit stored examples to retain earlier classes in classification [1] and object detection [28]. FSCIL extends CIL to new classes with limited images [4]. To prepare for these new classes, FACT [6], SAVC [13], and DPCL [29] shape the base representation with virtual classes derived from the base classes, while TEEN [25] and ADBS [27] adjust the classifier with calibrated prototypes or per-class decision boundaries. Fixed class directions arranged as a simplex equiangular tight frame (ETF) guide feature learn-ing in FSCIL [30] and tiny-pollinator detection [31]. Further, since updating the representation with limited images causes overfitting and forgetting, most methods freeze their base representation while learning new classes [5, 6, 25, 26]. We follow this practice, freezing the base representation and representing new classes with their prototypes. 
+
+Fine-grained FSCIL (FG-FSCIL). FG-FSCIL further re-quires a model to distinguish classes with subtle differences from limited images. PFR [9] addresses this with image fre-quency components, PE-Net [12] reduces background influ-ence with masked images, and MEL [10] updates its feature extractor as new classes arrive. More recently, LGF [11] borrows pretrained knowledge from CLIP [17] through dis-tillation for fine-grained classification. 
+
+2.2. Vision foundation models for CL 
+
+Vision foundation models (VFMs) pretrained on images alone [19, 20] or with text [17, 32] have played three roles in CL. First, they serve as backbones for recognition. PriV-iLege [14] tunes a pretrained ViT [33] with prompts and language-model knowledge; BiMC [15] calibrates visual and language prototypes from CLIP [17] without training; HyCal [16] combines cosine and Mahalanobis distances on frozen CLIP features. Second, generative VFMs such as dif-fusion models [34, 35] serve as generators that replay earlier classes [36–38] and as feature backbones [39]. Third, VFMs supervise other models during training. VLM-PL uses a vision-language model to refine pseudo-labels for incremen-tal object detection [40], and LGF distills CLIP into a student for fine-grained classification [11]. Although effective, the first two roles incur a high cost by running a large model at inference or for generation. Thus, we study how to distill VFM knowledge into a small student for FG-FSCIL. 
+
+2.3. Knowledge distillation 
+
+Knowledge distillation (KD) transfers knowledge from a large teacher to a small student [18, 41], and prior meth-ods vary its structure, inputs, and objectives. For the struc-ture, SimKD [42] aligns the student’s features to match the teacher classifier, and HCD [22] combines teacher and stu-dent features into shared logits across different architectures. For the inputs, FunMatch [23] feeds both models the same MixUp [24] images, and Marrie et al. [43] distill on synthetic images. For the objectives, students match the teacher’s out-puts [44, 45], features [46], or relations among images [47– 50], and SKD [21] matches logits and their Gram matrix. These methods are mostly developed on large datasets such         
+
+> 2050 100
+> 81.4 65.2 PE-core
+> 80.9 65.1 SigLIP2
+> 80.9 66.8 DINOv3-L
+> 69.1 61.7 C-RADIOv4
+> 64.6 58.0 AIMv2
+> 61.4 59.6 CLIP
+> (a) VFMs
+> Average Accuracy (%)
+> VFM + linear probe Student with KD MEL LGF 050 100
+> 83.9 59.9 Base. Inc.
+> DINOv3-L + linear probe 76.6 32.3 HCD
+> 75.4 31.2 KD
+> 75.9 28.9 FunMatch
+> 74.5 28.2 SKD
+> 69.0 18.6 Labels only
+> 77.9 56.2 STAND (ours)
+> (b) Distillation
+> Final-session accuracy (%)
+
+Figure 2. VFM knowledge transfer on FGVC-Aircraft. (a) Av-erage accuracy across sessions of each VFM with a linear classifier and its ResNet-12 student trained with KD. (b) Final-session base (Base.) and new-class (Inc.) accuracy with a DINOv3-L teacher and a ResNet-12 student. Labels only means no distillation. 
+
+as ImageNet [51] and evaluated on the classes used for dis-tillation. In contrast, FG-FSCIL needs the student to also recognize new classes that later arrive with limited images, so we design the structure, inputs, and objectives of distilla-tion together. 
+
+## 3. Background 
+
+3.1. Preliminaries 
+
+FG-FSCIL. FG-FSCIL starts with a base session, in which the model receives the full training set of the base classes. Then, each incremental session introduces new classes with a few images each, as in a 10-way, 5-shot session with ten new classes of five images. Each session provides only its own images, without those from earlier sessions. After each session, the model is tested on all classes seen so far. 
+
+Prototype classifier. A prototype classifier compares image features with a representative vector for each class. For class 
+
+c, a feature extractor f first maps each image in its training set Xc to a feature normalized to unit length. Next, their mean mc is rescaled to unit length, giving the prototype ˆmc:
+
+mc = 1
+
+nc
+
+X
+
+> x∈X c
+
+f (x), ˆmc = mc
+
+∥mc∥ , (1) where nc is the number of images in Xc. At inference, the predicted class ˆy of a test image x is the one whose proto-type is most similar in direction, ˆy = arg max c⟨f (x), ˆmc⟩,where the similarity ⟨· , ·⟩ is the inner product. 
+
+Knowledge distillation. KD [18] trains a student to match a teacher’s class probability distribution for the same image. Softmax converts the teacher and student class scores (logits), 
+
+oT and oS , into the two distributions. Then, the student minimizes their Kullback–Leibler (KL) divergence LKD ,
+
+LKD = KL  softmax( oT /τ ) ∥ softmax( oS /τ ), (2) where a higher temperature τ gives softer distributions. 
+
+3.2. Pilot study 
+
+To see whether VFMs hold the knowledge that FG-FSCIL needs, we train a linear classifier on the frozen features of VFMs [17, 20, 32, 52–54] with the base classes and classify new classes with prototypes. In Fig. 2(a), the strongest VFMs reach far higher average accuracy across sessions than the recent FG-FSCIL methods MEL [10] and LGF [11], suggesting that their frozen features support fine-grained recognition. Then, we distill each VFM into a student with KD [18] on the base classes and evaluate it in the same way to see how much of this knowledge transfers. This simple transfer already makes the students competitive with MEL and LGF, yet they stay well below their teachers, leaving room for more effective transfer. To see whether existing distillation methods can close this gap, we compare them in Fig. 2(b) with DINOv3-L, the teacher of the best student. Although the KD student clearly improves over the student trained without distillation (Labels only), it reaches only about half of the teacher’s final-session new-class accuracy (Inc.), while its base-class accuracy (Base.) is much closer. Even when the structure is changed with HCD [22], the inputs with FunMatch [23], or the objective with SKD [21], the new-class gap to the teacher remains almost unchanged. Therefore, knowledge distillation brings the student closer to the teacher on the base classes it is trained on, but does not ensure that VFM knowledge reaches new classes that later arrive with limited images. This calls for a more systematic design that shapes the structure, inputs, and ob-jectives of distillation together, so that VFM knowledge also reaches classes the student has not seen. Built on such a design, STAND brings the student closest to the teacher on both base and new classes in Fig. 2(b). 
+
+## 4. Method 
+
+Our approach, STAND, sets up the distillation structure and inputs (Sec. 4.1) and defines two distillation objectives (Secs. 4.2 and 4.3). Then, the frozen student recognizes new classes with length-calibrated prototypes (Sec. 4.4). Sec. 4.5 gives the protocols of each session, and Fig. 3 shows a schematic overview of the whole method. 
+
+4.1. Distillation structure and inputs 
+
+We first specialize the pretrained VFM for the base classes and transfer its classifier to the student. Specifically, we train a linear teacher projector gT and classifier weights P =
+
+{Pc} on top of its frozen feature extractor fT using base-class labels, where Pc ∈ RdT is a unit-length weight vector for each base class c. Then, for the student to distinguish the base classes as the teacher does, we freeze both and transfer these weights to the student as a fixed classifier, rather than training a separate one. Since the student feature extractor 
+
+> 3
+
+(a) Base session      
+
+> Input Construction Sec. 4.1
+> Relation Distillation Sec. 4.2 Difference Distillation Sec. 4.3 Yak-42 737-700 C-47
+> original images
+
+x
+
+˜x1
+
+˜x2
+
+VFM 
+
+> Teacher Student
+
+gT 
+
+> copy
+> Classifier weights
+
+P
+
+LCE  
+
+> fS(x)
+> VFM classifier
+
+hϕ                                   
+
+> Rk
+> t(x)· · · · · · · · · · · · · · · · · · · · · · · · · · · · · ·
+> b1b2b3bmbnb1b2b3
+> 〈t(˜ x1),b j〉〈t(˜ x2),b j〉〈z(˜ x1),b j〉〈z(˜ x2),b j〉
+> t(˜ x)
+> z(˜ x)
+> q(t(˜ xk); Rk)
+> softmax softmax
+> q(z(˜ xk); Rk)
+> KL
+> Lrel
+> ∆t
+> ∆z
+> 〈∆t,b j〉〈∆z,b j〉
+> · · · · · · · · ·
+> B={t(x)}B={t(x)}Ck={t(˜ x)}
+> q(∆ t;B)q(∆ z;B)
+> KL
+> Ldiff
+
+(b) Incremental sessions (c) Inference Sec. 4.5                
+
+> forward copy / paste composite base session only 〈· ,·〉 similarity Rk=B∪C k(reference set) frozen trained
+> Length-Calibrated Prototypes Sec. 4.4 DC-3 (class c)Student
+> mean
+
+mc
+
+ˆmc
+
+pc
+
+> unit-length feature
+
+u(x)
+
+> prototypes
+> prototype
+
+ˆmc = mc/‖mc‖
+
+> calibrated prototype
+
+pc = ˆ mc/κ γc 
+
+> calibrated prototypes test image Student
+> unit-length feature
+> u(x)
+
+pc · · ·    
+
+> nearest base new class
+> ˆy= arg max c〈u(x), p c〉
+> similarity ˆy
+
+pc
+
+ˆmcFigure 3. Overview of STAND. (a) In the base session, we train the teacher projector gT and classifier weights P on a frozen VFM and copy P as the student’s fixed VFM classifier. Next, the teacher and the student fS with projector hφ take original images x and their composite images ˜x1 and ˜x2. While the student classifies x (LCE ), relation distillation ( Lrel ) matches the similarity distributions q of the representations t and z to shared references bj , and difference distillation ( Ldiff ) does so for their differences ∆t and ∆z. (b) In incremental sessions, each new-class prototype ˆmc is built from the frozen student’s unit-length features u(x) and calibrated with the length ratio κc and strength γ. (c) At inference, a test image is assigned to the class ˆy of the most similar calibrated prototype pc.
+
+fS outputs features fS (x) ∈ RdS of a different dimension, we copy each weight vector as QP c ∈ RdS using a fixed orthonormal map Q, preserving the angles between them. The copied weights form the fixed VFM classifier, with which we train the student on the original training images. Along with transferring the classifier, we let the student learn the teacher’s responses to input images, which requires comparing the outputs of the two models in one space. Thus, we map the student features fS (x) into the output space of the teacher projector gT with a trainable student projector 
+
+hφ : RdS → RdT . This gives the teacher representation t(x)
+
+and the student representation z(x) of an image x:
+
+t(x) = ν gT (fT (x)) , z(x) = ν hφ(fS (x)) , (3) where ν(·) normalizes a vector to unit length. 
+
+Input construction. As the inputs for these responses, we construct composite images that combine different training images, exposing the student to richer visual information than individual base-class images offer. Specifically, given an original image x as the background, we randomly sample two images x1 and x2 from the same batch. Each sampled image is independently resized and pasted at a random lo-cation onto a separate copy of x, producing two composite images, ˜x1 and ˜x2. The original images train the student with the fixed VFM classifier, while the composite images are fed to both models for distillation. 
+
+4.2. Relation distillation 
+
+The composite images carry visual information beyond indi-vidual base classes, which a class label cannot express. To transfer this information, we distill how the teacher relates each composite image to other images. These other images are the original images of the base session and the compos-ite images of the current batch, which serve as references shared by both models. Specifically, the teacher representa-tions t(x) of the original images form a set B, while those of the composite images other than ˜xk form a set Ck. Together, they define the reference set Rk = B ∪ C k of references bj .For each composite image ˜xk, the teacher and the student each compare their own representation with the same ref-erences in Rk. Next, a softmax with temperature τ , as in Eq. 2, converts the resulting similarities into a distribution: 
+
+qj (v; Rk) = exp( ⟨v, b j ⟩/τ )
+
+P 
+
+> bl∈R k
+
+exp( ⟨v, b l⟩/τ ) , (4) where v denotes either the teacher representation t(˜ xk) or the student representation z(˜ xk). We refer to q(v; Rk) as the response of v. By matching these responses, the student 
+
+4learns to compare each composite image with the references as the teacher does. The relation distillation loss is the KL divergence between the teacher and student responses, aver-aged over the composite images in the batch: 
+
+Lrel = Ek KL  q(t(˜ xk); Rk) ∥ q(z(˜ xk); Rk). (5) 
+
+4.3. Difference distillation 
+
+The two composite images of x share its background and differ only in what is pasted, so the change in the teacher’s re-sponse between them reflects this difference. Relation distil-lation conveys this change only weakly, since KL divergence places little emphasis on references with low teacher prob-abilities. To capture this change, difference distillation ex-plicitly transfers how the teacher’s response varies between the two composite images, using response-difference super-vision [55] over the references in B, which both composite images share. Specifically, we compute the representation differences ∆t = t(˜ x1) − t(˜ x2) and ∆z = z(˜ x1) − z(˜ x2).Their inner products with each reference bj measure the change in its similarity, corresponding to the relative change in its probability. Next, we compute the responses of ∆t
+
+and ∆z using Eq. 4, with B replacing Rk. The response of 
+
+∆t emphasizes references whose similarities increase most from ˜x2 to ˜x1, while that of −∆t emphasizes those with the largest decreases. Therefore, we distill both directions using a sign σ, yielding the difference distillation loss: 
+
+Ldiff = Eσ∈{− 1,1} KL  q(σ∆t; B) ∥ q(σ∆z; B). (6) 
+
+4.4. Length-calibrated prototypes 
+
+Once distillation ends, we freeze the student and build class prototypes with Eq. 1 from unit-length features u(x) ob-tained from its features fS (x). However, a prototype built from only a few images is less similar to test images of its class than one built from many, so new classes tend to lose to base classes. This lower similarity arises because image-specific variations do not fully cancel out in the mean mc
+
+of a few images. The remaining variations add to its length, so mc tends to be longer than the population mean μc, the expected feature of class c. This length difference reduces the similarity between test features and the prototype ˆmc.Specifically, for a test feature of class c, the expected in-ner product with mc is ∥μc∥2, regardless of the number of images. However, normalization divides this inner product by ∥mc∥ rather than ∥μc∥, reducing the expected similar-ity to approximately ∥μc∥/∥mc∥ of that obtained with the population prototype μc/∥μc∥.Since μc is unknown, we estimate this fraction from the images of class c using the length ratio 
+
+κc =
+
+pbρc
+
+∥mc∥ , (7) where bρc estimates ∥μc∥2 as the mean similarity between distinct images of class c. As the number of images increases, 
+
+κc approaches one, so base classes keep nearly all of their similarity, whereas new classes do not. Since the similarity is an inner product, which grows with prototype length, we restore the reduced similarity by scaling ˆmc by κ−γc , giving length-calibrated prototypes (LCP) pc:
+
+pc = ˆmc
+
+κγc
+
+, (8) where the LCP strength γ controls how much of the reduced similarity is restored. This calibration lets new classes com-pete with base classes, as in Fig. 3(c). Supp. Mat. gives the derivation and measured values of κc.
+
+4.5. Protocols 
+
+Base session. We first train gT and P with cross-entropy loss and form the fixed VFM classifier as in Sec. 4.1. Then, we train the student feature extractor fS and projector hφ
+
+with cross-entropy loss LCE on original images and the two distillation losses on composite images. The total loss is 
+
+L = LCE + λr Lrel + λdLdiff . (9) Here, λr and λd weight relation and difference distillation, respectively. After base-session training, we freeze fS and discard the teacher, the fixed VFM classifier, and the student projector. From the student’s unit-length features u(x), we construct length-calibrated prototypes pc for the base classes. 
+
+Incremental sessions and inference. In each incremental session, we add length-calibrated prototypes for the new classes, built from their limited images, without updating the student. At inference, we classify each test image x as the class whose calibrated prototype has the highest inner product with its feature u(x), ˆy = arg max c⟨u(x), p c⟩.
+
+## 5. Experiments 
+
+5.1. Experimental setup 
+
+Implementation details. We follow the benchmark protocol of prior work [9, 10]. FGVC-Aircraft [56] has 60 base classes followed by 8 incremental sessions (5-way, 5-shot); Stanford Cars [57] has 106 followed by 9 (10-way, 5-shot); CUB-200 [58] has 100 followed by 10 (10-way, 5-shot); and Stanford Dogs [59] has 80 followed by 8 (5-way, 5-shot). We further use CIFAR-100 [8] and miniImageNet [7], each with 60 base classes followed by 8 incremental sessions (5-way, 5-shot), as well as EMDS-7 [60], with 19 followed by 5 (3-way, 3-shot). Unless stated otherwise, the teacher is a frozen DINOv3-L [20], and the student is a ResNet-12 trained from scratch. More details are in Supp. Mat. 
+
+Evaluation metrics. After each session, we measure ac-curacy on all seen classes. AA. averages it over sessions, 
+
+> 5
+
+Table 1. Comparison with FSCIL and FG-FSCIL methods on four datasets. All methods use ResNet-12 (scratch). Our results are averaged over three seeds. Acc./AA.: final-session/average accuracy (%). Bold /underline/-: best/second-best/unavailable. ↑: our gain over the second-best. 
+
+Method Venue Task FGVC-Aircraft Stanford Cars CUB-200 Stanford Dogs 
+
+Acc. AA. Acc. AA. Acc. AA. Acc. AA.                                                                                                                                                        
+
+> FACT [6] CVPR’22 FSCIL 31.60 40.46 43.98 56.17 32.71 42.50 33.26 42.96 TEEN [25] NeurIPS’23 FSCIL 30.98 43.42 45.32 57.37 30.08 39.33 39.14 47.86 CLOSER [26] ECCV’24 FSCIL 36.56 48.08 34.49 53.78 31.74 43.95 34.37 44.69 ADBS [27] AAAI’25 FSCIL 35.42 45.23 29.79 46.50 27.85 38.71 29.15 41.54 DPCL [29] CVPRF’26 FSCIL 46.12 55.72 57.61 69.80 45.04 55.74 34.50 43.54 PFR [9] PR’24 FG-FSCIL 34.42 43.05 44.56 58.12 33.99 43.70 36.01 44.25 PE-Net [12] ICONIP’25 FG-FSCIL 36.56 49.53 46.18 60.12 --38.76 47.34 MEL [10] NeurIPS’25 FG-FSCIL 50.06 59.23 57.58 68.43 36.00 45.44 44.06 52.38 LGF [11] IJMIR’26 FG-FSCIL 46.28 55.07 50.83 62.95 54.46 64.61 42.74 52.30 STAND (ours) FG-FSCIL 69.23 ↑19.2 76.60 ↑17.4 78.26 ↑20.7 85.57 ↑15.8 65.57 ↑11.1 72.44 ↑7.8 52.76 ↑8.7 61.74 ↑9.4 20
+> 40
+> 60
+> 80
+> 100
+> 012345678
+> FGVC-Aircraft
+> 20
+> 40
+> 60
+> 80
+> 100
+> 0123456789
+> Stanford Cars
+> 20
+> 40
+> 60
+> 80
+> 100
+> 012345678910
+> CUB-200
+> 20
+> 40
+> 60
+> 80
+> 100
+> 012345678
+> Stanford Dogs
+> CLOSER DPCL PFR PE-Net MEL LGF STAND (ours)
+> Session Session Session Session Accuracy (%)
+> FACT
+
+Figure 4. Comparison with FSCIL and FG-FSCIL methods across sessions. All methods use ResNet-12 (scratch) on four datasets. Our results are averaged over three seeds. Accuracy (%) is measured over all classes seen up to each session. 
+
+and Acc. is its final-session value, which we also report on base and new classes (Base. and Inc.). Differences are in percentage points (pp). For all metrics, higher is better. 
+
+5.2. Comparison with existing methods 
+
+Tab. 1 and Fig. 4 compare STAND (ours) with FSCIL and FG-FSCIL methods on the same ResNet-12 (scratch). Ours reaches the best accuracy on all four datasets and leads in every session (details in Supp. Mat.). Notably, its advantage over existing methods grows toward the final session, indi-cating that the learned representation remains effective as new classes arrive. In particular, FSCIL methods such as FACT [6] and CLOSER [26] prepare for new classes with virtual classes or contrastive learning, but their accuracy drops steeply as these classes arrive. On Stanford Cars, even CLOSER drops from 88.56% in the base session to 34.49% in the final one. Meanwhile, FG-FSCIL methods such as PFR [9] and PE-Net [12] refine the base representation with frequency components or masked images, yet remain far be-hind; the second-best MEL [10] is still 19.2pp below ours on FGVC-Aircraft. Similar to our approach, LGF [11] distills a VFM ( i.e ., CLIP [17]) into a small student, but it falls well short of ours. Neither a strong start, a refined base represen-tation, nor a VFM teacher alone keeps accuracy high as new classes arrive. This suggests that the key is how VFM knowl-edge is distilled into the student, which decides whether the base representation stays useful for new classes. 
+
+Table 2. Component ablation. Best seed by AA. Fixed: fixed VFM classifier; Rel./Diff.: relation/difference distillation.                                           
+
+> Fixed Rel. Diff. LCP FGVC-Aircraft Stanford Cars
+> Base. Inc. Acc. AA. Base. Inc. Acc. AA. ----69.13 15.80 47.80 57.69 82.54 29.06 50.05 62.59
+> ✓---69.03 18.60 48.86 57.93 82.89 33.62 52.96 65.09
+> ✓✓--81.40 39.30 64.56 73.36 92.77 59.10 72.32 81.10
+> ✓-✓-79.23 34.35 61.28 70.39 92.53 56.45 70.61 79.89
+> ✓✓✓-83.17 42.25 66.80 75.40 93.66 64.31 75.83 83.60
+> ✓✓✓✓78.03 56.85 69.56 77.02 91.76 70.87 79.07 85.92
+
+5.3. Ablation study 
+
+Main components. Tab. 2 adds our components one at a time. First, the fixed VFM classifier improves AA. by 0.24pp on FGVC-Aircraft and 2.50pp on Stanford Cars. Relation distillation then provides the largest gain, improving both Base. and Inc. and reaching 73.36% and 81.10% AA., re-spectively. Difference distillation also improves both metrics when used alone, reaching 70.39% and 79.89% AA. Combin-ing the two yields higher accuracy than either alone across all metrics, suggesting that how the teacher relates each com-posite image to other images and how this relation changes between composite images provide complementary knowl-edge. Finally, LCP substantially improves Inc., reaching the highest Acc. and AA. Overall, each component improves Acc. and AA. on both datasets, while their combined effect brings the student closest to its teacher in Fig. 2(b). 
+
+6Acc.  AA.  CUB-200  FGVC-Aircraft 
+
+> 20
+> 40
+> 60
+> 80
+> ResNet-18 (scratch)
+> 28.8
+> 37.6
+> PFR
+> 32.7
+> 42.3
+> ADBS
+> 35.3
+> 45.2
+> MEL
+> 43.0
+> 54.0
+> LGF
+> 48.0
+> 57.9
+> STAND
+> (ours)
+> MobileNetV2 (IN-1K)
+> 60.6
+> 66.9
+> SAVC
+> 54.6
+> 62.4
+> PFR
+> 59.1
+> 67.1
+> ADBS
+> 61.3
+> 67.9
+> MEL
+> 69.0
+> 74.0
+> STAND
+> (ours)
+> ResNet-50 (IN-1K)
+> 58.0
+> 67.1
+> PFR
+> 61.3
+> 68.6
+> ADBS
+> 63.3
+> 71.0
+> MEL
+> 64.9
+> 72.1
+> LGF
+> 73.4
+> 77.7
+> STAND
+> (ours)
+> ViT-B/16 (IN-21K)
+> 75.1
+> 77.5
+> PriViLege
+> 79.0
+> 81.8
+> PFR
+> 79.5
+> 82.4
+> ADBS
+> 81.7
+> 82.5
+> MEL
+> 85.4
+> 86.6
+> STAND
+> (ours)
+> ResNet-50 (IN-1K)
+> 61.1
+> 70.5
+> PFR
+> 61.0
+> 70.3
+> MEL
+> 63.1
+> 72.0
+> LGF
+> 69.4
+> 77.4
+> STAND
+> (ours)
+> ViT-B/16 (IN-21K)
+> 38.6
+> 45.9
+> PriViLege
+> 64.5
+> 73.6
+> PFR
+> 67.6
+> 75.9
+> MEL
+> 67.8
+> 77.0
+> LGF
+> 71.4
+> 78.7
+> STAND
+> (ours)
+
+Figure 5. Backbone flexibility. IN-1K/IN-21K: pretrained on ImageNet-1K/21K. 
+
+Table 3. Relation distillation weight λr. Best seed by AA. 
+
+λr
+
+FGVC-Aircraft Stanford Cars 
+
+Base. Inc. Acc. AA. Base. Inc. Acc. AA.                                         
+
+> 074.00 50.25 64.50 72.32 90.05 64.10 74.28 82.49 0.25 75.90 52.50 66.54 74.51 90.85 67.03 76.38 84.22 0.5 76.73 52.90 67.20 75.30 91.87 69.15 78.07 85.25 0.75 77.73 53.10 67.88 75.38 92.02 70.34 78.85 85.78 178.03 56.85 69.56 77.02 91.76 70.87 79.07 85.92
+
+Table 4. Difference distillation weight λd. Best seed by AA. 
+
+λd
+
+FGVC-Aircraft Stanford Cars 
+
+Base. Inc. Acc. AA. Base. Inc. Acc. AA.                                         
+
+> 076.60 53.95 67.54 75.15 90.25 67.18 76.23 83.91 0.25 76.43 55.25 67.96 75.55 91.22 67.15 76.60 84.34 0.5 77.53 55.90 68.88 75.89 91.47 69.10 77.88 85.08 0.75 77.00 56.45 68.78 76.34 91.60 69.35 78.09 85.49 178.03 56.85 69.56 77.02 91.76 70.87 79.07 85.92
+
+Distillation weights. Tabs. 3 and 4 vary the weight of each distillation loss in Eq. 9, keeping the other fixed at one. For both relation and difference distillation, AA. increases as the weight grows and peaks at one, which we adopt throughout. Moreover, both improve Base. and Inc., with larger gains on Inc., showing that the knowledge they transfer goes beyond the base classes used for distillation and reaches new classes that the student has never seen. 
+
+LCP strength. Tab. 5 varies the LCP strength γ, which controls how much of the reduced similarity of new-class prototypes is restored. Unlike the distillation weights, γ
+
+shifts accuracy from base to new classes by lengthening new-class prototypes more strongly. The gap between Base. and Inc. narrows from 40.92pp at γ = 0 to 21.18pp at 
+
+γ = 0 .5 on FGVC-Aircraft. Up to γ = 0 .5, the gain in Inc. is approximately three times the change in Base. on both datasets. Beyond this value, the two changes become comparable, so we adopt it as the balance point. Thus, LCP lets new classes compete with base classes. 
+
+5.4. Analysis 
+
+Flexibility. Fig. 5 evaluates STAND (ours) with different stu-dent backbones, from ResNet-18 to ViT-B/16. Ours achieves the highest Acc. and AA. with every backbone, ahead of the FG-FSCIL methods MEL [10] and LGF [11], which 
+
+Table 5. LCP strength γ. Best seed by AA. 
+
+γ FGVC-Aircraft Stanford Cars 
+
+Base. Inc. Acc. AA. Base. Inc. Acc. AA.                                         
+
+> 083.17 42.25 66.80 75.40 93.66 64.31 75.83 83.60 0.25 80.93 49.50 68.36 76.37 92.97 67.68 77.61 84.93 0.5 78.03 56.85 69.56 77.02 91.76 70.87 79.07 85.92 0.75 73.00 64.20 69.48 77.03 89.47 73.35 79.68 86.48 167.73 68.45 68.02 75.93 87.92 74.80 79.95 86.71
+
+Table 6. Comparison on standard FSCIL datasets. 
+
+Method Backbone CIFAR-100 miniImageNet 
+
+Acc. AA. Acc. AA.                              
+
+> ADBS [27] ResNet-12 51.15 63.77 55.38 66.02 DPCL [29] ResNet-12 56.54 68.29 58.47 69.11 PFR [9] ResNet-12 53.21 64.60 52.61 63.76 MEL [10] ResNet-12 55.65 65.48 57.92 67.85 STAND (ours) ResNet-12 62.48 ↑5.9 72.08 ↑3.8 63.37 ↑4.9 72.54 ↑3.4
+
+also distills a VFM. Our margin in Acc. over the second-best method ranges from 3.6pp with ViT-B/16 to 8.5pp with ResNet-50. With ResNet-18 trained from scratch, where the student has no pretrained knowledge, ours exceeds MEL by 12.6pp. These results show that our distillation benefits students across backbones, so the student can be chosen independently of the teacher. 
+
+Generality. Tab. 6 evaluates STAND (ours) beyond fine-grained datasets, on CIFAR-100 and miniImageNet, whose classes are clearly distinct. Although tailored for fine-grained classes, ours leads on both with ResNet-12, reach-ing 72.08% and 72.54% AA. It exceeds the second-best DPCL [29] by 5.9pp and 4.9pp in Acc., and leads the FG-FSCIL methods PFR [9] and MEL [10] by larger margins. Tab. 7 further evaluates ours on EMDS-7 [60], a specialized dataset of microscopic images that remains challenging for FSCIL methods developed on standard datasets [61]. Ours again achieves the highest Acc., leading by 11.5pp with ResNet-12 and 5.3pp with ResNet-18. These results suggest that STAND is not restricted to particular datasets and can be applied across a broad range of domains. 
+
+Input strategy. Fig. 6(a) compares our composite images, dubbed Resize & paste, with alternative input strategies while keeping our distillation unchanged. Compared with 
+
+7TSTSTSTS
+
+gT
+
+h'
+
+gT
+
+h'           
+
+> 50 60 70 80
+> Accuracy (%)
+> 73.2 52.2 64.8 72.6 73.9 49.0 63.9 72.2 73.1 48.0 63.1 71.9 75.0 50.8 65.3 72.6 74.9 53.0 66.1 74.0 78.0
+> 56.9 69.6
+> 77.0
+> Base. Inc. Acc. AA. 50 60 70 80
+> Accuracy (%)
+> 74.6 47.2 63.6 71.9 75.6 51.8 66.1 73.6 76.0 55.1 67.6 75.2 78.0
+> 56.9 69.6
+> 77.0
+
+(a) Input strategy      
+
+> Original views Black patch Noise patch MixUp CutMix Resize & paste STAND (ours)
+
+(b) Projection placement    
+
+> Neither Teacher only Student only Both STAND (ours)
+
+Figure 6. Input strategy and projection placement on FGVC-Aircraft. (a) Accuracy of each input strategy. (b) Accuracy with and without the teacher projector gT and the student projector hφ. T/S: teacher/student. 
+
+Table 7. Comparison on EMDS-7. 
+
+Method ResNet-12 (scratch) Method ResNet-18 (IN-1K) 
+
+Acc. AA. Acc. AA.                         
+
+> PFR [9] 32.42 40.11 FACT [6] 69.52 78.52 MEL [10] 54.87 68.49 SAVC [13] 71.72 81.29 LGF [11] 56.92 68.31 ADBS [27] 69.48 79.03 STAND (ours) 68.39 ↑11.5 77.99 ↑9.5 STAND (ours) 76.97 ↑5.3 84.71 ↑3.4
+
+two augmented views of the original image, black patches, noise patches, and MixUp [24], also used by FunMatch [23], remain comparable in Acc. and AA. while lowering Inc. Cut-Mix [62], which pastes a cropped region of another image, is slightly higher in all four metrics. In contrast, Resize & paste preserves the entire pasted image, allowing the teacher to compare its content with references drawn from whole im-ages. Over the original views, this strategy raises Inc. from 52.2% to 56.9% and Base. from 73.2% to 78.0%, achiev-ing the highest value in every metric. These results suggest that combining images alone is insufficient, and that preserv-ing the content of the pasted image provides more effective inputs for relation and difference distillation. 
+
+Projection placement. Fig. 6(b) examines the roles of the two projectors. The teacher projector gT , trained with the classifier weights, adapts the VFM features to the visually similar base classes, while the student projector hφ maps the student features into the teacher’s output space, so the two models are compared in one space. Compared with using neither, each projector alone improves all four metrics, raising Inc. from 47.2% to 51.8% with gT and to 55.1% with hφ. Using both achieves the best results, showing that adapting the teacher to the base classes and mapping the student into its space are complementary. 
+
+Efficiency. Fig. 7(a) compares our training cost on CUB-200 with recent methods [9–11, 38] and methods that strengthen the base representation through augmentation [6, 13]. De-spite using a VFM during training, ours with ResNet-18 (IN-1K) achieves the highest AA. in about 9 GPU minutes, including teacher preparation, close to the fastest method, MEL. At inference, methods with the same backbone run 10 100 1k 10k     
+
+> Training (GPU-min)
+> 60 65 70
+> AA. (%)
+> FACT SAVC PFR MEL DCS LGF
+> STAND (ours)
+> (a) Training cost on CUB-200
+> 1248
+> Inference (ms)
+> 40 50 60 70 80
+> AA. (%)
+> PriViLege BiMC HyCal
+> STAND (ours)
+> (ResNet-12)
+> (ViT-B/16)
+> (b) Inference cost on FGVC-Aircraft
+
+Figure 7. Training and inference cost. (a) uses ResNet-18 [63] (IN-1K) and counts all sessions, and the arrow marks a lower bound. 
+
+at a similar speed, so Fig. 7(b) compares ours with methods using large pretrained backbones [14–16]. Ours keeps only ResNet-12, since all other modules are discarded after the base session. It runs at about 1.5 ms, more than twice as fast as these models at 3.7 to 7.6 ms, and achieves 76.60% AA., whereas they remain below 50% AA. though pretrained. These results show the practicality of STAND. Training is fast, inference is efficient, and performance is strong. 
+
+## 6. Conclusion 
+
+We presented STAND, a systematic design that distills VFM knowledge into a small student for FG-FSCIL. Our pilot study showed that distilled students lag behind their VFM teachers, particularly on new classes, and that changing the structure, inputs, or objectives of distillation individually barely narrows this gap. Therefore, STAND shapes them together through a fixed VFM classifier, composite images, and relation and difference distillation. Length-calibrated prototypes further restore the reduced similarity of few-shot prototypes, letting new classes compete with base classes. As a result, STAND achieves state-of-the-art performance on FG-FSCIL datasets, with every component contributing, and demonstrates flexibility across student backbones, generality on broader datasets, and efficiency. These results show that how VFM knowledge is distilled decides whether the student can stand on its own on classes it has never seen. Limitations and future directions are discussed in Supp. Mat. 
+
+8LLM Usage Statement 
+
+Claude Code and Codex were used to improve the readability of the text and to help with code implementation, debugging, and figure layout. 
+
+## References 
+
+[1] Sylvestre-Alvise Rebuffi, Alexander Kolesnikov, Georg Sperl, and Christoph H. Lampert. iCaRL: Incremental classifier and representation learning. In CVPR , 2017. 1, 2 [2] Gr´ egoire Petit, Adrian Popescu, Hugo Schindler, David Pi-card, and Bertrand Delezoide. FeTrIL: Feature translation for exemplar-free class-incremental learning. In WACV , 2023. [3] Simone Magistri, Tomaso Trinci, Albin Soutif-Cormerais, Joost van de Weijer, and Andrew D. Bagdanov. Elastic fea-ture consolidation for cold start exemplar-free incremental learning. In ICLR , 2024. 1 [4] Xiaoyu Tao, Xiaopeng Hong, Xinyuan Chang, Songlin Dong, Xing Wei, and Yihong Gong. Few-shot class-incremental learning. In CVPR , 2020. 1, 2 [5] Chi Zhang, Nan Song, Guosheng Lin, Yun Zheng, Pan Pan, and Yinghui Xu. Few-shot incremental learning with continu-ally evolved classifiers. In CVPR , 2021. 2, 18, 19, 20 [6] Da-Wei Zhou, Fu-Yun Wang, Han-Jia Ye, Liang Ma, Shiliang Pu, and De-Chuan Zhan. Forward compatible few-shot class-incremental learning. In CVPR , 2022. 1, 2, 6, 8, 18, 19, 20 [7] Oriol Vinyals, Charles Blundell, Timothy Lillicrap, Koray Kavukcuoglu, and Daan Wierstra. Matching networks for one shot learning. In NeurIPS , 2016. 1, 5 [8] Alex Krizhevsky. Learning multiple layers of features from tiny images. Technical report, University of Toronto, 2009. 1, 5[9] Zicheng Pan, Weichuan Zhang, Xiaohan Yu, Miaohua Zhang, and Yongsheng Gao. Pseudo-set frequency refinement archi-tecture for fine-grained few-shot class-incremental learning. 
+
+Pattern Recognition , 2024. 1, 2, 5, 6, 7, 8, 15, 17, 18, 19, 20 [10] Li-Jun Zhao, Zhen-Duo Chen, Yongxin Wang, Xin Luo, and Xin-Shun Xu. Evolving and regularizing meta-environment learner for fine-grained few-shot class-incremental learning. In NeurIPS , 2025. 1, 2, 3, 5, 6, 7, 8, 15, 19, 20 [11] Yimin Yin, Haoling Liu, Sihang Xu, Renye Zhang, and Jinghua Zhang. Optimising few-shot class-incremental learn-ing for fine-grained visual recognition. IJMIR , 2026. 1, 2, 3, 6, 7, 8, 16, 19, 20 [12] Hongyu Nie, Zicheng Pan, and Yongsheng Gao. Purifica-tion enhancement network for fine-grained few-shot class incremental learning. In ICONIP , 2025. 1, 2, 6, 19, 20 [13] Zeyin Song, Yifan Zhao, Yujun Shi, Peixi Peng, Li Yuan, and Yonghong Tian. Learning with fantasy: Semantic-aware virtual contrastive constraint for few-shot class-incremental learning. In CVPR , 2023. 1, 2, 8, 19, 20 [14] Keon-Hee Park, Kyungwoo Song, and Gyeong-Moon Park. Pre-trained vision and language transformers are few-shot incremental learners. In CVPR , 2024. 1, 2, 8, 19, 20 [15] Yiyang Chen, Tianyu Ding, Lei Wang, Jing Huo, Yang Gao, and Wenbin Li. Enhancing few-shot class-incremental learn-ing via training-free bi-level modality calibration. In CVPR ,2025. 1, 2, 19, 20 [16] Eunju Lee, MiHyeon Kim, JuneHyoung Kwon, Yoonji Lee, JiHyun Kim, Soojin Jang, and YoungBin Kim. HyCal: A training-free prototype calibration method for cross-discipline few-shot class-incremental learning. In CVPR , 2026. 1, 2, 8, 19, 20 [17] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever. Learning transferable visual models from natural language supervision. In ICML , 2021. 1, 2, 3, 6, 18 [18] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the knowledge in a neural network. arXiv, 2015. 1, 2, 3, 16, 17 [19] Maxime Oquab, Timoth´ ee Darcet, Th´ eo Moutakanni, Huy V. Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mido Assran, Nicolas Ballas, Wojciech Galuba, Russell Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rab-bat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herv´ e Jegou, Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bo-janowski. DINOv2: Learning robust visual features without supervision. TMLR , 2024. 2, 18 [20] Oriane Sim´ eoni, Huy V. Vo, Maximilian Seitzer, Federico Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov, Marc Szafraniec, Seung Eun Yi, Micha¨ el Ramamonjisoa, Fran-cisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan Wang, Timoth´ ee Darcet, Th´ eo Moutakanni, Leonel Sentana, Claire Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt, Camille Couprie, Julien Mairal, Herv´ e J´ egou, Patrick Labatut, and Piotr Bojanowski. DINOv3. TMLR , 2026. 2, 3, 5, 17, 18 [21] Hyeon-Jin Jeong, Han-Jin Lee, and Seok-Hwan Choi. Stream-lined knowledge distillation. In CVPR , 2026. 2, 3, 17 [22] Liuchi Xu, Hao Zheng, Lu Wang, Lisheng Xu, and Jun Cheng. Heterogeneous complementary distillation. In AAAI , 2026. 2, 3, 17 [23] Lucas Beyer, Xiaohua Zhai, Am´ elie Royer, Larisa Markeeva, Rohan Anil, and Alexander Kolesnikov. Knowledge distil-lation: A good teacher is patient and consistent. In CVPR ,2022. 2, 3, 8, 17 [24] Hongyi Zhang, Moustapha Cisse, Yann N. Dauphin, and David Lopez-Paz. mixup: Beyond empirical risk minimiza-tion. In ICLR , 2018. 2, 8, 17 [25] Qi-Wei Wang, Da-Wei Zhou, Yi-Kai Zhang, De-Chuan Zhan, and Han-Jia Ye. Few-shot class-incremental learning via training-free prototype calibration. In NeurIPS , 2023. 1, 2, 6, 19, 20 [26] Junghun Oh, Sungyong Baik, and Kyoung Mu Lee. CLOSER: Towards better representation learning for few-shot class-incremental learning. In ECCV , 2024. 1, 2, 6, 19, 20 [27] Linhao Li, Yongzhang Tan, Siyuan Yang, Hao Cheng, Yongfeng Dong, and Liang Yang. Adaptive decision bound-ary for few-shot class-incremental learning. In AAAI , 2025. 1, 2, 6, 7, 8, 19, 20 
+
+> 9
+
+[28] Junsu Kim, Sumin Hong, Chanwoo Kim, Jihyeon Kim, Yi-halem Yimolal Tiruneh, Jeongwan On, Jihyun Song, Sunhwa Choi, and Seungryul Baek. Class-wise buffer management for incremental object detection: An effective buffer training strategy. In ICASSP , 2024. 2 [29] Zhilong Mao, Hang Zhang, Yanmin Li, Lihua Liu, Jibing Wu, and Mao Wang. Dynamic pseudo-label assignment and con-sistent prototypical learning for few-shot class-incremental learning. In CVPR Findings , 2026. 2, 6, 7, 15, 19, 20 [30] Yibo Yang, Haobo Yuan, Xiangtai Li, Zhouchen Lin, Philip Torr, and Dacheng Tao. Neural collapse inspired feature-classifier alignment for few-shot class-incremental learning. In ICLR , 2023. 2 [31] Junsu Kim and Seungryul Baek. Where is the bee? Detecting tiny pollinators with a single collaborative-head transformer. arXiv, 2026. 2 [32] Michael Tschannen, Alexey Gritsenko, Xiao Wang, Muham-mad Ferjad Naeem, Ibrahim Alabdulmohsin, Nikhil Parthasarathy, Talfan Evans, Lucas Beyer, Ye Xia, Basil Mustafa, Olivier H´ enaff, Jeremiah Harmsen, Andreas Steiner, and Xiaohua Zhai. SigLIP 2: Multilingual vision-language encoders with improved semantic understanding, localization, and dense features. arXiv, 2025. 2, 3, 18 [33] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at scale. In ICLR , 2021. 2, 18 [34] Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨ orn Ommer. High-resolution image synthesis with latent diffusion models. In CVPR , 2022. 2 [35] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim En-tezari, Jonas M¨ uller, Harry Saini, Yam Levi, Dominik Lorenz, Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English, and Robin Rombach. Scaling rectified flow transformers for high-resolution image synthesis. In ICML ,2024. 2 [36] Junsu Kim, Hoseong Cho, Jihyeon Kim, Yihalem Yimolal Tiruneh, and Seungryul Baek. SDDGR: Stable diffusion-based deep generative replay for class incremental object detection. In CVPR , 2024. 2 [37] Junsu Kim, Yunhoe Ku, and Seungryul Baek. Can synthetic images conquer forgetting? Beyond unexplored doubts in few-shot class-incremental learning. In ICCVW , 2025. [38] Ruitao Wu, Yifan Zhao, Guangyao Chen, and Jia Li. Diffusion-classifier synergy: Reward-aligned learning via mutual boosting loop for FSCIL. In NeurIPS , 2025. 2, 8, 16 [39] Junsu Kim, Yunhoe Ku, Dongyoon Han, and Seungryul Baek. Beyond synthetic replays: Turning diffusion features into few-shot class-incremental learning knowledge. arXiv, 2025. 2[40] Junsu Kim, Yunhoe Ku, Jihyeon Kim, Junuk Cha, and Seun-gryul Baek. VLM-PL: Advanced pseudo labeling approach for class incremental object detection via vision-language model. In CVPRW , 2024. 2 [41] Mert B¨ ulent Sarıyıldız, Philippe Weinzaepfel, Thomas Lucas, Diane Larlus, and Yannis Kalantidis. UNIC: Universal classi-fication models via multi-teacher distillation. In ECCV , 2024. 2[42] Defang Chen, Jian-Ping Mei, Hailin Zhang, Can Wang, Yan Feng, and Chun Chen. Knowledge distillation with the reused teacher classifier. In CVPR , 2022. 2 [43] Juliette Marrie, Michael Arbel, Julien Mairal, and Diane Larlus. On good practices for task-specific distillation of large pretrained visual models. TMLR , 2024. 2 [44] Borui Zhao, Quan Cui, Renjie Song, Yiyu Qiu, and Jiajun Liang. Decoupled knowledge distillation. In CVPR , 2022. 2 [45] Tao Huang, Shan You, Fei Wang, Chen Qian, and Chang Xu. Knowledge distillation from a stronger teacher. In NeurIPS ,2022. 2 [46] Adriana Romero, Nicolas Ballas, Samira Ebrahimi Kahou, Antoine Chassang, Carlo Gatta, and Yoshua Bengio. FitNets: Hints for thin deep nets. In ICLR , 2015. 2 [47] Wonpyo Park, Dongju Kim, Yan Lu, and Minsu Cho. Rela-tional knowledge distillation. In CVPR , 2019. 2 [48] Nikolaos Passalis and Anastasios Tefas. Learning deep repre-sentations with probabilistic knowledge transfer. In ECCV ,2018. [49] Soroush Abbasi Koohpayegani, Ajinkya Tejankar, and Hamed Pirsiavash. CompRess: Self-supervised learning by compress-ing representations. In NeurIPS , 2020. [50] Zhiyuan Fang, Jianfeng Wang, Lijuan Wang, Lei Zhang, Yezhou Yang, and Zicheng Liu. SEED: Self-supervised distil-lation for visual representation. In ICLR , 2021. 2 [51] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. ImageNet: A large-scale hierarchical image database. In CVPR , 2009. 3, 18 [52] Daniel Bolya, Po-Yao Huang, Peize Sun, Jang Hyun Cho, Andrea Madotto, Chen Wei, Tengyu Ma, Jiale Zhi, Jathushan Rajasegaran, Hanoona Bangalath, Junke Wang, Marco Mon-teiro, Hu Xu, Shiyu Dong, Nikhila Ravi, Shang-Wen Li, Piotr Dollar, and Christoph Feichtenhofer. Perception encoder: The best visual embeddings are not at the output of the network. In NeurIPS , 2025. 3, 17, 18 [53] Mike Ranzinger, Greg Heinrich, Collin McCarthy, Jan Kautz, Andrew Tao, Bryan Catanzaro, and Pavlo Molchanov. C-RADIOv4 (tech report). arXiv, 2026. 18 [54] Enrico Fini, Mustafa Shukor, Xiujun Li, Philipp Dufter, Michal Klein, David Haldimann, Sai Aitharaju, Victor G. Turrisi da Costa, Louis B´ ethune, Zhe Gan, Alexander Toshev, Marcin Eichner, Moin Nabi, Yinfei Yang, Joshua Susskind, and Alaaeldin El-Nouby. Multimodal autoregressive pre-training of large vision encoders. In CVPR , 2025. 3, 18 [55] Yuang Liu, Jun Chen, and Yong Liu. DCCD: Reducing neural network redundancy via distillation. IEEE TNNLS , 2024. 5 [56] Subhransu Maji, Esa Rahtu, Juho Kannala, Matthew Blaschko, and Andrea Vedaldi. Fine-grained visual clas-sification of aircraft. arXiv, 2013. 5 [57] Jonathan Krause, Michael Stark, Jia Deng, and Li Fei-Fei. 3D object representations for fine-grained categorization. In 
+
+ICCVW , 2013. 5 
+
+> 10
+
+[58] Catherine Wah, Steve Branson, Peter Welinder, Pietro Perona, and Serge Belongie. The Caltech-UCSD birds-200-2011 dataset. Technical report, California Institute of Technology, 2011. 5 [59] Aditya Khosla, Nityananda Jayadevaprakash, Bangpeng Yao, and Fei-Fei Li. Novel dataset for fine-grained image catego-rization: Stanford dogs. In CVPRW , 2011. 5 [60] Hechen Yang, Chen Li, Xin Zhao, Bencheng Cai, Jiawei Zhang, Pingli Ma, Peng Zhao, Ao Chen, Tao Jiang, Hongzan Sun, Yueyang Teng, Shouliang Qi, Xinyu Huang, and Marcin Grzegorzek. EMDS-7: Environmental microorganism image dataset seventh version for multiple object detection evalua-tion. Frontiers in Microbiology , 2023. 5, 7, 18 [61] Jinyi Zhou, Yinuo Zhang, Sihang Xu, Yangfan Hu, Jinhui Zeng, and Yimin Yin. EMDS-7-FSCIL: A benchmark for few-shot class-incremental learning in environmental microor-ganism recognition. Frontiers in Microbiology , 2026. 7, 18 [62] Sangdoo Yun, Dongyoon Han, Seong Joon Oh, Sanghyuk Chun, Junsuk Choe, and Youngjoon Yoo. CutMix: Regu-larization strategy to train strong classifiers with localizable features. In ICCV , 2019. 8 [63] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recognition. In CVPR , 2016. 8, 18 [64] Ekin D. Cubuk, Barret Zoph, Dandelion Mane, Vijay Vasude-van, and Quoc V. Le. AutoAugment: Learning augmentation strategies from data. In CVPR , 2019. 16, 17 [65] Jang Hyun Cho and Bharath Hariharan. On the efficacy of knowledge distillation. In ICCV , 2019. 17 [66] Seyed Iman Mirzadeh, Mehrdad Farajtabar, Ang Li, Nir Levine, Akihiro Matsukawa, and Hassan Ghasemzadeh. Im-proved knowledge distillation via teacher assistant. In AAAI ,2020. 17 [67] Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. In ICLR , 2019. 17 [68] Jie Qin, Jiemin Fang, Qian Zhang, Wenyu Liu, Xingang Wang, and Xinggang Wang. ResizeMix: Mixing data with preserved object information and true labels. arXiv, 2020. 17 [69] Mark Sandler, Andrew Howard, Menglong Zhu, Andrey Zh-moginov, and Liang-Chieh Chen. MobileNetV2: Inverted residuals and linear bottlenecks. In CVPR , 2018. 18 
+
+> 11
+
+# Supplementary Material Student                                 
+
+> x: original image
+> ˜x: composite image
+> fS
+> Fixed VFM classifier
+> L2 norm 〈· , QP c〉
+> fS(x)LCE
+> Student projector hϕ
+> L2 norm Linear GELU Linear L2 norm
+> fS(˜ x)z(˜ x)
+> 640 →1024 →256
+> Lrel ,Ldiff
+> Teacher projector gT
+> L2 norm Linear L2 norm fT(˜ x)t(˜ x)
+> 256 ←1024
+> PQ
+> fixed map
+> VFM
+> Teacher
+> forward student module teacher module base session only, then removed copy classifier weights Pfrozen trained
+
+Figure S1. Projectors and fixed VFM classifier. The teacher is DINOv3-L and the student is ResNet-12. This supplement supports the main paper as follows. 
+
+A. Method details 
+
+• Sec. A.1 shows the modules (Sec. 4.1). • Sec. A.2 explains the two distillations (Secs. 4.2 and 4.3). • Sec. A.3 derives and verifies the length ratio (Sec. 4.4). 
+
+B. Additional analyses 
+
+• Sec. B.1 analyzes the feature space (Sec. 5.2, Tab. 2). • Sec. B.2 examines the number of inputs (Sec. 4.1, Fig. 2). • Sec. B.3 states the cost measurement (Fig. 7). • Sec. B.4 compares teachers (Sec. 5.1). 
+
+C. Experimental details 
+
+• Sec. C.1 gives the training recipes (Sec. 5.1). • Sec. C.2 describes the baselines (Fig. 2). • Sec. C.3 lists the pretrained models (Figs. 2 and 5). • Sec. C.4 describes the datasets (Sec. 5.1, Tab. 7). 
+
+D. Limitations and future directions D. Detailed results (Figs. 1 and 4, Tab. 1) 
+
+## A. Method details 
+
+A.1. Module structure 
+
+Fig. S1 details the modules of Sec. 4.1 of the main paper. 
+
+Fixed VFM classifier. The fixed VFM classifier holds the teacher’s classifier weights P = {Pc}, one vector per base class c. These vectors lie in the 256-dimensional output space of the teacher projector gT (dT = 256 ), whereas the ResNet-12 student produces 640-dimensional features (dS = 640 ). To match the two dimensions, we use a fixed map Q ∈ R640 ×256 to copy each Pc as the vector QP c. This copy does not change the similarity between any two class vectors. Since the columns of Q are orthonormal, Q⊤Q
+
+is the identity matrix, so (QP c)⊤QP d = P ⊤ 
+
+> c
+
+Q⊤QP d =
+
+P ⊤ 
+
+> c
+
+Pd for base classes c and d. For an original image x,the classifier normalizes the student feature fS (x) and takes its similarity to each copied vector, ⟨· , QP c⟩, as the score of class c. Since the copied vectors stay frozen, the cross-entropy loss LCE on these scores trains only the student feature extractor fS . Hence, the student learns to distin-guish the base classes as the teacher does, with every class similarity of the teacher intact. 
+
+Projectors. Unlike the classifier, the two projectors take a composite image ˜x. The teacher projector gT is trained with the classifier weights on the base classes, so it adapts the 1024-dimensional feature fT (˜ x) of DINOv3-L to these classes and maps it to 256 dimensions. The student projec-tor hφ maps the student feature fS (˜ x) into the same 256-dimensional space, so the two models are compared in one space. Each projector first normalizes its input, and its last normalization outputs t(˜ x) for the teacher and z(˜ x) for the student. The two distillation losses, Lrel and Ldiff , are com-puted between these two representations (Sec. A.2). 
+
+A.2. Relation and difference distillation 
+
+We refer to the softmax distribution of the similarities be-tween a representation and the references bj as a response. 
+
+Relations to references. Sec. 4.2 of the main paper states that, by matching the responses, the student learns to com-pare each composite image with the references as the teacher does. Here, we make explicit what this comparison is. Con-sider two references bj , b l ∈ R k and the representation v
+
+of ˜xk from either model. In the ratio of their probabilities in Eq. 4, the shared denominator cancels, and taking the logarithm removes the exponentials, giving 
+
+τ log qj (v; Rk)
+
+ql(v; Rk) = ⟨v, b j ⟩ − ⟨ v, b l⟩. (10) The left side depends only on the response, and the right side is how much more similar the composite image is to 
+
+bj than to bl. Hence, when the student’s response equals the teacher’s, the student has the teacher’s similarity gap for every pair of references. Thus, it learns these gaps, rather than each similarity itself. 
+
+Changes between composite images. For difference dis-tillation, Sec. 4.3 states that the change in the similarity of a reference corresponds to the relative change in its proba-bility, that is, to the factor by which its probability changes 
+
+12 u(x)                      
+
+> μc
+> mc
+> ˆmc
+> 〈μc,ˆmc〉=‖μc‖
+> μc
+> image-specific part εc
+> mc
+> ˆmc
+> 〈μc,ˆmc〉
+> =κc‖μc‖
+> tilt
+> μc
+> ˆmc
+> pc
+> pc= ˆ mc/κ γc
+> Base class Few Few + LCP
+> κc‖μc‖‖μc‖
+> test features, population mean μctraining features u(x), their mean mcprototype ˆmcexpected similarity of test features LCP prototype pc
+> (a) Many images (b) Few images (c) Few images with LCP (d) Expected similarity of test features
+
+## 1Figure S2. Prototype normalization and length calibration. u(x): unit-length feature of an image; μc: population mean of class c; mc:mean of its training features; ˆmc: prototype, mc rescaled to unit length; κc: length ratio; pc: length-calibrated prototype. The panels show the training and test features of one class, with the image-specific part εc of mc drawn orthogonal to μc.
+
+between the two composite images. We derive this corre-spondence here. Let ∆t = t(˜ x1) − t(˜ x2) be the difference between the teacher’s representations of the two compos-ite images. For each reference bj ∈ B , the inner product 
+
+⟨∆t, b j ⟩ = ⟨t(˜ x1), b j ⟩ − ⟨ t(˜ x2), b j ⟩ is exactly how much more similar bj is to ˜x1 than to ˜x2. Applying softmax ex-presses these changes through ratios of the responses to the two composite images. To show this, we abbreviate the probability qj (t(˜ xk); Rk) of reference bj in the teacher’s response to ˜xk as qTkj , and denote the denominator of this re-sponse in Eq. 4 by Zk. First, the exponential in this equation turns the difference into a ratio, and each exponential equals 
+
+Zk qTkj by this definition: 
+
+exp( ⟨∆t, b j ⟩/τ ) = exp( ⟨t(˜ x1), b j ⟩/τ )exp( ⟨t(˜ x2), b j ⟩/τ ) = Z1 qT
+
+> 1j
+
+Z2 qT
+
+> 2j
+
+. (11) Next, the denominator of Eq. 4 normalizes this ratio over 
+
+B, and the constant Z1/Z 2, which is the same for every reference, cancels: 
+
+qj (∆ t; B) = qT 
+
+> 1j
+
+/q T
+
+> 2j
+
+P 
+
+> bl∈B
+
+qT
+
+> 1l
+
+/q T
+
+> 2l
+
+. (12) That is, the response of ∆t is the ratio of the two individual responses, normalized over the references, so it gives the most weight to the references whose probability rises by the largest factor from ˜x2 to ˜x1, regardless of how small this probability is. The response of −∆t uses the inverse ratios, and the same identity holds for the student with z in place of t. Hence, matching the difference responses of the two models matches how strongly the probability of each reference changes between the two composite images. Rela-tion distillation already supervises the changes of references with large probabilities, but its KL divergence gives little weight to references whose probabilities are small in both re-sponses, even when they change by a large factor. Difference distillation complements it on these references. 
+
+A.3. Length-calibrated prototypes 
+
+Sec. 4.4 of the main paper states that a prototype built from a few images is less similar to test images of its class than one built from many. 
+
+A.3.1. Why a few images lower the similarity 
+
+To explain this drop, we assume that the unit-length features 
+
+u(x) of the training and test images of class c are drawn independently from the same distribution, whose mean is the population mean μc. Thus, averaging many training features or many test features gives a mean close to μc.Fig. S2 shows the training features of a class as filled dots on the unit circle and its test features as open dots. Their common mean μc lies inside the circle, so ∥μc∥ < 1, because unit vectors pointing in different directions partially cancel when averaged. We build the prototype ˆmc = mc/∥mc∥ by rescaling the training mean mc to unit length, and measure the similarity of a test feature u(x) to it by the inner product 
+
+⟨u(x), ˆmc⟩. By the assumption, the test features average to 
+
+μc, so averaging this similarity over them gives the expected similarity ⟨μc, ˆmc⟩. Since ˆmc has unit length, this value is the length of the projection of μc onto ˆmc.In Fig. S2(a), the class has many training images, as a base class does. Their image-specific variations cancel out, so the training mean mc nearly coincides with the population mean μc, and the prototype ˆmc points in the direction of μc.Therefore, the expected similarity reaches ⟨μc, ˆmc⟩ = ∥μc∥.In Fig. S2(b), the class has only a few training images, as a new class does. Their image-specific variations no longer cancel out, so the training mean mc keeps an image-specific part εc in addition to μc, that is, mc = μc + εc. On aver-age, εc adds nothing along μc (drawn as a right angle in the figure), so the inner product before normalization stays at 
+
+⟨μc, m c⟩ = ⟨μc, μ c⟩ + ⟨μc, ε c⟩ = ∥μc∥2. However, εc tilts the training mean and makes it longer than μc. Rescaling 
+
+mc to unit length divides the unchanged inner product by this longer length ∥mc∥, which lowers the expected similar-
+
+13 ity to ⟨μc, ˆmc⟩ = ∥μc∥2/∥mc∥. The ratio of this value to the many-image value ∥μc∥ in panel (a) is the fraction of similarity retained by this prototype, the length ratio 
+
+κc = ⟨μc, ˆmc⟩∥μc∥ = ∥μc∥2/∥mc∥∥μc∥ = ∥μc∥∥mc∥ . (13) In Fig. S2(c), the length-calibrated prototype (LCP) is 
+
+pc = ˆ mc/κ γc , the prototype ˆmc divided by κγc in the same di-rection, where γ is the LCP strength. By Eq. 13, the expected similarity to the prototype in panel (b) is ⟨μc, ˆmc⟩ = κc∥μc∥.Since the similarity is an inner product, dividing the proto-type by κγc divides the similarity by the same value, so the expected similarity to the LCP is 
+
+⟨μc, p c⟩ = ⟨μc, ˆmc⟩
+
+κγc
+
+= κc∥μc∥
+
+κγc
+
+= κ1−γc ∥μc∥. (14) With γ = 0 , LCP leaves the prototype unchanged, and the expected similarity stays at κc∥μc∥, as in panel (b). With 
+
+γ = 1 , κc cancels, and the expected similarity returns to 
+
+∥μc∥, the many-image value in panel (a). A value of γ
+
+between zero and one restores part of the reduced similarity. In Fig. S2(d), the Few bar is below the Base class bar, so the new class can lose to the base class. The Few + LCP bar rises above it to ∥μc∥, the value in Fig. S2(a). 
+
+A.3.2. Estimation from training images 
+
+Eq. 13 requires ∥μc∥, but in practice we cannot know the population mean μc. Instead, we estimate ∥μc∥2 from the nc
+
+training features u1, . . . , u nc of class c, which average to the training mean mc = 1
+
+> nc
+
+Pnc 
+
+> i=1
+
+ui. Under the assumption of Sec. A.3.1, the features ui and uj of two distinct images are independent with mean μc, so their expected inner product is 
+
+E⟨ui, u j ⟩ = ⟨E[ui], E[uj ]⟩ = ⟨μc, μ c⟩ = ∥μc∥2, (15) regardless of nc. Hence, we can estimate ∥μc∥2 by the mean similarity bρc between distinct images of class c in Eq. 7 of the main paper, that is, the mean inner product over all 
+
+nc(nc − 1) pairs of these images, 
+
+bρc = 1
+
+nc(nc − 1) 
+
+X
+
+> i̸=j
+
+⟨ui, u j ⟩. (16) Eq. 16 defines the mean similarity bρc, but evaluating it di-rectly requires the inner products of all pairs. Instead, since we already know the training mean mc, we can derive the same value from the length ∥mc∥ of this mean. This is pos-sible because mc averages the same features, so its squared length expands into the inner products of all n2 
+
+> c
+
+pairs, which 
+
+Table S1. New-class prototypes built from different numbers of images. Inner: inner product of test features with the mean mc;Length: length of mc; Similarity: similarity of test features to the prototype ˆmc, which equals Inner divided by Length.                                            
+
+> Images FGVC-Aircraft Stanford Cars
+> Inner Length Similarity Inner Length Similarity
+> 10.40 1.00 0.40 0.36 1.00 0.36 20.40 0.84 0.48 0.36 0.82 0.44 30.40 0.77 0.52 0.36 0.76 0.47 50.40 0.72 0.55 0.36 0.70 0.51 10 0.40 0.68 0.59 0.36 0.65 0.55 20 0.40 0.65 0.61 0.36 0.63 0.57
+
+include the pairs of Eq. 16, 
+
+∥mc∥2 = ⟨mc, m c⟩ =
+
+D 1
+
+nc
+
+X
+
+> i
+
+ui, 1
+
+nc
+
+X
+
+> j
+
+uj
+
+E
+
+= 1
+
+n2
+
+> c
+
+X
+
+> i
+
+X
+
+> j
+
+⟨ui, u j ⟩
+
+= 1
+
+n2
+
+> c
+
+X 
+
+> i
+
+⟨ui, u i⟩
+
+| {z }
+
+> nc
+
++ X
+
+> i̸=j
+
+⟨ui, u j ⟩
+
+| {z }
+
+> nc(nc−1) bρc
+
+
+
+= nc
+
+n2
+
+> c
+
++ nc(nc − 1) 
+
+n2
+
+> c
+
+bρc
+
+= 1
+
+nc
+
++
+
+
+
+1 − 1
+
+nc
+
+bρc.
+
+(17) Here, each of the nc pairs with i = j gives ⟨ui, u i⟩ = 1 ,since the features have unit length, and the remaining pairs sum to nc(nc − 1) bρc by Eq. 16. Multiplying Eq. 17 by nc
+
+gives nc∥mc∥2 = 1 + ( nc − 1) bρc, so for nc > 1,
+
+bρc = nc∥mc∥2 − 1
+
+nc − 1 , (18) which needs only the length of the training mean. Then, replacing ∥μc∥ in Eq. 13 by pbρc gives the length ratio 
+
+κc = pbρc/∥mc∥ in Eq. 7 of the main paper. Moreover, Eq. 17 can be rewritten as ∥mc∥2 = bρc + (1 − bρc)/n c,so the squared length of the training mean exceeds bρc by 
+
+(1 − bρc)/n c, and the length ratio is 
+
+κc =
+
+pbρc
+
+∥mc∥ =
+
+sbρc
+
+bρc + (1 − bρc)/n c
+
+. (19) As the number of images nc grows, the term (1 − bρc)/n c
+
+vanishes, so κc approaches one. In contrast, κc is smaller for fewer or less similar images, that is, for a smaller number of images nc or a smaller mean similarity bρc.
+
+A.3.3. Verification on real features 
+
+Tab. S1 verifies the explanation of Sec. A.3.1 on real features. It measures the inner product of test features with the mean 
+
+14 -.5 0 .5 1           
+
+> PFR
+> -.5 0.5 1
+> MEL
+> -.5 0.5 1
+> DPCL
+> -.5 0.5 1
+> Rescaled cosine of new-class pairs Same class Different class
+> STAND (ours)
+
+Figure S3. New-class feature similarities. Cosine similarity of all new-class test image pairs, computed with each method’s feature extractor on FGVC-Aircraft and rescaled per method so that the different-class mean is 0 and identical pairs are 1. 
+
+mc as Inner and the length of mc as Length . Their ratio is the similarity of the test features to the prototype ˆmc =
+
+mc/∥mc∥, reported as Similarity . Since a new class has only five training images and its test images follow the same distribution by our assumption, we build this mean from its test images instead, for this verification only. Specifically, for each new class, we randomly pick one to twenty of its test images to build the mean mc and score its remaining test images. We repeat this with 20 random picks and report the average. As the mean is built from more images, Inner stays constant, at 0.40 on FGVC-Aircraft and 0.36 on Stanford Cars, which confirms that the image-specific part εc adds nothing along μc on average, as drawn in Fig. S2(b). In contrast, Length falls from 1.00 to 0.65 on FGVC-Aircraft, which raises Similarity from 0.40 to 0.61. Thus, a longer mean lowers the similarity of a few-image prototype to the test features of its class. In practice, each new class has only its five training im-ages. The length ratio κc computed from these images aver-ages 0.86, 0.85, 0.80, and 0.72 on FGVC-Aircraft, Stanford Cars, CUB-200, and Stanford Dogs, close to the fractions of similarity that their prototypes keep, 0.87, 0.86, 0.80, and 0.72, which we measure by using the mean of the test features in place of μc in Eq. 13. Thus, κc estimates this reduction closely from the training images alone. For base classes, which have 30 to 100 training images, κc averages 0.99 on all four datasets. Hence, LCP mainly lengthens new-class prototypes and leaves base-class prototypes nearly unchanged. 
+
+## B. Additional analyses 
+
+B.1. Feature-space analysis 
+
+Following the accuracy comparison in Sec. 5.2 of the main paper, we analyze the features and predictions behind it. 
+
+Feature similarity. Since the base representation is not updated for new classes, it must already capture the subtle details that separate them. Fig. S3 measures how well each method separates new classes. It plots the cosine similarities of same-class and different-class pairs of new-class test im-ages, computed with each method’s feature extractor. After Fixed classifier + Rel. + Diff. + LCP (Ours) 0.2 0.3 0.4 0.5 0.6       
+
+> (a) Class separation
+> Fixed classifier + Rel. + Diff. + LCP (Ours) 0.3 0.4 0.5 0.6 0.7 (b) Distance to class prototype
+> All classes Base classes New classes
+
+Figure S4. Class separation and distance to class prototype on FGVC-Aircraft. Class separation: how much closer test images lie to their class prototype than to all prototypes; Distance: how far they lie from their class prototype. 
+
+rescaling, different-class pairs center at zero, so capturing these details means moving same-class pairs toward one. With PFR [9], MEL [10], and DPCL [29], same-class pairs stay closer to zero, so many of them are no more similar than different-class pairs. In contrast, with STAND (ours), same-class pairs lie the closest to one, while different-class pairs stay near zero. Thus, ours draws images of the same new class together and keeps different new classes apart, although fine-grained classes differ only in subtle details. This separation aligns with Sec. 5.2, where the advantage of ours over the other methods grows as new classes arrive. 
+
+Class separation and distance. To see which components bring this separation, Fig. S4 adds them one at a time and measures two quantities. Class separation (higher is better) is how much closer a test image lies to its class prototype than to all prototypes on average. The distance (lower is better) is how far the image lies from its class prototype. As in Tab. 2 of the main paper, relation distillation brings the largest step, raising class separation and reducing the distance for both base and new classes. Difference distillation adds a further step in both panels. Finally, LCP lengthens new-class prototypes more than base-class prototypes. In this last step, the new-class lines keep improving in both panels, whereas 
+
+> 15 0525 50 75 100
+> Predicted as this session (%)
+> FGVC-Aircraft
+
+MEL 
+
+> Base Base
+> 1122334455667788
+
+LGF         
+
+> Base 12345678
+
+DPCL         
+
+> Base 12345678
+
+STAND (ours)                                      
+
+> Base 12345678
+> Stanford Cars
+> Base Base
+> 112233445566778899
+> Base 123456789Base 123456789Base 123456789
+> Predicted session True session
+
+Figure S5. Final-session confusion matrices. Classes are grouped by the session that introduced them, and each row gives how the test images of one session are predicted, summing to 100%. Gray and orange bands mark base and new classes. 
+
+the base-class lines plateau. Overall, each component raises class separation and reduces the distance over all classes, which matches Tab. 2, where each component improves Acc. and AA. on both datasets. 
+
+Final-session predictions. Fig. S5 shows the predictions in the final session. For MEL and LGF [11], the Base column is dark, meaning that many new-class images are predicted as base classes. DPCL lightens this column, but its top-left cell is relatively light, since it predicts more base-class images as new classes than the others. In contrast, ours keeps this cell dark, like MEL and LGF, and has the darkest diagonal cell in every incremental session. Altogether, ours keeps classes apart in its features and predicts the images of both base and new classes in the correct session. 
+
+B.2. Composite images and augmentation 
+
+Sec. 4.1 of the main paper builds two composite images per original image as the inputs for distillation. Since composite images also give the student more inputs per original image, we examine whether our gain comes from the number of inputs alone. For this purpose, Tab. S2 compares ours with KD [18] trained with more inputs. Specifically, we train KD with one, two, four, and eight augmented views per original image. A view is a copy of the original image with its own random crop, flip, and AutoAugment [64]. More views raise all four metrics of KD, so the inputs matter for distillation. However, its gain on new 
+
+Table S2. Comparison of the number of inputs on FGVC-Aircraft. Views: the number of augmented copies per original image.                               
+
+> Condition Training (hours) Base. Inc. Acc. AA.
+> KD, 1 view 0.63 70.03 44.70 59.90 67.79 KD, 2 views 1.11 72.90 51.10 64.18 71.73 KD, 4 views 2.18 74.17 53.90 66.06 73.31 KD, 8 views 4.29 75.40 53.85 66.78 74.52 STAND (ours) 1.52 78.03 56.85 69.56 77.02
+
+classes has a limit. From four to eight views, the training time doubles and Base. still rises, but Inc. stays at about 53.9%. In contrast, ours reaches 78.03% Base. and 56.85% Inc. in 1.52 training hours, above the 75.40% and 53.85% that KD reaches with eight views in 4.29 hours. Thus, more inputs help distillation, but increasing their number alone reaches a limit on Inc., whereas ours exceeds this limit in less training time. 
+
+B.3. Cost details 
+
+The training time of ours in Fig. 7(a) of the main paper counts four steps: teacher feature extraction, training of the teacher projector and classifier weights, student training, and post-processing. Student training takes 8.51 of the 9.03 GPU minutes, including the teacher’s forward passes. Pretraining on public data is not counted for any method. The DCS [38] value is a lower bound. It counts its image generation and 
+
+16 60 70 80 90            
+
+> AA.
+> 30 40 50 60 70
+> Inc.
+> 60 70 80 90
+> Base.
+> 50 60 70 80
+> Acc.
+> DINOv3-7B (6.7B) PE-core (317M) SigLIP2 (428M)
+> DINOv3-L (303M)
+> DINOv3-B (86M) DINOv3-H+ (841M) DINOv2 (304M) DINOv3-S (22M) C-RADIOv4 (431M) AIMv2 (309M) CLIP (304M)
+> Teacher (parameters)
+> Teacher (linear classifier) STAND student (ResNet-12)
+
+Figure S6. Teacher comparison on FGVC-Aircraft. Each row shows the accuracy (%) of a teacher with its linear classifier and after transfer to its student. 
+
+classifier training but leaves out its base-session fine-tuning and model loading. Fig. 7(b) measures the inference time for one image, from the preprocessed image to the predicted class. Each method runs its whole network and classifier at its training input size, 84 × 84 for ours with ResNet-12 and 
+
+224 × 224 for the compared methods with ViT-B/16. 
+
+B.4. Teacher selection 
+
+Sec. 5.1 of the main paper uses DINOv3-L [20] as the de-fault teacher, and Fig. S6 compares it with ten other VFMs. With each of the eleven teachers, our student exceeds every method in Tab. 1 of the main paper in AA., so STAND is not tied to one VFM. However, a more accurate or larger VFM is not necessarily a better teacher. DINOv3-7B is the most accurate teacher in all four metrics and 22 times larger than DINOv3-L, but its student is below the DINOv3-L student in every metric. Likewise, PE-core [52] is more accurate than DINOv3-L and DINOv3-H+ is larger, yet both yield weaker students. This agrees with prior observations that a more accurate teacher [65] or a larger one [65, 66] does not necessarily give a better student. Therefore, we choose the VFM by how well its knowledge reaches the student. DINOv3-L yields the best student in all four metrics, so it is our default. 
+
+## C. Experimental details 
+
+C.1. Implementation details 
+
+Training recipes. We first train the teacher projector gT
+
+and the classifier weights P on frozen VFM features of base images for 60 epochs with AdamW [67], a learning rate of 
+
+10 −3, a weight decay of 5 × 10 −4, and a batch size of 128. During distillation, both models receive the same original and composite images, resized for the teacher to the input size it requires. The student uses the distillation weights 
+
+λr = λd = 1 and the LCP strength γ = 0 .5 on every dataset, while its optimizer depends on the backbone. ResNet-12 (scratch) uses SGD with Nesterov momentum 0.9, a weight decay of 5 × 10 −4, and a learning rate of 0.3 with a cosine schedule. ResNet-18 (scratch) uses SGD with momentum 0.9, a weight decay of 10 −4, and a learning rate of 0.1 after a five-epoch warm-up. Pretrained students use a smaller learning rate for their pretrained backbone than for the layers added on top of it, with a cosine schedule. Specifically, the ResNet and MobileNetV2 students use the SGD of ResNet-12 with rates of 0.002 and 0.02, and the ViT-B/16 students use AdamW with a weight decay of 0.05 and rates of 10 −4
+
+and 10 −3. Students trained from scratch run for 400 epochs, and pretrained ones for 30 to 60 epochs. 
+
+Inputs. Following PFR [9], students trained from scratch take 84 × 84 inputs with AutoAugment [64] on FGVC-Aircraft, Stanford Cars, and Stanford Dogs, and 224 × 224 
+
+inputs without AutoAugment on CUB-200. These students use the 84 ×84 setting on CIFAR-100 and miniImageNet and the 224 × 224 setting on EMDS-7. Pretrained students take 
+
+224 × 224 inputs without AutoAugment on every dataset. 
+
+Composite images. The composite images in Sec. 4.1 of the main paper use the Resize & paste operation of Re-sizeMix [68]. We resize the whole pasted image by a ratio drawn uniformly from [0 .25 , 0.75] and paste it at a random location in the background image. 
+
+C.2. Distillation baselines 
+
+Fig. 2(b) of the main paper compares four distillation meth-ods, KD, SKD, FunMatch, and HCD, which differ in what the student matches, as Fig. S7 shows for each family. Logit KD matches class probabilities: KD [18] does only this, SKD [21] also matches the cosine similarities between the logits of images in a batch, and FunMatch [23] matches class probabilities on MixUp [24] images. For shared-logit KD, HCD [22] joins the student’s intermediate features with the teacher’s features into shared logits that the student’s class probabilities match. In contrast, STAND (ours) feeds both models composite images and matches how the teacher  
+
+> 17 Logit KD
+> KD, SKD
+> Logit KD with MixUp
+> FunMatch
+> Shared-logit KD
+> HCD
+> STAND (ours)
+> relation and difference on composite images
+> VFM Student KL
+> MixUp VFM Student KL
+> VFM Student projector KL
+
+x1
+
+x2VFM Student 
+
+x1 x2 Δ       
+
+> rel. diff. class probabilities shared logits relation difference pasted image VFM teacher student
+
+Figure S7. What each distillation family matches. The first three panels show the compared distillation methods and the last shows ours. Vertical arrows mark what the student matches to the teacher, and rel. and diff. denote relation and difference distillation. FGVC-Aircraft  
+
+> Base 60 New 40
+
+Stanford Cars  
+
+> Base 106 New 90
+
+CUB-200  
+
+> Base 100 New 100
+
+Stanford Dogs  
+
+> Base 80 New 40
+
+EMDS-7  
+
+> Base 19 New 15
+
+Figure S8. The four fine-grained datasets and EMDS-7. Each tile is one training image of one class, in class order, with base classes framed in gray and new classes framed in orange. 
+
+relates each of them to other images and how this relation changes between two of them. 
+
+C.3. Pretrained models 
+
+Teachers. The default teacher uses DINOv3-L 1 [20]. The other teachers in Fig. 2 of the main paper and Fig. S6 are DINOv3-S 2, DINOv3-B 3, DINOv3-H+ 4, DINOv3-7B 5, DINOv2 6 [19], PE-core 7 [52], C-RADIOv4 8 [53], SigLIP2 9 [32], AIMv2 10 [54], and CLIP 11 [17]. 
+
+Students. ResNet-12 (scratch) and ResNet-18 (scratch) start from random weights. MobileNetV2 [69], ResNet-18, and ResNet-50 [63] marked (IN-1K) start from torchvision 12 
+
+weights pretrained on ImageNet-1K [51], and ViT-B/16 [33] marked (IN-21K) starts from timm 13 weights pretrained on ImageNet-21K and fine-tuned on ImageNet-1K. 
+
+> 1hf.co/timm/vit_large_patch16_dinov3.lvd1689m
+> 2hf.co/timm/vit_small_patch16_dinov3.lvd1689m
+> 3hf.co/timm/vit_base_patch16_dinov3.lvd1689m
+> 4hf.co/timm/vit_huge_plus_patch16_dinov3.lvd1689m
+> 5hf.co/timm/vit_7b_patch16_dinov3.lvd1689m
+> 6hf.co/timm/vit_large_patch14_dinov2.lvd142m
+> 7hf.co/timm/vit_pe_core_large_patch14_336.fb
+> 8hf.co/nvidia/C-RADIOv4-SO400M
+> 9hf.co/timm/vit_so400m_patch14_siglip_224.v2_webli
+> 10 hf.co/timm/aimv2_large_patch14_224.apple_pt
+> 11 github.com/openai/CLIP
+> 12 pytorch.org/vision/stable/models.html
+> 13 hf.co/timm/vit_base_patch16_224.augreg_in21k_ft_in1k
+
+C.4. Dataset details 
+
+Fig. S8 shows one training image of every class in each dataset. In the four fine-grained datasets, the classes differ from one another only in subtle details. For the sessions in Sec. 5.1 of the main paper, we use the class and image lists of PFR [9] on FGVC-Aircraft, Stanford Cars, and Stanford Dogs, and those of CEC [5] on CUB-200, CIFAR-100, and miniImageNet. With these lists, each base class has 50 training images on FGVC-Aircraft, 40 on Stanford Cars, 30 on CUB-200, 100 on Stanford Dogs, and 500 on CIFAR-100 and miniImageNet. For EMDS-7 [60], we use 19 base classes of 20 training images, followed by 5 incremental sessions in the 3-way, 3-shot setting of Zhou et al. [61], and train all methods in Tab. 7 of the main paper on this split. 
+
+## D. Limitations and future directions 
+
+Like most FSCIL methods [5, 6], we freeze the student after the base session, since updating it with limited images causes overfitting and forgetting. Consequently, the student cannot draw additional VFM knowledge while learning new classes. Moreover, since a larger or more accurate VFM does not always give a better student (Fig. S6), searching for the teacher in advance can be important. To address these limitations, a promising direction for future work is to continue distillation in incremental sessions, transferring only the VFM knowledge relevant to the new classes and updating only a small part of the student. Another direction 
+
+18 is to distill from several VFMs rather than a single one so that they complement each other. 
+
+## E. Detailed results 
+
+Tabs. S3–S6 give the accuracy of each session behind Fig. 1, Tab. 1, and Fig. 4 of the main paper, along with the final Base. and Inc. STAND (ours) achieves the highest final Acc. and AA. on all four datasets. Among the methods that report Base. and Inc., it also has the highest Base. on every dataset and the highest Inc. on FGVC-Aircraft, CUB-200, and Stanford Dogs. Moreover, its final Acc. exceeds that of 
+
+Table S3. Per-session accuracy on FGVC-Aircraft. Our results are averaged over three seeds. Acc./AA.: final/average accuracy; Base./Inc.: final base/new-class accuracy (%). ±: standard deviation. Bold /underline: best/second among incremental methods; -: unavailable. Joint Learning: trained on the training images of all sessions at once. 
+
+Method Venue Backbone Sessions Final session (8) AA. 0 1 2 3 4 5 6 7 Acc. Base. Inc. 
+
+Joint Learning ResNet-12 (scratch) 48.36 
+
+FSCIL methods 
+
+CEC [5] CVPR’21 ResNet-12 (scratch) 50.61 43.50 40.32 37.26 34.93 33.95 32.15 30.17 29.57 - - 36.94 FACT [6] CVPR’22 ResNet-12 (scratch) 55.95 49.19 45.25 41.53 38.06 35.58 34.31 32.64 31.60 - - 40.46 SAVC [13] CVPR’23 ResNet-18 (IN-1K) - - - - - - - - 55.26 69.40 34.05 64.26 TEEN [25] NeurIPS’23 ResNet-12 (scratch) 59.17 55.08 50.06 46.05 42.10 38.73 35.60 33.01 30.98 - - 43.42 PriViLege [14] CVPR’24 ViT-B/16 (IN-21K) - - - - - - - - 38.56 41.77 33.75 45.87 CLOSER [26] ECCV’24 ResNet-12 (scratch) 68.07 57.45 52.86 49.28 46.05 43.20 40.73 38.51 36.56 - - 48.08 ADBS [27] AAAI’25 ResNet-12 (scratch) 59.03 53.67 50.60 46.61 44.28 41.19 39.36 36.90 35.42 - - 45.23 BiMC [15] CVPR’25 ViT-B/16 (CLIP) - - - - - - - - 42.82 47.33 36.05 49.45 HyCal [16] CVPR’26 ViT-B/16 (CLIP) - - - - - - - - 40.06 42.43 36.50 48.03 DPCL [29] CVPRF’26 ResNet-12 (scratch) 71.50 63.67 59.66 57.13 53.23 52.14 49.84 48.23 46.12 49.93 40.40 55.72 
+
+Fine-grained FSCIL methods 
+
+PFR [9] PR’24 ResNet-12 (scratch) 59.94 52.80 47.66 43.32 39.61 38.16 36.36 35.22 34.42 - - 43.05 PE-Net [12] ICONIP’25 ResNet-12 (scratch) 67.30 61.82 56.71 51.37 47.86 44.19 41.53 38.44 36.56 - - 49.53 MEL [10] NeurIPS’25 ResNet-12 (scratch) 70.93 67.12 63.91 60.79 57.75 55.86 54.49 52.15 50.06 65.03 27.60 59.23 LGF [11] IJMIR’26 ResNet-12 (scratch) 66.30 62.36 59.83 57.26 54.10 51.56 49.96 47.98 46.28 62.90 21.35 55.07 STAND (ours) ResNet-12 (scratch) 85.41 83.02 79.48 78.74 75.52 74.26 72.93 70.78 69.23 77.92 56.20 76.60 ± 0.39 
+
+Table S4. Per-session accuracy on CUB-200. Our results are averaged over three seeds. Acc./AA.: final/average accuracy; Base./Inc.: final base/new-class accuracy (%). ±: standard deviation. Bold /underline: best/second among incremental methods; -: unavailable. Joint Learning: trained on the training images of all sessions at once. 
+
+Method Venue Backbone Sessions Final session (10) AA. 0 1 2 3 4 5 6 7 8 9 Acc. Base. Inc. 
+
+Joint Learning ResNet-12 (scratch) 55.90 
+
+FSCIL methods 
+
+CEC [5] CVPR’21 ResNet-12 (scratch) 59.94 54.31 49.88 45.81 44.44 41.72 39.95 37.74 36.79 35.74 34.50 - - 43.71 FACT [6] CVPR’22 ResNet-12 (scratch) 58.45 53.14 48.77 45.05 43.97 40.57 38.77 36.62 35.60 33.86 32.71 - - 42.50 TEEN [25] NeurIPS’23 ResNet-12 (scratch) 53.98 49.86 45.69 42.19 40.32 37.84 35.65 33.92 32.10 31.02 30.08 - - 39.33 CLOSER [26] ECCV’24 ResNet-12 (scratch) 67.35 55.90 51.37 47.37 44.22 41.22 38.86 36.94 35.04 33.46 31.74 - - 43.95 ADBS [27] AAAI’25 ResNet-12 (scratch) 56.21 50.47 46.14 42.50 39.39 36.71 34.36 32.30 30.47 29.36 27.85 - - 38.71 DPCL [29] CVPRF’26 ResNet-12 (scratch) 72.60 67.23 63.20 59.17 57.42 53.60 51.30 48.96 48.20 46.37 45.04 67.56 23.07 55.74 
+
+Fine-grained FSCIL methods 
+
+PFR [9] PR’24 ResNet-12 (scratch) 59.32 55.19 50.03 46.26 45.24 41.59 39.64 37.72 36.75 35.01 33.99 - - 43.70 MEL [10] NeurIPS’25 ResNet-12 (scratch) 60.40 56.43 52.00 47.88 46.69 43.34 41.65 39.96 38.07 37.37 36.00 - - 45.44 LGF [11] IJMIR’26 ResNet-12 (scratch) 80.11 76.38 72.01 67.22 66.46 62.42 60.56 58.44 56.75 55.88 54.46 75.21 34.20 64.61 STAND (ours) ResNet-12 (scratch) 83.75 79.92 77.60 73.33 73.38 70.84 69.88 68.70 67.04 66.79 65.57 78.17 53.29 72.44 ± 0.17 
+
+Joint Learning by 9.67 to 20.87pp, although Joint Learning is trained on the training images of all sessions at once. 
+
+19 Table S5. Per-session accuracy on Stanford Cars. Our results are averaged over three seeds. Acc./AA.: final/average accuracy; Base./Inc.: final base/new-class accuracy (%). ±: standard deviation. Bold /underline: best/second among incremental methods; -: unavailable. Joint Learning: trained on the training images of all sessions at once. 
+
+Method Venue Backbone Sessions Final session (9) AA. 0 1 2 3 4 5 6 7 8 Acc. Base. Inc. 
+
+Joint Learning ResNet-12 (scratch) 58.84 
+
+FSCIL methods 
+
+CEC [5] CVPR’21 ResNet-12 (scratch) 65.23 59.22 54.43 50.75 47.57 45.38 42.41 41.16 39.17 37.09 - - 48.24 FACT [6] CVPR’22 ResNet-12 (scratch) 76.76 68.57 63.29 57.93 54.59 52.69 49.77 48.02 46.12 43.98 - - 56.17 SAVC [13] CVPR’23 ResNet-18 (IN-1K) - - - - - - - - - 55.70 77.97 41.31 65.90 TEEN [25] NeurIPS’23 ResNet-12 (scratch) 75.42 69.39 64.30 60.24 56.44 54.32 50.96 49.78 47.56 45.32 - - 57.37 PriViLege [14] CVPR’24 ViT-B/16 (IN-21K) - - - - - - - - - 39.34 46.28 34.86 47.16 CLOSER [26] ECCV’24 ResNet-12 (scratch) 88.56 73.75 64.85 57.85 51.58 47.01 42.98 39.78 36.92 34.49 - - 53.78 ADBS [27] AAAI’25 ResNet-12 (scratch) 75.91 64.64 56.16 49.65 44.49 40.79 37.24 34.26 32.02 29.79 - - 46.50 BiMC [15] CVPR’25 ViT-B/16 (CLIP) - - - - - - - - - 74.11 78.72 71.13 79.41 HyCal [16] CVPR’26 ViT-B/16 (CLIP) - - - - - - - - - 68.81 70.74 67.56 76.23 DPCL [29] CVPRF’26 ResNet-12 (scratch) 87.71 82.07 77.14 72.65 68.52 66.82 64.01 61.65 59.78 57.61 77.50 44.77 69.80 
+
+Fine-grained FSCIL methods 
+
+PFR [9] PR’24 ResNet-12 (scratch) 82.02 72.22 66.19 60.73 56.19 53.04 50.00 49.22 47.02 44.56 - - 58.12 PE-Net [12] ICONIP’25 ResNet-12 (scratch) 82.09 73.53 67.74 62.97 58.34 56.62 53.88 50.96 48.88 46.18 - - 60.12 MEL [10] NeurIPS’25 ResNet-12 (scratch) 85.63 79.62 74.46 70.24 67.17 65.65 63.15 61.41 59.36 57.58 - - 68.43 LGF [11] IJMIR’26 ResNet-12 (scratch) 82.49 74.98 69.68 65.37 61.38 59.57 56.70 55.37 53.10 50.83 - - 62.95 STAND (ours) ResNet-12 (scratch) 95.70 93.35 89.80 87.40 84.45 83.89 82.30 80.68 79.85 78.26 91.73 69.55 85.57 ± 0.33 
+
+Table S6. Per-session accuracy on Stanford Dogs. Our results are averaged over three seeds. Acc./AA.: final/average accuracy; Base./Inc.: final base/new-class accuracy (%). ±: standard deviation. Bold /underline: best/second among incremental methods; -: unavailable. Joint Learning: trained on the training images of all sessions at once. 
+
+Method Venue Backbone Sessions Final session (8) AA. 0 1 2 3 4 5 6 7 Acc. Base. Inc. 
+
+Joint Learning ResNet-12 (scratch) 35.76 
+
+FSCIL methods 
+
+CEC [5] CVPR’21 ResNet-12 (scratch) 55.01 46.05 43.83 41.57 39.28 37.26 35.53 33.87 32.65 - - 40.56 FACT [6] CVPR’22 ResNet-12 (scratch) 58.43 50.92 47.48 44.39 41.48 39.04 36.78 34.87 33.26 - - 42.96 TEEN [25] NeurIPS’23 ResNet-12 (scratch) 61.09 54.70 51.71 49.56 47.28 44.41 42.30 40.56 39.14 - - 47.86 CLOSER [26] ECCV’24 ResNet-12 (scratch) 60.22 53.22 49.40 46.64 43.24 40.65 38.33 36.10 34.37 - - 44.69 ADBS [27] AAAI’25 ResNet-12 (scratch) 61.63 53.15 47.55 43.02 39.28 35.78 33.16 31.16 29.15 - - 41.54 DPCL [29] CVPRF’26 ResNet-12 (scratch) 58.97 50.25 47.46 44.62 41.89 40.25 37.94 35.94 34.50 46.41 23.82 43.54 
+
+Fine-grained FSCIL methods 
+
+PFR [9] PR’24 ResNet-12 (scratch) 59.78 51.65 48.14 45.91 41.13 40.13 38.20 37.28 36.01 - - 44.25 PE-Net [12] ICONIP’25 ResNet-12 (scratch) 60.94 54.16 51.28 49.21 46.16 43.67 41.84 40.04 38.76 - - 47.34 MEL [10] NeurIPS’25 ResNet-12 (scratch) 65.57 58.44 56.03 53.84 51.34 49.45 47.42 45.29 44.06 - - 52.38 LGF [11] IJMIR’26 ResNet-12 (scratch) 68.47 59.15 56.20 54.01 50.89 48.56 46.37 44.27 42.74 - - 52.30 STAND (ours) ResNet-12 (scratch) 74.81 68.25 65.35 63.39 61.17 58.94 56.55 54.50 52.76 70.40 36.86 61.74 ± 0.19 
+
+20

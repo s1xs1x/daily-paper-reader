@@ -1,0 +1,1077 @@
+Title: ResQAdam: Residual-Preserving Adaptive Optimization for Memory-Efficient Quantization Aware Training
+
+URL Source: https://arxiv.org/pdf/2611.08924v1
+
+Published Time: Mon, 09 Nov 2026 01:53:26 GMT
+
+Number of Pages: 15
+
+Markdown Content:
+# RES QA DAM : R ESIDUAL -P RESERVING ADAPTIVE OP-
+
+# TIMIZATION FOR MEMORY -E FFICIENT QUANTIZATION 
+
+# AWARE TRAINING 
+
+Liqun Ma 1∗
+
+, Shengkun Tang 1, Liangyu Wang 2, Lin Zhao 3, Wei Luo 3, Xinjun Niu 3,Spandan Tiwari 3, Ashish Sirasao 3, Kun Zhang 1,4, Zhiqiang Shen 11Mohamed bin Zayed University of Artificial Intelligence (MBZUAI) 
+
+> 2
+
+King Abdullah University of Science and Technology (KAUST) 
+
+> 3
+
+Advanced Micro Devices, Inc. (AMD) 
+
+> 4
+
+Carnegie Mellon University (CMU) 
+
+{liqun.ma, shengkun.tang, kun.zhang, zhiqiang.shen }@mbzuai.ac.ae liangyu.wang@kaust.edu.sa 
+
+{lin.zhao, wei.luo, xinjun.niu, spandan.tiwari, ashish.sirasao }@amd.com 
+
+## ABSTRACT 
+
+Quantization-aware training (QAT) is the most reliable way to obtain accurate low-bit large language models (LLMs), but training with AdamW keeps two dense FP32 states for every weight matrix. We find that low-rank memory-efficient optimizers such as GaLore and LDAdam degrade substantially in QAT. A con-siderable part of the QAT momentum lies outside its top-r singular subspace, and projection-based methods discard this part at every step. We further ob-serve that this residual remains useful when only its sign is kept. Based on these observations, we propose ResQAdam. It keeps a single BF16 momen-tum, applies Adam only to the r × r coordinates of the principal subspace, and adds a normalized sign update computed from the residual. We evalu-ate ResQAdam with two from-scratch QAT methods and three QAT fine-tuning pipelines, with weights quantized down to 2 bits. It reduces optimizer-state mem-ory by 71% to 74% relative to AdamW, stays close to AdamW in most set-tings, and lowers training throughput by less than 2%. Our code is available at 
+
+https://github.com/LiqunMa/ResQAdam .
+
+## 1 INTRODUCTION 
+
+Quantization-aware training (QAT) inserts the quantizer into the forward pass and updates latent full-precision weights through the straight-through estimator (STE) (Bengio et al., 2013). At low bit widths it recovers much of the accuracy lost by post-training quantization (PTQ) (Frantar et al., 2022; Xiao et al., 2023), both when fine-tuning a pretrained checkpoint (Liu et al., 2024; Chen et al., 2025; Liu et al., 2026) and when training from scratch (Panferov et al., 2025; Tabesh et al., 2025). This accuracy comes at a memory cost. QAT keeps full-precision weights and gradients, and most recipes rely on AdamW (Loshchilov & Hutter, 2017), which stores two FP32 moments and adds 
+
+8nm bytes for each n × m weight matrix. A natural remedy is to borrow memory-efficient optimizers from full-precision training. Ga-Lore (Zhao et al., 2024) and LDAdam (Robert et al., 2024) project the gradient onto a rank-r sub-space, keep Adam states only in that subspace, and map the update back to the full space. This works well when the optimization signal is concentrated in a few directions. Figure 1 shows that the same strategy does not carry over to QAT. With rank 64 and tuned learning rates, both methods are clearly worse than AdamW, in from-scratch training as well as in fine-tuning. We hypothesize that this is a property of the QAT update itself. Under the STE, the gradient has to compensate for element-wise quantization errors, which are spread over individual entries rather 
+
+> ∗
+
+Work done during internship at AMD. 
+
+1arXiv:2611.08924v1 [cs.LG] 6 Nov 2026 0.0 0.5 1.0 1.5 2.0 15 20 25 30        
+
+> Perplexity
+> QAT From-Scratch
+> AdamW ResQAdam
+> GaLore-AdamW GaLore-AdamW8bit LDAdam AdaFactor Model: Llama2-297M
+> 0.0 2.5 5.0 7.5 10.0 12.5 15.0 17.5 20.0 22.5
+> QAT Fine-Tuning
+> AdamW ResQAdam
+> GaLore-AdamW GaLore-AdamW8bit LDAdam AdaFactor Model: Llama3.2-1B
+> Optimizer State Size (GB)
+
+Figure 1: WikiText-2 perplexity versus optimizer state memory for different optimizers under two QAT paradigms. The x-axis reports the total optimizer state size of the full model (in GB). All experiments use W2A16 quantization with group size 128, and projection-based optimizers use rank 64. For a fair comparison, the learning rate of each optimizer is tuned via grid search and the best result is reported. than aligned with a few directions of the weight matrix. If these corrections are less concentrated in the top-r subspace than the rest of the update, a projection-based optimizer discards them at every step, and no amount of tuning inside the subspace recovers them. To address this limitation, we decompose the QAT optimization signal according to its geometric structure. We apply Singular Value Decomposition (SVD) to the dense global momentum, retaining the top-r singular vectors to form the orthonormal bases Ut ∈ Rn×r and Vt ∈ Rm×r . These bases induce a principal matrix subspace St = UtAV ⊤ 
+
+> t
+
+: A ∈ Rr×r . The momentum can then be exactly decomposed into its projection onto St and an orthogonal residual lying in S⊥ 
+
+> t
+
+.The principal projection captures the dominant low-rank structure of the optimization trajectory, whereas the orthogonal residual retains dispersed signals outside the principal subspace. Our empir-ical results show that these residual signals become particularly important under QAT. Their magni-tude matters little: keeping only their sign, with no second-moment state, recovers most of the lost quality (Section 5.1). Motivated by this insight, we propose ResQAdam (Res idual-Preserving Quantization-Aware 
+
+Adam ), a geometrically decoupled optimizer that applies distinct update rules based on subspace characteristics. It stores one dense momentum in BF16 and refreshes its top-r singular vectors every 
+
+τ steps. Adam runs on the r × r coordinates of the gradient in this subspace, and the residual of the momentum contributes a sign update whose norm matches the Adam update. Since no dense second moment is kept, persistent optimizer memory falls to roughly a quarter of AdamW, and the SVD cost is spread over τ steps. By eliminating dense second-moment tracking, ResQAdam limits the persistent optimizer memory footprint to only the BF16 momentum and negligible low-rank components. For a weight matrix 
+
+W ∈ Rn×m with projection rank r, the persistent memory ratio compared to standard AdamW is: 
+
+2nm + O(( n + m)r + r2)/8nm ≈ 25% . The measured saving is 71% to 74%. Furthermore, while the required SVD introduces computational overhead, refreshing the bases only once every few hundred steps effectively amortizes this cost, resulting in minimal training-speed degradation. To evaluate our approach, we conduct extensive experiments across both from-scratch QAT and QAT fine-tuning paradigms. Across multiple LLM architectures, quantization configurations, and QAT methods, our empirical results demonstrate that ResQAdam closely tracks the optimization trajectory and largely preserves AdamW-level final performance across the evaluated settings. It achieves this by reducing around 75% of AdamW’s average memory footprint, while introducing negligible computational overhead for training. 
+
+## 2 RELATED WORK 
+
+From-scratch QAT. Learnable quantizers such as PACT (Choi et al., 2018) and LSQ (Esser et al., 2019) were later scaled to LLMs by BitNet (Wang et al., 2023) and BitNet b1.58 (Ma et al., 2024). Recent work improves the gradient estimate. QuEST (Panferov et al., 2025) applies Hadamard transforms and down-weights gradients of entries with large quantization error, and CAGE (Tabesh et al., 2025) adds a curvature-aware correction to the STE. Both quantize only the forward pass and keep gradients and optimizer states in high precision, which is the setting we target. 2QAT Fine-Tuning. A complementary paradigm adapts a converged full-precision checkpoint to recover its compressed representation. LLM-QAT (Liu et al., 2024) performs data-free QAT by distilling from the pretrained model’s own generations, jointly quantizing weights, activations, and the KV cache. EfficientQAT (Chen et al., 2025) reduces QAT cost via two stages: block-wise all-parameter training (Block-AP) for a strong low-bit initialization, followed by end-to-end training of only the quantization step sizes (E2E-QP). ParetoQ (Liu et al., 2026) unifies 1-to-4-bit QAT under a single framework and identifies a sharp representation transition between 2 and 3 bits. Unlike parameter-efficient alternatives such as PEQA (Kim et al., 2023), which shrinks optimizer memory by training only the quantization scales, or QLoRA (Dettmers et al., 2023), which fine-tunes high-precision adapters over a frozen quantized base, our method retains full-parameter updates while still reducing optimizer memory. 
+
+Algorithm 1 ResQAdam: Main Flow 
+
+Require: Weights W0 ∈ Rn×m, learning rate η,
+
+weight decay λ, rank r, interval τ , Adam parame-ters β1, β 2, ϵ 
+
+Initialize: M0 ← 0, m∥ 
+
+> 0
+
+, v ∥ 
+
+> 0
+
+← 0
+
+for t = 1 , 2, . . . do Obtain STE gradient Gt
+
+Mt ← β1Mt−1 + (1 − β1)Gt
+
+if t mod τ = 1 then 
+
+Ut, V t ← SVD( Mt, rank = r)
+
+Transport m∥
+
+> t−1
+
+, v ∥ 
+
+> t−1
+
+to new bases 
+
+end if 
+
+M ∥ 
+
+> t
+
+← UtU ⊤ 
+
+> t
+
+MtVtV ⊤
+
+> t
+
+M ⊥ 
+
+> t
+
+← Mt − M ∥
+
+> t
+
+∆∥ 
+
+> t
+
+← PROJECTED ADAM UPDATE (Gt, U t, V t)∆⊥ 
+
+> t
+
+← RESIDUAL SIGN UPDATE (M ⊥ 
+
+> t
+
+, ∆∥ 
+
+> t
+
+)
+
+Compute energy ratio 
+
+ρ∥ 
+
+> t
+
+, ρ ⊥ 
+
+> t
+
+← CALC ENERGY WEIGHTS (Mt, M ∥ 
+
+> t
+
+, M ⊥ 
+
+> t
+
+)
+
+Fuse principal and residual directions 
+
+∆t ← ρ∥ 
+
+> t
+
+∆∥ 
+
+> t
+
++ ρ⊥ 
+
+> t
+
+∆⊥
+
+> t
+
+Wt ← (1 − ηλ )Wt−1 − η∆t
+
+end for 
+
+Low-rank Projection Optimization. Low-rank projection methods take a different route: GaLore (Zhao et al., 2024) peri-odically computes an SVD of the gradi-ent, runs Adam within the resulting com-pact subspace, and projects the update back, while LDAdam (Robert et al., 2024) per-forms adaptive optimization inside dynam-ically shifting subspaces with a projection-aware transport rule and error feedback. These methods are most effective when optimization signals are strongly concen-trated in a dominant low-rank subspace. Our experiments show that this assump-tion becomes substantially less effective un-der QAT: projection-only optimizers de-grade markedly, while preserving the dis-carded residual restores much of the lost optimization quality. While recent works like Fira (Chen et al., 2026) and FRU-GAL (Zmushko et al., 2024) also update the component outside the projected subspace with a state-free rule. ResQAdam differs in the residual is taken from the momentum rather than the current gradient, the bases are computed from the momentum, and the two updates are weighted by their momentum energy. 
+
+## 3 RES QA DAM 
+
+Based on the explicit orthogonal decomposition of optimization signals, we propose ResQAdam, a geometrically decoupled optimizer for QAT. ResQAdam applies different update rules to two parts of the optimization space: a compact coordinate space in Rr×r, where Adam-style preconditioning is performed, and the full parameter space Rn×m, where the orthogonal residual provides a sign-based correction for dispersed quantization-compensation signals. This decomposition substantially reduces the optimizer memory footprint while retaining the residual correction signals required for QAT. The overall training flow is summarized in Algorithm 1. 3.1 PRINCIPAL SUBSPACE AND RESIDUAL 
+
+ResQAdam keeps no dense second moment. It keeps one dense momentum: 
+
+Mt = β1Mt−1 + (1 − β1)Gt ∈ Rn×m. (1) which is used to estimate the subspace and the residual direction but never to normalize the update. We store Mt in BF16. Every τ steps, the top-r left and right singular vectors of Mt give Ut ∈ Rn×r
+
+and Vt ∈ Rm×r . They span the principal subspace St = {UtAV ⊤ 
+
+> t
+
+: A ∈ Rr×r}, which has dimension r2. With the orthogonal projector Πt(X) = UtU ⊤ 
+
+> t
+
+XV tV ⊤ 
+
+> t
+
+, the momentum splits into 
+
+M ∥ 
+
+> t
+
+= Π t(Mt) and M ⊥ 
+
+> t
+
+= Mt − M ∥ 
+
+> t
+
+, which are orthogonal under the Frobenius inner product. 33.2 SPACE -S PECIFIC OPTIMIZATION STRATEGIES 
+
+Adam in the principal subspace. We project the gradient to G∥ 
+
+> t
+
+= U ⊤ 
+
+> t
+
+GtVt and apply Adam to it, which gives preconditioned coordinates ˆA∥ 
+
+> t
+
+(Algorithm 2). The update in parameter space is: 
+
+∆∥ 
+
+> t
+
+= αr Ut ˆA∥ 
+
+> t
+
+V ⊤ 
+
+> t
+
+(2) with αr = √nm/r . The back-projection preserves the Frobenius norm, so an r × r update with entries of order one has norm O(r), whereas a dense update of the same entry scale has norm 
+
+O(√nm ). The factor αr removes this dependence on r.
+
+Sign update from the residual. A second moment for M ⊥ 
+
+> t
+
+would bring back dense memory. We use only its sign and rescale it to the norm of the principal update: 
+
+∆⊥ 
+
+> t
+
+= ∥∆∥ 
+
+> t
+
+∥F sign( M ⊥ 
+
+> t
+
+)/∥sign( M ⊥ 
+
+> t
+
+)∥F (3) Because the sign acts element-wise, ∆⊥ 
+
+> t
+
+is in general not orthogonal to St. We therefore view it as a direction derived from the residual rather than an update restricted to S⊥ 
+
+> t
+
+.3.3 ENERGY -A WARE GEOMETRIC FUSION 
+
+Algorithm 2 Projected Adam Update 
+
+Require: Gt, Ut, V t, m∥
+
+> t−1
+
+, v ∥
+
+> t−1
+
+Project gradient to the r × r coordinate space 
+
+G∥ 
+
+> t
+
+← U ⊤ 
+
+> t
+
+GtVt
+
+m∥ 
+
+> t
+
+← β1m∥ 
+
+> t−1
+
++ (1 − β1)G∥
+
+> t
+
+v∥ 
+
+> t
+
+← β2v∥ 
+
+> t−1
+
++ (1 − β2)G∥ 
+
+> t
+
+⊙ G∥
+
+> t
+
+ˆm∥ 
+
+> t
+
+, ˆv∥ 
+
+> t
+
+← BiasCorrect (m∥ 
+
+> t
+
+, v ∥ 
+
+> t
+
+)
+
+Adam preconditioning in coordinate space 
+
+ˆA∥ 
+
+> t
+
+← ˆm∥ 
+
+> t
+
+/(
+
+q
+
+ˆv∥ 
+
+> t
+
++ ϵ)
+
+αr ← √nm/r 
+
+Map update back to full space 
+
+∆∥ 
+
+> t
+
+= αr Ut ˆA∥ 
+
+> t
+
+V ⊤
+
+> t
+
+Return: ∆∥
+
+> t
+
+Algorithm 3 residual-sign Update 
+
+Require: M ⊥ 
+
+> t
+
+, ∆∥
+
+> t
+
+Use only the residual direction 
+
+D⊥ 
+
+> t
+
+← sign( M ⊥ 
+
+> t
+
+)
+
+Align residual magnitude with the principal update 
+
+∆⊥ 
+
+> t
+
+← ∥ ∆∥ 
+
+> t
+
+∥F · D⊥  
+
+> t
+> ∥D⊥
+> t∥F+ϵ
+
+Return: ∆⊥
+
+> t
+
+The principal and residual components capture complementary structures of the optimization signal. To combine them in the full parameter space, we adapt their contributions according to the relative momentum energy carried by the two components. Because M ∥ 
+
+> t
+
+and M ⊥ 
+
+> t
+
+form an or-thogonal decomposition of the momentum Mt,their squared Frobenius norms satisfy: 
+
+∥Mt∥2 
+
+> F
+
+= ∥M ∥ 
+
+> t
+
+∥2 
+
+> F
+
++ ∥M ⊥ 
+
+> t
+
+∥2 
+
+> F
+
+. (4) We therefore define the energy ratio as: 
+
+ρ∥ 
+
+> t
+
+= ∥M ∥ 
+
+> t
+
+∥F
+
+∥Mt∥F + ϵ , ρ⊥ 
+
+> t
+
+= ∥M ⊥ 
+
+> t
+
+∥F
+
+∥Mt∥F + ϵ . (5) As described in Section 3.2, the residual update is normalized to match the Frobenius norm of the principal update. We then combine the two direc-tions using the momentum-derived energy ratio: 
+
+∆t = ρ∥ 
+
+> t
+
+∆∥ 
+
+> t
+
++ ρ⊥ 
+
+> t
+
+∆⊥ 
+
+> t
+
+(6) Although M ∥ 
+
+> t
+
+and M ⊥ 
+
+> t
+
+are orthogonal by con-struction, the element-wise sign transformation does not preserve this orthogonality. Therefore, the resulting update directions ∆∥ 
+
+> t
+
+and ∆⊥ 
+
+> t
+
+are generally not orthogonal. We consequently interpret ρ∥ 
+
+> t
+
+and ρ⊥ 
+
+> t
+
+as energy-derived balancing coeffi-cients rather than as weights that preserve an exact orthogonal norm decomposition. Finally, applying weight decay λ and learning rate η, the parameter update at step t is: 
+
+Wt = (1 − ηλ )Wt−1 − η∆t (7) 3.4 SUBSPACE REFRESH AND MEMORY 
+
+The SVD is computed only every τ steps to amortize the computational cost. After each refresh, the principal states m∥ and v∥ are rewritten in the new basis with the transport rule of LDAdam (Robert et al., 2024) (Appendix A). Only these r × r states need transport, because Mt and its residual are defined in the original parameter space. 40 20k 40k 60k 46810                
+
+> Training Loss
+> QuEST W2A2
+> ResQAdam (0.94 GB) AdamW (3.54 GB)
+> 020k 40k 60k
+> QuEST W2A16
+> ResQAdam (0.94 GB) AdamW (3.54 GB)
+> 020k 40k 60k
+> QuEST W4A4
+> ResQAdam (0.94 GB) AdamW (3.54 GB)
+> 020k 40k 60k
+> Iteration
+> 46810
+> Training Loss
+> CAGE W2A2
+> ResQAdam (0.94 GB) AdamW (3.54 GB)
+> 020k 40k 60k
+> Iteration
+> CAGE W2A16
+> ResQAdam (0.94 GB) AdamW (3.54 GB)
+> 020k 40k 60k
+> Iteration
+> CAGE W4A4
+> ResQAdam (0.94 GB) AdamW (3.54 GB)
+
+Figure 2: Training loss trajectories of ResQAdam and AdamW during from-scratch QAT under var-ious quantization configurations on the 430M-parameter LLM. The values following the optimizer names in the legend indicate the average memory footprint of the optimizer states. By storing the momentum Mt in BF16 and confining adaptive states to the compact coordinate representation, the dominant persistent-state cost of ResQAdam is 2nm bytes, with an additional 
+
+O(( n + m)r + r2) overhead for the bases and principal states. For r ≪ min( n, m ) this approaches 25% of AdamW. The measured reduction is 71% to 74% (Section 4), mainly because the bases are not negligible for the smaller matrices. 
+
+## 4 EXPERIMENTS 
+
+We compare ResQAdam with AdamW in from-scratch QAT and QAT fine-tuning, in terms of train-ing loss, final perplexity and accuracy, and optimizer-state memory. 4.1 EXPERIMENTAL SETUP 
+
+From-scratch QAT. We consider QuEST (Panferov et al., 2025) and CAGE (Tabesh et al., 2025), which represent two recent low-precision training frameworks with distinct gradient-estimation and optimization strategies. We pretrain Llama-style models at the 200M and 430M scales under W2A2, W2A16, and W4A4 settings. 
+
+QAT fine-tuning. We use Basic QAT (end-to-end next-token loss with LSQ scales on 2B RedPa-jama tokens), LLM-QAT (Liu et al., 2024) (data-free distillation), and the Block-AP stage of Effi-cientQAT (Chen et al., 2025), on Llama 3.2-1B, Qwen3 4B-Base and Llama 2-7B under multiple quantization configurations.. Appendix C gives the details. Table 1: Language modeling performance comparison across different from-scratch QAT methods. Values in each cell are formatted as AdamW / ResQAdam (Ours). Q-Cfg denotes the quantizer configuration, where Wx and Ax indicate x-bit weight and activation quantization, respectively. 
+
+Opt. State Size reports average optimizer state size for each optimizer during the training, computed only over non-embedding and non-LM-head parameters. 
+
+Methods Size Q-Cfg WikiText-2 PPL (AdamW / Ours) C4 PPL (AdamW / Ours) Avg. PPL (AdamW / Ours) Opt. State Size (AdamW / Ours) QuEST 200M W2A2 50.56 / 50.98 26.99 / 27.41 38.78 / 39.20 1.63 / 0.44 GB 
+
+↓ 73.0% W2A16 44.04 / 42.80 22.92 / 23.41 33.48 / 33.11 W4A4 40.87 / 41.93 22.06 / 22.46 31.46 / 32.20 CAGE W2A2 51.15 / 52.32 27.19 / 27.65 39.17 / 39.99 W2A16 44.80 / 44.44 23.18 / 23.73 33.99 / 34.09 W4A4 41.22 / 42.68 22.21 / 22.61 31.71 / 32.66 QuEST 430M W2A2 39.12 / 41.48 21.69 / 22.11 30.40 / 31.80 3.54 / 0.94 GB 
+
+↓ 73.4% W2A16 34.74 / 34.66 18.79 / 19.18 26.77 / 26.92 W4A4 34.00 / 34.13 18.16 / 18.39 26.08 / 26.26 CAGE W2A2 40.49 / 41.24 21.81 / 22.25 31.15 / 31.75 W2A16 35.93 / 35.29 19.08 / 19.42 27.50 / 27.36 W4A4 34.55 / 34.13 18.30 / 18.57 26.43 / 26.35 
+
+5Table 2: Performance and memory footprint comparison between ResQAdam and standard AdamW across diverse QAT fine-tuning frameworks. Values in each cell are formatted as AdamW / ResQAdam (Ours). Q-Cfg denotes the quantizer configuration: Wx and Ax indicate x-bit weight and activation quantization, respectively; G128 represents group-wise quantization with a group size of 128; and C denotes channel-wise quantization. Opt. State Size reports average optimizer state size of AdamW / ResQAdam during the training , computed only over non-embedding and non-LM-head parameters.                                                                                
+
+> Method Model Q-Cfg Avg. Task Acc. (AdamW / Ours) Avg. PPL (AdamW / Ours) Opt. State Size (AdamW / Ours) Basic QAT Llama 3.2-1B W2A16G128 47.56 / 47.36 16.92 / 17.73 7.78 / 2.16 GB
+> ↓72 .2% W4A4G128 51.29 / 51.29 15.12 / 14.91 LLM-QAT W2A16C 38.26 / 39.37 43.73 / 35.05 7.78 / 2.16 GB
+> ↓72 .2%
+> W4A16C 51.16 / 52.00 14.03 / 14.30 W4A4C 38.70 / 38.53 40.91 / 39.21 EfficientQAT (Block-AP) W2A16G128 35.14 / 35.43 351.78 / 379.52 494 / 141 MB/block
+> ↓71 .5%
+> W3A16G128 49.93 / 49.31 16.73 / 16.79 W4A16G128 54.43 / 54.56 12.78 / 12.81 Basic QAT Qwen3 4B-Base W2A16G128 61.29 / 61.94 12.76 / 12.88 29.07 / 7.78 GB
+> ↓73 .2% W4A4G128 68.21 / 67.91 12.27 / 12.20 LLM-QAT W2A16C 40.85 / 38.02 33.84 / 46.72 29.07 / 7.78 GB
+> ↓73 .2%
+> W4A16C 68.07 / 66.81 11.68 / 11.93 W4A4C 45.70 / 45.19 35.46 / 31.32 EfficientQAT (Block-AP) W2A16G128 45.89 / 43.09 34.92 / 51.25 820 / 220 MB/block
+> ↓72 .0%
+> W3A16G128 66.69 / 66.88 12.06 / 12.23 W4A16G128 69.29 / 69.49 10.88 / 10.94 LLM-QAT Llama 2-7B W2A16C 43.03 / 42.31 12.25 / 13.93 51.81 / 13.28 GB
+> ↓74 .4%
+> W4A16C 63.11 / 61.68 6.82 / 6.89 W4A4C 47.12 / 46.87 14.12 / 12.58 EfficientQAT (Block-AP) W2A16G128 49.10 / 47.95 24.61 / 12.91 1644 / 451 MB/block
+> ↓72 .6%
+> W3A16G128 61.37 / 61.28 6.98 / 6.99 W4A16G128 63.77 / 63.76 6.49 / 6.49
+
+Hyperparameters and evaluation. For from-scratch QAT, ResQAdam uses rank r = 32 and refresh interval τ = 400 . As an implementation detail of Algorithm 1, the bases are initialized from the first gradient and the periodic refresh is suspended during the first 10% of training steps, since the momentum of a randomly initialized model changes rapidly and early refreshes only add transport noise; after this warm-up phase, refreshes follow the schedule of Algorithm 1. For QAT fine-tuning, we set r = 64 and τ = 200 and apply no suspension, because the pretrained checkpoint already provides a stable momentum. For QAT fine-tuning, we set r = 64 and τ = 200 to accommodate larger model capacities. All other training hyperparameters are kept strictly consistent with the experimental codebases of the respective QAT methods. We report perplexity on WikiText-2 and C4 to evaluate models pretrained with QAT. For QAT fine-tuning, in addition to perplexity, we evaluate zero-shot accuracy on several standard bench-marks: HellaSwag (Zellers et al., 2019), PIQA (Bisk et al., 2020), ARC (Clark et al., 2018), Wino-Grande (Sakaguchi et al., 2021), and MMLU (Hendrycks et al., 2021). 4.2 MAIN RESULTS ON FROM -S CRATCH QAT 
+
+Optimization Trajectory and Convergence Alignment. As illustrated in Figure 2, ResQAdam closely tracks the training-loss trajectory of the dense AdamW baseline. Across all evaluated bit-width configurations and both frameworks, the training loss curves of ResQAdam closely overlap with the baseline from initialization through to the final iterations. The zoomed-in callouts at the end of the training horizons further highlight that ResQAdam maintains stable convergence without divergence. This confirms that our geometry-decoupled and space-specific update strategies suffi-ciently capture the quantization errors to stabilize the low-bit pretraining process. Curves for the 200M model are in Appendix B. 
+
+Language Modeling Quality. Table 1 reports the final validation perplexity across model scales and quantization settings. For both QuEST and CAGE, ResQAdam achieves perplexities close to full-state AdamW, with several cases where ResQAdam is slightly better. These results show that ResQAdam largely preserves AdamW-level language modeling quality in from-scratch QAT while substantially reducing optimizer-state memory. 64.3 MAIN RESULTS ON QAT F INE -T UNING 
+
+Table 2 compares ResQAdam with AdamW across the three fine-tuning recipes, which differ in data source, training objective and optimization granularity. Across these settings, ResQAdam generally achieves performance close to AdamW in both perplexity and zero-shot accuracy, while reducing optimizer-state memory by 71% to 74%. Although some aggressive W2A16 block-wise settings show larger metric fluctuations, the overall results indicate that ResQAdam can serve as a memory-efficient alternative to AdamW for diverse QAT fine-tuning pipelines. 
+
+## 5 ANALYSIS 
+
+5.1 COMPONENT ABLATION AND SUBSPACE DESIGN 
+
+We ablate the main components of ResQAdam on a 297M model under W2A2, W2A16, and W4A4 from-scratch QAT. To keep the ablation aligned with the goal of memory-efficient QAT, we re-strict the comparison to lightweight variants that do not introduce substantial extra computation or optimizer-state memory. Variants whose added cost would eliminate the memory or throughput advantage over AdamW are excluded, since they would not be practical alternatives to AdamW. 
+
+Principal Update Only: Uses only the Adam-preconditioned update in the principal subspace, i.e., 
+
+∆t = ∆ ∥ 
+
+> t
+
+, and removes the sign correction from the orthogonal residual. 
+
+Residual-Sign Only: Uses only the normalized sign direction derived from the orthogonal residual 
+
+M ⊥ 
+
+> t
+
+, and removes the Adam-preconditioned principal update. 
+
+Gradient-SVD Bases: Computes the projection bases Ut, V t from the instantaneous gradient Gt
+
+instead of the momentum Mt, while keeping the remaining update rule unchanged. 
+
+Global-Momentum Sign: Applies a sign update directly to the momentum Mt without decomposing it into the principal component and the orthogonal residual. 
+
+ResQAdam: Uses the full design: Adam-style preconditioning in the r×r coordinate representation, residual-sign correction from M ⊥ 
+
+> t
+
+, and momentum energy-weighting to fuse the two updates. Quantization Config   
+
+> 20 30 40 50 60
+> Perplexity
+> Principal Update Only Gradient-SVD Bases Global-Momentum Sign Residual-Sign Only ResQAdam
+> W2A2 W2A16 W4A4
+
+Figure 3: Component ablation of ResQAdam across different quantization configurations. The y-axis reports the average perplexity on C4 and WikiText-2. Figure 3 reports the average perplexity on C4 and WikiText-2. The Principal Update Only variant per-forms poorly across all quantization settings, show-ing that updates restricted to the principal sub-space are not sufficient for QAT. The Residual-Sign Only variant performs much better, especially un-der W2A2 and W2A16, which indicates that the or-thogonal residual contains useful correction signals. However, it is not consistently better than the full method, suggesting that the Adam-preconditioned principal update still provides important low-rank structural information. The Gradient-SVD Bases variant underperforms ResQAdam, particularly under W2A2, validating the extraction of projection bases from the time-smoothed momentum rather than instantaneous gra-dients. Similarly, the Global-Momentum Sign variant falls short, demonstrating that applying a monolithic sign update negates the benefits of separating the principal component from the residual. Overall, the full ResQAdam consistently achieves the best perplexity across the evaluated settings, supporting the effectiveness of combining principal-subspace Adam preconditioning with a residual-derived sign correction. 5.2 HARDWARE EFFICIENCY AND OVERHEAD 
+
+To evaluate hardware efficiency, we compare ResQAdam against AdamW in terms of optimizer-state memory, total peak memory, and training throughput. Total peak memory is defined as the 7Table 3: Comparison of optimizer-state memory, total peak memory, and training throughput across different models. Values in each cell are formatted as AdamW / ResQAdam , with relative changes in parentheses.             
+
+> AdamW / ResQAdam Llama 3.2-1B Qwen2.5-1.5B Qwen3 4B-Base Opt. State Memory (GB) 7.78 / 2.16 ( ↓72.2%) 10.48 / 3.01( ↓71.3%) 29.07 / 7.78 ( ↓73.2%)
+> Total Peak Memory (GB) 33.33 / 28.24 ( ↓15.3%) 43.93 / 37.19 ( ↓15.3%) 99.14 / 79.77 ( ↓19.5%)
+> Throughput (# token/s) 29.36k / 28.94k ( ↓1.4%) 18.31k / 18.19k ( ↓0.6%) 9.64k / 9.56k ( ↓0.8%)
+
+Table 4: Perplexity comparison of memory-efficient optimizers under diverse QAT paradigms and quantization configurations. Projection-based optimizers use rank 64. For a fair comparison, all optimizers are tuned with a grid search over learning rates, and the best result is reported.                             
+
+> Training Paradigm Q-Cfg ResQAdam GaLore-AdamW GaLore-AdamW8bit LDAdam AdaFactor From-Scratch QAT W2A16G128 20.05 30.61 30.39 28.57 33.01 W4A4G128 18.89 32.93 32.45 28.23 32.84 QAT Fine-Tuning W2A16G128 16.89 19.25 20.32 19.59 27.79 W4A4G128 15.05 15.30 15.64 15.42 14.80
+
+maximum GPU memory consumed during training, encompassing weights, activations, gradients, and optimizer states. All experiments utilize the Basic QAT framework with a W4A4G128 quanti-zation configuration and a context length of 4096. Training is conducted on a single NVIDIA H200 GPU. The micro-batch size is set to 1 with 128 gradient accumulation steps. ResQAdam uses a uniform projection rank of r = 64 . The reported optimizer-state memory strictly accounts for the transformer backbone and excludes the embedding and language modeling head layers. As detailed in Table 3, ResQAdam consistently reduces the optimizer state footprint by over 71% across 3 different LLMs. This efficiency directly translates to a 15.3% to 19.5% reduction in total peak memory. This substantial memory reduction incurs minimal computational overhead. The training throughput decreases by less than 2% compared to standard AdamW in all evaluated cases. These results show that our amortized update strategy substantially alleviates the optimizer-state memory bottleneck of QAT while maintaining competitive training throughput. 5.3 COMPARISON WITH ALTERNATIVE MEMORY -E FFICIENT OPTIMIZERS 
+
+We further compare ResQAdam with two families of memory-efficient optimizers. Low-rank pro-jection methods such as GaLore (Zhao et al., 2024) and LDAdam (Robert et al., 2024) restrict adap-tive states to a rank-r subspace obtained from the gradient, with LDAdam adding state transport across changing subspaces and error feedback. Structural factorization methods such as AdaFac-tor (Shazeer & Stern, 2018) keep the full parameter dimensionality but approximate the second moment by row and column statistics. Table 4 reports the average perplexity on WikiText-2 and C4. In from-scratch QAT, every baseline is far behind ResQAdam in both quantization settings, by a margin much larger than the differences we observe between ResQAdam and AdamW in Table 1. This is consistent with our hypothesis that confining the update to a low-rank subspace, or replacing the second moment by a factorized approximation, loses part of the correction that QAT relies on. In fine-tuning the picture depends on the bit width. At W2A16G128 the projection-based methods remain clearly behind, whereas at W4A4G128, where quantization error is small, all optimizers land within a narrow range and the choice of optimizer matters little. 5.4 SENSITIVITY TO r AND τ
+
+The rank r sets the dimension of the principal subspace, and the refresh interval τ sets how many steps a subspace is used before the bases are recomputed. We vary one of them while fixing the other at r = 64 or τ = 400 , using the 297M model trained from scratch with Basic QAT under W2A16, W4A16 and W4A4 (Figure 4). 
+
+Rank. A rank of 4 gives the highest perplexity in all three settings. The effect is largest at W2A16, where perplexity reaches 25.2 compared with 19.8 at r = 64 . For r ≥ 16 , perplex-8ity no longer decreases monotonically with r. Within each setting it varies by at most 1.8 over 
+
+r ∈ { 16 , 32 , 64 , 128 , 256 }, and r = 256 gives the lowest value in all three settings. A very small subspace therefore hurts clearly, while above r = 16 the effect of r is small and not monotonic. The main from-scratch experiments use r = 32 , which is 1.2 higher than r = 64 at W2A16 and 0.4 to 0.5 lower at W4A16 and W4A4. 
+
+Refresh interval. Training converges for every τ from 50 to 2000. The best interval differs across settings, namely τ = 400 at W2A16 (19.8), τ = 100 at W4A16 (18.8), and τ = 50 at W4A4 (18.3). Within each setting, perplexity varies by about 1 over the whole range, and it shows no consistent trend with τ . Refreshing more often than every 400 steps therefore does not give a consistent gain, so the SVD cost can be spread over hundreds of steps. We use τ = 400 for from-scratch QAT, which is within 0.9 of the best interval in every setting. #Rank      
+
+> 18 20 22 24
+> Perplexity
+> W2A16 W4A16 W4A4
+> 416 32 64 128 256
+
+(a) Rank r (τ = 400 ). Update Frequency        
+
+> 19 20 21
+> Perplexity
+> W2A16 W4A16 W4A4
+> 50 100 200 400 600 1000 2000
+
+(b) Refresh interval τ (r = 64 ). 
+
+Figure 4: Sensitivity of ResQAdam to the rank r and the SVD refresh interval τ on a 297M model trained from scratch. The y-axis is the average of WikiText-2 and C4 perplexity. 0 5000 10000 0.4 0.6 0.8 1.0               
+
+> t
+> Step Self Attention: Q 05000 10000 0.4 0.6 0.8 1.0
+> t
+> Step Self Attention: K 05000 10000 0.4 0.6 0.8 1.0
+> t
+> Step Self Attention: V 05000 10000 0.4 0.6 0.8 1.0
+> t
+> Step Self Attention: O 05000 10000 0.4 0.6 0.8 1.0
+> t
+> Step MLP: Gate 05000 10000 0.4 0.6 0.8 1.0
+> t
+> Step MLP: Up 05000 10000 0.4 0.6 0.8 1.0
+> t
+> Step MLP: Down
+> W2A16 W4A4 W2A2
+
+Figure 5: Energy ratio of the principal subspace ( ρ∥ 
+
+> t
+
+) during from-scratch QAT on a 297M Llama-style model. The curves represent different weight matrices within a middle transformer layer across W2A16, W4A4, and W2A2 quantization configurations. 5.5 DYNAMICS OF MOMENTUM ENERGY DISTRIBUTION 
+
+We track the energy ratio of the principal subspace, ρ∥ 
+
+> t
+
+= ∥M ∥ 
+
+> t
+
+∥F /(∥Mt∥F + ϵ), for the seven weight matrices of a middle layer in the 297M model pretrained with ResQAdam. We record it only at refresh steps, right after the bases are recomputed from Mt. At these points ρ∥ 
+
+> t
+
+is at its highest, so any residual energy we observe is a lower bound on the energy that a projection-based optimizer discards during the following τ steps. The result is shown in Figure 5. ρ∥ 
+
+> t
+
+starts high, decreases, and settles at a level that depends on the matrix. It remains relatively high for attention K and V and is lowest for the MLP down projection, while the bit-width setting has a smaller effect. Even immediately after a refresh, a substantial share of the momentum lies outside St, and projection-based optimizers discard this share. Overall, the principal subspace consistently captures a meaningful but incomplete fraction of the momentum. This supports ResQAdam’s selective-adaptivity design: Adam-style preconditioning is beneficial for the structured principal component, while a full-space residual correction remains necessary to preserve the substantial optimization signal outside the low-rank subspace. 96 CONCLUSION 
+
+In this paper, we proposed ResQAdam, a memory-efficient optimizer tailored for LLM QAT. We demonstrated that standard low-rank optimizers struggle in QAT because they discard important residual optimization signals outside the dominant principal subspace. ResQAdam leveraged Adam within this subspace and adds a sign update from the residual. Extensive experiments across from-scratch QAT and fine-tuning show that ResQAdam closely tracks AdamW’s convergence behavior and largely preserves its final performance, while reducing persistent optimizer-state memory by 71% to 74%, respectively. AI USE STATEMENT 
+
+In this work, we used generative AI tools for polishing the writing, correcting grammar, assisting with literature search and figure plotting, and locating code bugs. We have not used generative AI tools for developing the core ideas, methods, or contributions of this work. We have reviewed all AI-assisted work: polished text was checked for accuracy, retrieved literature was verified against the original sources, figures were checked against the experimental data, and suggested bug fixes were manually tested before adoption. We take responsibility for the final content of this work, including text, claims or artifacts produced with the aid of generative AI. ETHICS STATEMENT 
+
+This work focuses on methodological improvements and does not involve human subjects, person-ally identifiable information, or the collection of new data. All datasets and models used in our experiments are publicly available and were used in accordance with their respective licenses. We do not foresee any direct negative societal impact or ethical concerns arising from this work. The authors declare no conflicts of interest. REPRODUCIBILITY STATEMENT 
+
+We have made efforts to ensure the reproducibility of this work. The details of proposed method are described in Section 3. Implementation details, including hyperparameters, training settings, and hardware configurations, are provided in Section 4.1 and Appendix C. The datasets and models used in our experiments are publicly available. Our code is available at https://github.com/ LiqunMa/ResQAdam .
+
+## REFERENCES 
+
+AI@Meta. Llama 3 model card. 2024. URL https://github.com/meta-llama/ llama3/blob/main/MODEL_CARD.md .Yoshua Bengio, Nicholas L´ eonard, and Aaron Courville. Estimating or propagating gradients through stochastic neurons for conditional computation. arXiv preprint arXiv:1308.3432 , 2013. Yonatan Bisk, Rowan Zellers, Jianfeng Gao, Yejin Choi, et al. Piqa: Reasoning about physical com-monsense in natural language. In Proceedings of the AAAI conference on artificial intelligence ,volume 34, pp. 7432–7439, 2020. Mengzhao Chen, Wenqi Shao, Peng Xu, Jiahao Wang, Peng Gao, Kaipeng Zhang, and Ping Luo. Efficientqat: Efficient quantization-aware training for large language models. In Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pp. 10081–10100, 2025. Xi Chen, Kaituo Feng, Changsheng Li, Xunhao Lai, Xiangyu Yue, Ye Yuan, and Guoren Wang. Fira: Can we achieve full-rank training of llms under low-rank constraint? Advances in Neural Information Processing Systems , 38:120680–120712, 2026. Jungwook Choi, Zhuo Wang, Swagath Venkataramani, Pierce I-Jen Chuang, Vijayalakshmi Srini-vasan, and Kailash Gopalakrishnan. Pact: Parameterized clipping activation for quantized neural networks. arXiv preprint arXiv:1805.06085 , 2018. 10 Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and Oyvind Tafjord. Think you have solved question answering? try arc, the ai2 reasoning challenge. 
+
+arXiv preprint arXiv:1803.05457 , 2018. Together Computer. Redpajama: An open source recipe to reproduce llama training dataset, 2023. URL https://github.com/togethercomputer/RedPajama-Data .Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. Qlora: Efficient finetuning of quantized llms. Advances in neural information processing systems , 36:10088–10115, 2023. Steven K Esser, Jeffrey L McKinstry, Deepika Bablani, Rathinakumar Appuswamy, and Dharmen-dra S Modha. Learned step size quantization. arXiv preprint arXiv:1902.08153 , 2019. Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. Gptq: Accurate post-training quantization for generative pre-trained transformers. arXiv preprint arXiv:2210.17323 , 2022. Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and Jacob Steinhardt. Measuring massive multitask language understanding. Proceedings of the Interna-tional Conference on Learning Representations (ICLR) , 2021. Jeonghoon Kim, Jung Hyun Lee, Sungdong Kim, Joonsuk Park, Kang Min Yoo, Se Jung Kwon, and Dongsoo Lee. Memory-efficient fine-tuning of compressed large language models via sub-4-bit integer quantization. Advances in Neural Information Processing Systems , 36:36187–36207, 2023. Zechun Liu, Barlas Oguz, Changsheng Zhao, Ernie Chang, Pierre Stock, Yashar Mehdad, Yangyang Shi, Raghuraman Krishnamoorthi, and Vikas Chandra. Llm-qat: Data-free quantization aware training for large language models. In Findings of the Association for Computational Linguistics: ACL 2024 , pp. 467–484, 2024. Zechun Liu, Changsheng Zhao, Hanxian Huang, Sijia Chen, Jing Zhang, Jiawei Zhao, Scott Roy, Lisa Jin, Yunyang Xiong, Yangyang Shi, et al. Paretoq: Improving scaling laws in extremely low-bit llm quantization. Advances in Neural Information Processing Systems , 38:91311–91336, 2026. Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. arXiv preprint arXiv:1711.05101 , 2017. Shuming Ma, Hongyu Wang, Lingxiao Ma, Lei Wang, Wenhui Wang, Shaohan Huang, Li Dong, Ruiping Wang, Jilong Xue, and Furu Wei. The era of 1-bit llms: All large language models are in 1.58 bits. arXiv preprint arXiv:2402.17764 , 2024. Andrei Panferov, Jiale Chen, Soroush Tabesh, Roberto L Castro, Mahdi Nikdan, and Dan Al-istarh. Quest: Stable training of llms with 1-bit weights and activations. arXiv preprint arXiv:2502.05003 , 2025. Thomas Robert, Mher Safaryan, Ionut-Vlad Modoranu, and Dan Alistarh. Ldadam: Adaptive opti-mization from low-dimensional gradient statistics. arXiv preprint arXiv:2410.16103 , 2024. Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula, and Yejin Choi. Winogrande: An adver-sarial winograd schema challenge at scale. Communications of the ACM , 64(9):99–106, 2021. Noam Shazeer and Mitchell Stern. Adafactor: Adaptive learning rates with sublinear memory cost. In International conference on machine learning , pp. 4596–4604. PMLR, 2018. Soroush Tabesh, Mher Safaryan, Andrei Panferov, Alexandra Volkova, and Dan Alistarh. Cage: Curvature-aware gradient estimation for accurate quantization-aware training. arXiv preprint arXiv:2510.18784 , 2025. Qwen Team. Qwen3 technical report, 2025. URL https://arxiv.org/abs/2505.09388 .Hugo Touvron, Louis Martin, Kevin Stone, Peter Albert, Amjad Almahairi, Yasmine Babaei, Niko-lay Bashlykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale, et al. Llama 2: Open founda-tion and fine-tuned chat models. arXiv preprint arXiv:2307.09288 , 2023. 11 Hongyu Wang, Shuming Ma, Li Dong, Shaohan Huang, Huaijie Wang, Lingxiao Ma, Fan Yang, Ruiping Wang, Yi Wu, and Furu Wei. Bitnet: Scaling 1-bit transformers for large language models. arXiv preprint arXiv:2310.11453 , 2023. Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien Demouth, and Song Han. Smoothquant: Accurate and efficient post-training quantization for large language models. In International conference on machine learning , pp. 38087–38099. PMLR, 2023. Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. Hellaswag: Can a ma-chine really finish your sentence? In Proceedings of the 57th annual meeting of the association for computational linguistics , pp. 4791–4800, 2019. Jiawei Zhao, Zhenyu Zhang, Beidi Chen, Zhangyang Wang, Anima Anandkumar, and Yuandong Tian. Galore: Memory-efficient llm training by gradient low-rank projection. arXiv preprint arXiv:2403.03507 , 2024. Philip Zmushko, Aleksandr Beznosikov, Martin Tak´ aˇ c, and Samuel Horv´ ath. Frugal: Memory-efficient optimization by reducing state overhead for scalable training. arXiv preprint arXiv:2411.07837 , 2024. 12 APPENDIX 
+
+## A ESTIMATING THE STATISTICS OF PROJECTED GRADIENTS 
+
+When the projection bases are refreshed, the coordinate representation of the principal subspace changes from (Ut−1, V t−1) to (Ut, V t), where t − 1 denotes the last step before the refresh. Since Adam-style preconditioning is anisotropic, directly reusing the old principal moments m∥ 
+
+> t−1
+
+and 
+
+v∥ 
+
+> t−1
+
+in the new coordinate system would mix statistics computed under different bases. To address this, we adopt the statistical state transport mechanism introduced by LDAdam (Robert et al., 2024), which estimates the first- and second-order statistics of the newly projected gradients. As noted in Section 3.4, only the compact principal states are transported. We treat this transport as a lightweight heuristic that maintains the continuity of the Adam-preconditioned principal update across refreshes. Recall that ResQAdam projects the full-space gradient Gt ∈ Rn×m into the r × r coordinate repre-sentation of the principal subspace as 
+
+G∥ 
+
+> t
+
+= U ⊤ 
+
+> t
+
+GtVt ∈ Rr×r. (8) Let the old and new bases define the transition matrices 
+
+Pt = U ⊤ 
+
+> t
+
+Ut−1 ∈ Rr×r, Qt = V ⊤
+
+> t−1
+
+Vt ∈ Rr×r. (9) Under the rank-r truncation induced by the old bases, the projection of any past gradient Gk (k < t )into the new coordinate representation can be approximated by 
+
+U ⊤ 
+
+> t
+
+GkVt ≈  U ⊤ 
+
+> t
+
+Ut−1
+
+   U ⊤
+
+> t−1
+
+GkVt−1
+
+   V ⊤
+
+> t−1
+
+Vt
+
+ = PtG∥
+
+> k
+
+Qt. (10) Because the optimizer states are essentially exponentially moving averages (EMAs) of these past gradients, this transformation forms the basis for transporting their statistics. 
+
+First-order statistic. The transport must be performed on the bias-corrected statistical moments rather than the raw EMAs. This ensures that the first and second moments are on the same true scale when estimating the variance. Because the first moment is linear in the gradient, the transported first-order statistic is obtained by applying the coordinate rotation to the bias-corrected old first moment: 
+
+bm∥ 
+
+> t−12
+
+= Pt bm∥
+
+> t−1
+
+Qt. (11) Equivalently, the raw transported first moment is 
+
+m∥ 
+
+> t−12
+
+=  1 − β t−11
+
+ bm∥ 
+
+> t−12
+
+. (12) 
+
+Second-order statistic. The second moment v∥ is an element-wise squared-gradient EMA rather than a true covariance matrix, so it is not linear under a change of coordinates. For each new coordinate (a, b ), the corresponding projected gradient is approximated as 
+
+
+
+G∥,new 
+
+> k
+
+
+
+> ab
+
+≈
+
+> r
+
+X
+
+> i=1
+> r
+
+X
+
+> j=1
+
+(Pt)ai (Qt)jb 
+
+
+
+G∥,old 
+
+> k
+
+
+
+> ij
+
+. (13) Assuming coordinate-wise independence as a heuristic, its second-order statistic can be estimated by transporting the variance via the squared transition matrices and re-adding the squared transported mean: 
+
+bv∥ 
+
+> t−12
+
+
+
+> ab
+
+≈
+
+> r
+
+X
+
+> i=1
+> r
+
+X
+
+> j=1
+
+(Pt)2
+
+> ai
+
+(Qt)2
+
+> jb
+
+bv∥
+
+> t−1
+
+
+
+> ij
+
+−
+
+bm∥
+
+> t−1
+
+2
+
+> ij
+
+
+
++
+
+bm∥ 
+
+> t−12
+
+2
+
+> ab
+
+. (14) The first term estimates the transformed coordinate-wise variance, while the second term accounts for the squared transformed mean. In practice, to avoid numerical artifacts caused by this indepen-dence approximation, we clip the transported second-order estimate to be non-negative: 
+
+bv∥ 
+
+> t−12
+
+← max 
+
+bv∥ 
+
+> t−12
+
+, 0
+
+
+
+. (15) 13 0 10k 20k 30k 468               
+
+> Training Loss
+> QuEST W2A2
+> ResQAdam (0.44 GB) AdamW (1.63 GB)
+> 010k 20k 30k
+> QuEST W2A16
+> ResQAdam (0.44 GB) AdamW (1.63 GB)
+> 010k 20k 30k
+> QuEST W4A4
+> ResQAdam (0.44 GB) AdamW (1.63 GB)
+> 010k 20k 30k
+> Iteration
+> 468
+> Training Loss
+> CAGE W2A2
+> ResQAdam (0.44 GB) AdamW (1.63 GB)
+> 010k 20k 30k
+> Iteration
+> CAGE W2A16
+> ResQAdam (0.44 GB) AdamW (1.63 GB)
+> 010k 20k 30k
+> Iteration
+> CAGE W4A4
+> ResQAdam (0.44 GB) AdamW (1.63 GB)
+
+Figure 6: Training loss trajectories of ResQAdam and AdamW during from-scratch QAT under var-ious quantization configurations on the 200M-parameter LLM. The values following the optimizer names in the legend indicate the average memory footprint of the optimizer states. The raw transported second moment is then recovered by reapplying the bias term: 
+
+v∥ 
+
+> t−12
+
+=  1 − β t−12
+
+ bv∥ 
+
+> t−12
+
+. (16) After this transport step, ResQAdam continues the principal Adam update in the refreshed coordi-nate representation: 
+
+G∥ 
+
+> t
+
+= U ⊤ 
+
+> t
+
+GtVt, (17) 
+
+m∥ 
+
+> t
+
+= β1m∥ 
+
+> t−12
+
++ (1 − β1)G∥ 
+
+> t
+
+, (18) 
+
+v∥ 
+
+> t
+
+= β2v∥ 
+
+> t−12
+
++ (1 − β2)
+
+
+
+G∥ 
+
+> t
+
+⊙ G∥
+
+> t
+
+
+
+. (19) 
+
+Difference in Application Scope. While the statistical transport equations strictly follow LDAdam (Robert et al., 2024), our application differs in scope. LDAdam relies on this transport to perform adaptive optimization entirely within the compressed principal subspace, using general-ized error feedback to reintroduce projection errors. In contrast, ResQAdam restricts this transport solely to the compact principal states m∥ 
+
+> t
+
+, v ∥ 
+
+> t
+
+∈ Rr×r. We maintain a dense momentum Mt in the original parameter space (stored in BF16) and explicitly preserve the discarded orthogonal residual 
+
+M ⊥ 
+
+> t
+
+through a full-space sign correction. Thus, our use of the projected-gradient statistic estimation serves purely as a continuity mechanism for the principal update, deliberately avoiding the compres-sion of residual QAT compensations into LDAdam-style dense second-moment tracking. 
+
+## B TRAINING LOSS TRAJECTORIES ON 200M-PARAMETER LLM 
+
+Figure 6 shows the optimization trajectory and convergence alignment during training for a 200M-parameter LLM, comparing ResQAdam and AdamW under two from-scratch QAT methods, QuEST and CAGE. For the 200M-scale model, ResQAdam exhibits a training-loss trajectory that closely tracks that of AdamW. 
+
+## C QAT F RAMEWORKS AND EXPERIMENTAL CONFIGURATIONS 
+
+We evaluate ResQAdam across both from-scratch QAT and post-pretraining QAT fine-tuning, cov-ering substantially different optimization objectives, training schemes, and quantization settings. 14 C.1 FROM -S CRATCH QAT We consider two recent low-precision pretraining frameworks. 
+
+QuEST. QuEST (Panferov et al., 2025) applies Hadamard transformations to weights and activa-tions before quantization and uses a trust-based gradient estimator to reduce gradient bias from large quantization errors. We replace its original optimizer with ResQAdam while keeping the remaining training pipeline unchanged. 
+
+CAGE. CAGE (Tabesh et al., 2025) augments the STE with a curvature-aware correction de-rived from a multi-objective formulation that jointly considers task loss and quantization error. ResQAdam is integrated without modifying its quantization or gradient-correction scheme. For both frameworks, we pretrain Llama-style models with 200M and 430M parameters on C4 under W2A2, W2A16, and W4A4 quantization. The training-token budget is set to 40 × the model size. C.2 QAT F INE -T UNING 
+
+We further evaluate ResQAdam under three QAT fine-tuning frameworks with different optimization objectives and data sources. 
+
+Basic QAT. Our Basic QAT baseline performs end-to-end next-token training with learnable asymmetric quantization, where quantization scales are optimized following LSQ (Esser et al., 2019). All parameters are jointly fine-tuned on a 2B-token subset of RedPajama (Computer, 2023). 
+
+EfficientQAT (Block-AP). EfficientQAT (Chen et al., 2025) first performs block-wise all-parameter training (Block-AP), followed by an E2E-QP stage that updates only quantization pa-rameters. Since ResQAdam operates on weight-matrix updates, we evaluate it only in the Block-AP stage. 
+
+LLM-QAT. LLM-QAT (Liu et al., 2024) uses data-free knowledge distillation, generating train-ing sequences from the full-precision teacher and optimizing the quantized student to match it. It jointly quantizes weights, activations, and the KV cache using symmetric MinMax quantization. For fine-tuning experiments, we use Llama 3.2-1B (AI@Meta, 2024), Qwen 3-4B-Base (Team, 2025), and Llama 2-7B (Touvron et al., 2023) under multiple low-bit quantization configurations. Exact configurations are reported with the corresponding experimental results. 15

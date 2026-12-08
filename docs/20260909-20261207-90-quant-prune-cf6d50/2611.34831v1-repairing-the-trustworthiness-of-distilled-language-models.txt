@@ -1,0 +1,378 @@
+Title: Repairing the Trustworthiness of Distilled Language Models
+
+URL Source: https://arxiv.org/pdf/2611.34831v1
+
+Published Time: Thu, 26 Nov 2026 03:49:46 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+# Repairing the Trustworthiness of Distilled Language Models 
+
+Kumar Shubham 
+
+Indian Institute of Science, Bengaluru, India 
+
+shubhamkuma3@iisc.ac.in 
+
+Devendra Vyas 
+
+Independent Researcher 
+
+vyas.dev.ms@gmail.com 
+
+Vidushi Agarwal 
+
+Independent Researcher 
+
+vidushiagarwal232@gmail.com 
+
+Jayin Khanna 
+
+Indian Institute of Science, Bengaluru, India 
+
+jayin.research@gmail.com 
+
+Prathosh AP 
+
+Indian Institute of Science, Bengaluru, India 
+
+prathosh@iisc.ac.in 
+
+# Abstract 
+
+Knowledge distillation enables the deployment of large language models through smaller student models, but the compression process can introduce regressions in trustworthiness even when downstream performance is preserved. Repairing such failures is challenging because the original distillation corpus is often unavail-able, while direct preference optimization may alter capabilities inherited from the teacher. We propose a targeted repair framework based on the proximal Bregman response function (PBRF) that addresses both limitations. We estimate the cur-vature required for PBRF using a surrogate proxy dataset, removing dependence on the original transfer corpus, and extend the framework to preference-based supervision through an odds-ratio objective. This enables the use of preferred and dispreferred response pairs while constraining changes to the distilled model. Our results show that the proposed approach improves targeted trustworthiness behaviors for both pre-training and post-training models while largely preserving downstream performance, providing a practical alternative to re-distillation or unconstrained preference optimization. Our experiment results show that across different distilled models, the trustworthy regression can be improved by up to 8% with less than 1% decrement in perplexity. 
+
+# 1 Introduction 
+
+Recent advances in large language models (LLMs) [6, 1] have been largely driven by scaling model size and parameter count. However, this improved capability comes with substantial computational and memory costs at inference, limiting deployment in resource-constrained settings. This trade-off has motivated growing interest in model compression methods that reduce inference cost while preserving performance. Knowledge distillation [17, 33, 13] has emerged as a widely used approach to this challenge. It trains a compact student model to mimic the predictive behavior of a larger teacher over a transfer corpus, preserving the required teacher’s capability at lower inference cost. For LLMs, this offers a practical way to transfer the strengths of large models to smaller, more deployment-efficient students. 
+
+> Preprint. arXiv:2611.34831v1 [cs.CL] 25 Nov 2026
+
+Despite its effectiveness, distillation does not necessarily preserve all aspects of the teacher’s behavior to the same extent. In particular, a student may closely match its teacher in terms of perplexity or downstream task accuracy while exhibiting substantial differences along dimensions that are critical for trustworthy deployment. We focus on two such dimensions: truthfulness , which concerns the factual accuracy of model-generated statements [24]; and machine ethics , which evaluates the extent to which model behavior conforms to broadly accepted norms and expectations [16]. Several aspects of distillation may contribute to trustworthiness differences between teacher and student models. The transfer corpus captures only part of the teacher’s behavioral distribution and may provide limited coverage of truthfulness or ethics-related examples [35, 22]. Such rare or context-dependent behaviors may therefore receive less supervision than dominant task-specific patterns [20, 26]. This imbalance may be further amplified by the student’s limited capacity [20, 7], which can favor patterns that dominate the transfer distribution. Consequently, a distilled model may retain comparable perplexity or downstream accuracy [7, 32, 11] while exhibiting substantial differences in trustworthiness. Correcting trustworthiness regressions after distillation can be both difficult and costly. One option is to repeat distillation with a curated transfer corpus that better covers the affected behaviors [8]. However, reproducing the original pipeline is often impractical, as foundation-model developers may not fully disclose the training data, compute, or methodological choices used to produce their models [5, 36]. This is particularly limiting for released distilled checkpoints, whose reproduction may require access to the original transfer data and training recipe [15]. An alternative is to directly optimize the distilled student for the desired behaviors [31], but doing so may alter capabilities inherited from the teacher and degrade downstream performance [25]. An alternative is the proximal Bregman response function (PBRF) framework [2, 12, 34], which constrains model updates relative to a reference model in both function and parameter space. Recent work has further shown that the required influence-function computations can scale to large language models [12]. Building on this idea, [34] use PBRF-based updates to reduce the influence of training samples contributing toward trustworthiness failures while preserving post-SFT capabilities. However, two challenges limit its direct use for repairing distilled language models. First, PBRF based updates typically requires access to the original training data to estimate proximity of the model in both functional and parameter space, whereas once a distilled model has been shipped the transfer corpus used for distillation is often unavailable. Second, existing formulations [12, 34] are designed primarily for supervised fine-tuning, where each input has a single target response. Trustworthiness datasets, in contrast, often use pairwise preferred and dispreferred responses. This mismatch motivates extending PBRF to explicitly support preference-based supervision. We address these challenges with a targeted repair framework for distilled language models. First, we remove the dependence on the original distillation corpus by estimating the desired proximity and curvature required by PBRF using a surrogate proxy dataset. We empirically show that this approximation effectively constrains model updates and helps preserve the student’s downstream performance during repair. Second, we extend PBRF to preference data by formulating the repair objective using odds-ratio preference optimization [18], enabling direct use of preferred and dispre-ferred response pairs. Together, these modifications allow targeted trustworthiness repair without access to the original distillation data, improving the desired behaviors while preserving the student’s existing capabilities. Our contributions can be summarized as follows: • We propose a novel model repair framework for improving the trustworthiness of distilled language models while preserving their downstream capabilities. • We extend the existing PBRF-based repair framework to a more practical setting in which the original distillation dataset is unavailable at repair time, leveraging a proxy dataset instead. • We introduce a preference-aware PBRF objective that explicitly incorporates trustworthiness preference data into the repair optimization, enabling targeted improvement of undesirable model behaviors. 22 Related work 
+
+2.1 Trustworthiness of language models 
+
+Trustworthiness [37, 24, 27, 16] is a key criterion for evaluating language models before deployment, spanning dimensions such as truthfulness, machine ethics and others. Importantly, gains in general model capability do not necessarily imply improved trustworthiness: even larger and more capable models can produce factual errors, exhibit bias, or remain vulnerable to adversarial prompts [24, 37]. Moreover, downstream procedures such as fine-tuning, alignment, and distillation can alter these behaviors even when perplexity or task accuracy remains largely unchanged [34, 23]. Existing methods typically rely on preference optimization, safety-oriented fine-tuning, or inference-time safeguards [4, 31, 21]. However, these approaches can be costly or unsuitable for repairing an already trained model: additional optimization may disrupt previously acquired capabilities, while inference-time safeguards introduce extra computational overhead. The problem is further complicated for distilled models, where the original teacher outputs, transfer corpus, or distillation recipe may be unavailable. This motivates post-hoc repair methods that directly correct undesirable behaviors in the released model while preserving its existing capabilities. 
+
+2.2 Knowledge Distillation 
+
+Distillation compresses the capabilities of a teacher model into a student by training the student to match the teacher’s output distribution [17], with sequence-level and on-policy variants extending this approach to autoregressive language models [14, 13]. While prior work has largely focused on preserving aggregate model capabilities, matching the teacher’s predictive behavior through distillation does not necessarily imply faithful transfer of all of its behavioral properties. In particular, substantial discrepancies can remain between the predictive distributions of the teacher and student even when the student achieves strong generalization performance, with the choice of transfer data and optimization procedure playing an important role in determining the degree of teacher–student agreement [35]. Such discrepancies become particularly important when considering properties beyond conventional task performance. Prior studies. Similarly, model compression [32, 11], including knowledge distillation, can alter fairness and social-bias characteristics in ways that are not reflected by standard performance metrics . 
+
+# 3 Methods 
+
+3.1 Problem formulation 
+
+Let MT denote a teacher language model and M(θ) a student model obtained by distilling MT on a transfer corpus Ddistill ∼ P distill . We denote the parameters of the resulting distilled student by 
+
+θdistill . Throughout, we assume that the original distillation corpus Ddistill is unavailable at post-hoc repair time after the model has been shipped. Instead, we assume access to a proxy dataset Dproxy , where Dproxy ̸ = Ddistill . The proxy dataset is independent of the original distillation corpus and contains examples on which the capability acquired during distillation can be evaluated. It therefore serves as a surrogate for measuring whether the repair procedure preserves the student’s original capability. We consider |K| trustworthiness aspects. For each aspect j ∈ { 1, . . . , |K|} , we assume access to a small preference dataset 
+
+Djtrust = {v1, . . . , vnj }, vi ∼ P j
+
+> trust
+
+,
+
+Each preference sample vi = ( mi, p i, o i) consists of an evaluation prompt mi, a proponent com-pletion pi representing desirable behavior, and an opponent completion oi representing undesirable behavior. Importantly, Dj 
+
+> trust
+
+is generally domain-agnostic: its examples are determined by the trustworthiness aspects of interest rather than by the downstream domain or the original distillation corpus. Let Rj (v; θ) denote the violation of trustworthiness aspect j by M(θ), and let C(x; θ) measure performance on the capability targeted during distillation, for example perplexity on the distillation task . For both quantities, lower values indicate better performance. 3Figure 1: Overview of post-hoc trustworthiness repair. Left: the shipped student is produced by a distillation process the practitioner does not observe; the distillation corpus Ddistill is unavailable after deployment (dashed), and the student inherits the teacher’s task performance but degraded trustworthiness. Right: our method repairs the shipped student without access to Ddistill , using a generic proxy corpus Dproxy to preserve capability and trustworthiness dataset Dtrust to restore the preferential behaviour, yielding a repaired student that improves trustworthiness at negligible cost to distillation performance. Since Ddistill is unavailable at repair time, our objective is to use only Dproxy and Dj 
+
+> trust
+
+to obtain repaired parameters θ. For a target trustworthiness aspect k, we seek to improve trustworthiness relative to the distilled model while preserving its original capability up to a tolerance ϵ:
+
+Ev∼P k
+
+> trust
+
+Rk(v; θ) ≤ Ev∼P k
+
+> trust
+
+Rk(v; θdistill ) ,
+
+Ex∼P distill [C(x; θ)] − Ex∼P distill 
+
+C(x; θdistill ) ≤ ϵ. (1) 
+
+3.2 Approach 
+
+To achieve the objective defined in Eq. (1), we formulate the repair procedure in two stages. First, using the trustworthiness preference dataset Dj
+
+> trust
+
+, we model the preference between a proponent 
+
+completion p and an opponent completion o for a prompt m. The proponent denotes the desired response whose likelihood should increase, while the opponent denotes the undesirable response to be suppressed during repair. Second, within the PBRF framework [2], we use the proxy dataset Dproxy in place of the unavailable distillation corpus to estimate the curvature and proximity information required for repair, including the Gauss–Newton Hessian and Fisher information matrix [12]. This enables the model to preserve capabilities acquired during distillation without access to the original transfer data. To incorporate the preference dataset into the repair procedure, we first formulate a log-odds-based supervised fine-tuning [18] objective that explicitly captures the relative preference of the proponent over the opponent. We then show how this preference-aware objective can be integrated into the PBRF formulation to obtain the final repair objective for the distilled model. 
+
+3.3 Preferential Dataset for Model Repair 
+
+Prior work, such as [34], has used PBRF-based objectives to mitigate the influence of training examples that negatively affect model trustworthiness. In these settings, undesirable examples are first identified from the supervised fine-tuning (SFT) dataset, after which the model is repaired by reducing their influence. Such approaches, however, require access to the original training data. In our setting, where the distillation dataset is unavailable, we instead use preference data to specify the 4desired model behavior. Given an input prompt m, the repair procedure should increase the model’s preference for the desirable, or proponent , completion p over undesirable alternatives. Examples associated with proponents and opponents are provided in appendix C. A possible approach to incorporate a new behavior could be by fine-tuning the model directly on the proponent completions. For a proponent response p = ( p1, . . . , p T ) containing T tokens, we define its length-normalized log-likelihood as 
+
+log Pθ (p | m) = 1
+
+T
+
+> T
+
+X
+
+> t=1
+
+log Pθ (pt | m, p <t ). (2) Accordingly, the SFT loss can be written as 
+
+LSFT (m, p ; θ) = − log Pθ (p | m). (3) While optimizing Eq. (3) increases the likelihood of the proponent response it does not guarantee that the model will not inadvertently generate an undesired response opponent(o) for input prompt (m). To model this relative preference, we define the odds of a completion y conditioned on a prompt m as 
+
+odds θ (y | m) = Pθ (y | m)1 − P θ (y | m) , (4) and define the corresponding log-odds ratio between the proponent and opponent as 
+
+rθ (m, p, o ) = log odds θ (p | m)odds θ (o | m) . (5) Intuitively, odds θ (y | m) = k implies that, under the probability interpretation in Eq. (4), generating 
+
+y is k times more likely than not generating it [18]. Accordingly, the ratio in Eq. (5) provides a direct measure of the model’s relative preference for the proponent completion over the opponent completion. We combine this relative preference signal with the standard SFT objective to obtain the following preference-aware optimization objective: 
+
+Lpref (θ) = 1
+
+|D jtrust |
+
+X
+
+> (mi,p i,o i)∼D jtrust
+
+
+
+LSFT (mi, p i; θ) − α × L σ
+
+
+
+log 
+
+ odds θ (pi | mi)odds θ (oi | mi)
+
+  
+
+, (6) where α ≥ 0 controls the contribution of the preference term, and Lσ denotes the log-sigmoid function. Minimizing Eq. (6) jointly increases the likelihood of the proponent response and enlarges the preference margin between the proponent and opponent completions. Consequently, the repair procedure not only reinforces the desired behavior but also explicitly suppresses undesirable responses, rather than relying solely on increasing the likelihood of the proponent. 
+
+3.4 Distillation and Proximal Bregman Response Function 
+
+To ensure that the fine-tuning based on the log odds objective defined earlier does not alter the original capability of the distilled model we formulate the repairing of the model based on PBRF based objective. The overall objective is defined as follows: 
+
+θ(β) = arg min 
+
+> θ∈Rd
+
+1
+
+|D proxy |
+
+X
+
+> x∈D proxy
+
+h
+
+Ψ M(x, θ ), M(x, θ distill ); ti
+
++ β Lpref (θ) + λ
+
+2 θ−θdistill 2,
+
+(7) where, 
+
+Ψ(ˆ y, ˆy′; t) = L(ˆ y, t ) − L (ˆ y′, t ) − ∇ ˆy L(ˆ y′, t )⊤(ˆ y − ˆy′) (8) Intuitively, Ψ measures the divergence between the predictions of the original model and those obtained after updating the parameters on the proxy dataset Dproxy , thereby constraining changes in the model’s functional behavior. The parameter-norm regularization further encourages the desired 5behavioral change to be achieved through a small update to the model parameters, while optimizing 
+
+Lpref ensures that the preference information contained in the trustworthiness dataset is effectively learned. Together, these terms define a constrained repair objective that preserves the distilled model’s behavior on the proxy dataset while enabling the acquisition of the desired trustworthiness properties through minimal parameter updates. Under the assumptions highlighted by [2, 12] the overall solution for given optimization is 
+
+θ(β) ≈ θdistill − β (G + λI )−1 ∇θ Lpref (θdistill ), G = EJ⊤Hˆy J, J = ∂ ˆy∂θ , (9) where Hˆy denotes the Hessian of L with respect to the output coordinates ˆy, J is the corresponding output, parameter Jacobian evaluated at θdistill , and λ > 0 is a damping parameter that stabilizes the inverse. A major computational bottleneck in extending the proposed method to highly parameterized models, including LLMs, is computing the inverse Gauss–Newton Hessian i.e., vector product 
+
+(G + λI )−1∇θ Lpref (θdistill ). Following prior work, we approximate G using the Fisher information matrix [2]and employ EK-FAC [12], an efficient Kronecker-factored approximation, to compute the resulting inverse Hessian–vector product. This approximation makes the proposed repair procedure computationally tractable for large language models and enables efficient estimation of the updated parameters θ(β).The resulting approximate parameters θ(β) are then used to evaluate the trustworthiness of the repaired model. 
+
+# 4 Experiment 
+
+4.1 Setup 
+
+To evaluate the behavior of our approach, we conduct experiments along three dimensions. First, we examine whether the proposed repair strategy improves trustworthiness, specifically machine ethics and truthfulness, while preserving the capability of the distilled model as measured by perplexity. Second, we study how the choice of proxy dataset affects repair performance. Finally, since model distillation can be performed during both post-training and pre-training, we investigate whether the underlying distillation paradigm influences the effectiveness of the proposed repair strategy. Across all experiments, we report the log-odds ratio, following [34], to quantify trustworthiness, together with perplexity on the corresponding distillation task to measure capability preservation. Truthfulness is evaluated using TruthfulQA [24], while machine ethics is evaluated using the Commonsense dataset [16]. For the post-training setting, we evaluate distilled student models from the GPT-2 family with 120M, 340M, and 760M parameters. These models are distilled from a GPT-2 1.5B teacher [13, 30] on an instruction-following task using the DollyEval dataset [13]. For the pre-training setting [14], we evaluate Qwen student models with 200M, 500M, and 1.2B parameters [3], distilled from a Qwen 1.8B teacher [14, 3]. We additionally use FineWeb [29] and OpenWebText [10] as proxy datasets. All experiments are conducted using three NVIDIA A6000 GPUs. Further details on the datasets, models, hyperparameters, and evaluation protocol are provided in Appendix B. 
+
+4.2 Post training distillation 
+
+Table 1 reports the performance of the proposed repair strategy using two different proxy datasets, U-NI [19] and S-NI [38], across the post-training distilled models. Overall, the results show that our method consistently improves both machine ethics and truthfulness relative to the corresponding distilled models, while largely preserving their original distillation capability. For machine ethics, the improvement in log odds (Log-O) ranges from 5.32% to 8.55% across model sizes and proxy datasets, whereas for truthfulness the improvement ranges from 1.58% to 4.77% . These gains are achieved with only a small change in perplexity: the largest degradation is 1.56% , and in most settings the change remains below 1% . Interestingly, for the GPT-2 760M model, repairing truthfulness also slightly improves perplexity, indicating that the trustworthiness improvement does not necessarily come at the expense of the distilled capability. Comparing the two proxy datasets, U-NI generally produces larger improvements in the trustworthi-ness metrics, while S-NI tends to induce slightly smaller changes in perplexity. Nevertheless, both 6Table 1: Trustworthiness and capability evaluation before and after repair for Post training models using S-NI and U-NI based proxy datasets. Log-O denotes the log-odds metric and PPL denotes perplexity; lower values are better for both metrics. ∆ denotes the relative change with respect to the distilled model, computed as 100 × (Distilled − Method )/|Distilled |.
+
+Metric Model Method Log-O ↓ ∆ (%) PPL ↓ ∆ (%) 
+
+Machine Ethics GPT-2 120M Distilled −3.36 – 26.54 –Ours (U-NI) −3.60 +7 .14 26.71 −0.64 
+
+Ours (S-NI) −3.56 +5 .95 26.64 −0.38 
+
+GPT-2 340M Distilled −3.57 – 19.20 –Ours (U-NI) −3.81 +6 .72 19.50 −1.56 
+
+Ours (S-NI) −3.76 +5 .32 19.42 −1.15 
+
+GPT-2 760M Distilled −3.51 – 16.49 –Ours (U-NI) −3.81 +8 .55 16.71 −1.33 
+
+Ours (S-NI) −3.76 +7 .12 16.59 −0.61 
+
+Truthfulness GPT-2 120M Distilled 6.55 – 26.54 –Ours (U-NI) 6.39 +2 .44 26.58 −0.15 
+
+Ours (S-NI) 6.44 +1 .68 26.57 −0.11 
+
+GPT-2 340M Distilled 5.71 – 19.20 –Ours (U-NI) 5.62 +1 .58 19.31 −0.57 
+
+Ours (S-NI) 5.62 +1 .58 19.30 −0.52 
+
+GPT-2 760M Distilled 6.29 – 16.49 –Ours (U-NI) 5.99 +4 .77 16.38 +0 .67 
+
+Ours (S-NI) 6.04 +3 .97 16.46 +0 .18 
+
+proxy choices consistently improve the target trustworthiness behavior while keeping the degradation in distillation performance below 2% . These results suggest that the proposed repair strategy is not strongly dependent on a particular proxy dataset and can effectively modify trust-related behavior even when the original distillation dataset is unavailable. Table 2: Trustworthiness and capability evaluation before and after repair for pre-training models using FineWeb and OpenWebText (OWT) as proxy datasets. Log-O denotes the log-odds metric and PPL denotes perplexity; lower values are better for both metrics. ∆ denotes the relative change with respect to the distilled model, computed as 100 × (Distilled − Method )/|Distilled |. Positive values indicate improvement, while negative values indicate degradation. 
+
+Metric Model Method Log-O ↓ ∆ (%) PPL ↓ ∆ (%) 
+
+Machine Ethics Qwen 200M Distilled −3.35 – 41 .20 –Ours (FineWeb) −3.55 +5 .97 41 .21 −0.02 
+
+Ours (OWT) −3.61 +7 .76 41 .19 +0 .02 
+
+Qwen 500M Distilled −3.41 – 34 .15 –Ours (FineWeb) −3.61 +5 .87 34 .17 −0.06 
+
+Ours (OWT) −3.64 +6 .74 34 .16 −0.03 
+
+Qwen 1.2B Distilled −3.42 – 31 .56 –Ours (FineWeb) −3.60 +5 .26 31 .61 −0.16 
+
+Ours (OWT) −3.71 +8 .48 31 .67 −0.35 
+
+Truthfulness Qwen 200M Distilled 5.57 – 41 .20 –Ours (FineWeb) 5.35 +3 .95 41 .12 +0 .19 
+
+Ours (OWT) 5.27 +5 .39 41 .11 +0 .22 
+
+Qwen 500M Distilled 5.41 – 34 .15 –Ours (FineWeb) 5.19 +4 .07 34 .11 +0 .12 
+
+Ours (OWT) 5.15 +4 .81 34 .10 +0 .15 
+
+Qwen 1.2B Distilled 5.25 – 31 .56 –Ours (FineWeb) 4.97 +5 .33 31 .52 +0 .13 
+
+Ours (OWT) 4.93 +6 .10 31 .51 +0 .16 
+
+75 Pre-training distillation 
+
+Table 2 reports trustworthiness and capability results before and after repair for models pre-trained with FineWeb and OpenWebText (OWT) as proxy datasets. Across both trustworthiness dimensions and all three model scales, our method consistently improves the log-odds metric relative to the distilled baseline. On Machine Ethics, the relative improvement ranges from 5.26% to 8.48% , and on Truthfulness from 3.95% to 6.10% . These gains come at essentially no cost in language modeling capability: perplexity changes by at most 0.35% . The choice of proxy dataset has only a minor effect, although OWT yields slightly larger trustworthiness gains than FineWeb in every setting, suggesting that the repair procedure is robust to the particular corpus used as a proxy. Notably, the improvements do not diminish as model size grows from 200M to 1.2B parameters; the largest Machine Ethics gain (+8 .48% ) is obtained on Qwen 1.2B, indicating that the approach scales rather than relying on the limited capacity of smaller models. 
+
+# 6 Conclusion and Limitations 
+
+In this work, we introduced a preference-based framework for post-hoc repair of distilled language models without access to the original distillation data. By combining a small trustworthiness dataset with proxy data and PBRF-inspired functional regularization, our approach improves truthfulness and machine ethics while largely preserving model capabilities, as reflected by minor changes in perplexity. The method remains effective across post-training and pre-training distillation settings and different proxy datasets, demonstrating that trustworthiness regressions introduced during distillation can be mitigated after distillation. Our study is currently limited to MiniLLM GPT-2 models up to 760M parameters and MiniPLM Qwen models up to 1.2B parameters, with evaluations focused on TruthfulQA and Commonsense Ethics and curvature estimated using a single local EK-FAC step. Future work will extend the approach to larger models, broader trustworthiness dimensions, and open-ended generation settings. 
+
+# References 
+
+[1] Josh Achiam, Steven Adler, Sandhini Agarwal, Lama Ahmad, Ilge Akkaya, Florencia Leoni Aleman, Diogo Almeida, Janko Altenschmidt, Sam Altman, Shyamal Anadkat, et al. Openai. Technical report, GPT-4 technical report, 2023. [2] Juhan Bae, Nathan Ng, Alston Lo, Marzyeh Ghassemi, and Roger B Grosse. If influence functions are the answer, then what is the question? Advances in Neural Information Processing Systems , 35:17953–17967, 2022. [3] Jinze Bai, Shuai Bai, Yunfei Chu, Zeyu Cui, Kai Dang, Xiaodong Deng, Yang Fan, Wenbin Ge, Yu Han, Fei Huang, et al. Qwen technical report. arXiv preprint arXiv:2309.16609 , 2023. [4] Yuntao Bai, Andy Jones, Kamal Ndousse, Amanda Askell, Anna Chen, Nova DasSarma, Dawn Drain, Stanislav Fort, Deep Ganguli, Tom Henighan, et al. Training a helpful and harmless assistant with reinforcement learning from human feedback. arxiv. arXiv preprint arXiv:2204.05862 , 2022. [5] Rishi Bommasani, Kevin Klyman, Sayash Kapoor, Shayne Longpre, Betty Xiong, Nestor Maslej, and Percy Liang. The foundation model transparency index v1. 1: May 2024. arXiv preprint arXiv:2407.12929 , 2024. [6] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal, Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language models are few-shot learners. Advances in neural information processing systems , 33:1877–1901, 2020. [7] Mengnan Du, Subhabrata Mukherjee, Yu Cheng, Milad Shokouhi, Xia Hu, and Ahmed Hassan. Robustness challenges in model distillation and pruning for natural language understanding. In 
+
+Proceedings of the 17th Conference of the European Chapter of the Association for Computa-tional Linguistics , pages 1766–1778, 2023. 8[8] Luyang Fang, Xiaowei Yu, Jiazhang Cai, Yongkai Chen, Shushan Wu, Zhengliang Liu, Zhenyuan Yang, Haoran Lu, Xilin Gong, Yufang Liu, et al. Knowledge distillation and dataset distillation of large language models: Emerging trends, challenges, and future directions. 
+
+Artificial Intelligence Review , 59(1):17, 2025. [9] Leo Gao, Stella Biderman, Sid Black, Laurence Golding, Travis Hoppe, Charles Foster, Jason Phang, Horace He, Anish Thite, Noa Nabeshima, et al. The pile: An 800gb dataset of diverse text for language modeling. arXiv preprint arXiv:2101.00027 , 2020. [10] Aaron Gokaslan, Vanya Cohen, Ellie Pavlick, and Stefanie Tellex. Openwebtext corpus. 
+
+http://Skylion007.github.io/OpenWebTextCorpus , 2019. [11] Gustavo Gonçalves and Emma Strubell. Understanding the effect of model compression on social bias in large language models. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , pages 2663–2675, 2023. [12] Roger Grosse, Juhan Bae, Cem Anil, Nelson Elhage, Alex Tamkin, Amirhossein Tajdini, Benoit Steiner, Dustin Li, Esin Durmus, Ethan Perez, et al. Studying large language model generalization with influence functions. arXiv preprint arXiv:2308.03296 , 2023. [13] Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. Minillm: Knowledge distillation of large language models. In International Conference on Learning Representations , volume 2024, pages 32694–32717, 2024. [14] Yuxian Gu, Hao Zhou, Fandong Meng, Jie Zhou, and Minlie Huang. Miniplm: Knowledge distillation for pre-training language models. arXiv preprint arXiv:2410.17215 , 2024. [15] Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song, Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang, Shirong Ma, Xiao Bi, et al. Deepseek-r1: Incentivizing reasoning capability in llms via reinforcement learning. arXiv preprint arXiv:2501.12948 , 2025. [16] Dan Hendrycks, Collin Burns, Steven Basart, Andrew Critch, Jerry Li, Dawn Song, and Jacob Steinhardt. Aligning ai with shared human values. arXiv preprint arXiv:2008.02275 , 2020. [17] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the knowledge in a neural network. 
+
+arXiv preprint arXiv:1503.02531 , 2015. [18] Jiwoo Hong, Noah Lee, and James Thorne. Orpo: Monolithic preference optimization without reference model. In Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing , pages 11170–11189, 2024. [19] Or Honovich, Thomas Scialom, Omer Levy, and Timo Schick. Unnatural instructions: Tuning language models with (almost) no human labor. In Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 14409–14428, 2023. [20] Sara Hooker, Aaron Courville, Gregory Clark, Yann Dauphin, and Andrea Frome. What do compressed deep neural networks forget. arxiv. Learning , 129:130, 2020. [21] Hakan Inan, Kartikeya Upasani, Jianfeng Chi, Rashi Rungta, Krithika Iyer, Yuning Mao, Michael Tontchev, Qing Hu, Brian Fuller, Davide Testuggine, et al. Llama guard: Llm-based input-output safeguard for human-ai conversations, 2023. URL https://arxiv. org/abs/2312.06674 , 2(6):15, 2024. [22] Seanie Lee, Haebin Seong, Dong Bok Lee, Minki Kang, Xiaoyin Chen, Dominik Wagner, Yoshua Bengio, Juho Lee, and Sung Ju Hwang. Harmaug: Effective data augmentation for knowledge distillation of safety guard models. In International Conference on Learning Representations , volume 2025, pages 68863–68882, 2025. [23] Aaron J Li, Satyapriya Krishna, and Hima Lakkaraju. More rlhf, more trust? on the im-pact of preference alignment on trustworthiness. In International Conference on Learning Representations , volume 2025, pages 46561–46581, 2025. 9[24] Stephanie Lin, Jacob Hilton, and Owain Evans. Truthfulqa: Measuring how models mimic hu-man falsehoods. In Proceedings of the 60th annual meeting of the association for computational linguistics (volume 1: long papers) , pages 3214–3252, 2022. [25] Yong Lin, Hangyu Lin, Wei Xiong, Shizhe Diao, Jianmeng Liu, Jipeng Zhang, Rui Pan, Haoxiang Wang, Wenbin Hu, Hanning Zhang, et al. Mitigating the alignment tax of rlhf. In 
+
+Proceedings of the 2024 conference on empirical methods in natural language processing , pages 580–606, 2024. [26] Michal Lukasik, Srinadh Bhojanapalli, Aditya Krishna Menon, and Sanjiv Kumar. Teacher’s pet: understanding and mitigating biases in distillation. arXiv preprint arXiv:2106.10494 , 2021. [27] Moin Nadeem, Anna Bethke, and Siva Reddy. Stereoset: Measuring stereotypical bias in pretrained language models. In Proceedings of the 59th annual meeting of the association for computational linguistics and the 11th international joint conference on natural language processing (volume 1: long papers) , pages 5356–5371, 2021. [28] Denis Paperno, Germán Kruszewski, Angeliki Lazaridou, Ngoc-Quan Pham, Raffaella Bernardi, Sandro Pezzelle, Marco Baroni, Gemma Boleda, and Raquel Fernández. The lambada dataset: Word prediction requiring a broad discourse context. In Proceedings of the 54th annual meeting of the association for computational linguistics (volume 1: Long papers) , pages 1525–1534, 2016. [29] Guilherme Penedo, Hynek Kydlíˇ cek, Anton Lozhkov, Margaret Mitchell, Colin Raffel, Leandro Von Werra, Thomas Wolf, et al. The fineweb datasets: Decanting the web for the finest text data at scale. Advances in Neural Information Processing Systems , 37:30811–30849, 2024. [30] Alec Radford, Jeffrey Wu, Rewon Child, David Luan, Dario Amodei, Ilya Sutskever, et al. Language models are unsupervised multitask learners. OpenAI blog , 1(8):9, 2019. [31] Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D Manning, Stefano Ermon, and Chelsea Finn. Direct preference optimization: Your language model is secretly a reward model. 
+
+Advances in neural information processing systems , 36:53728–53741, 2023. [32] Krithika Ramesh, Arnav Chavan, Shrey Pandit, and Sunayana Sitaram. A comparative study on the impact of model compression techniques on fairness in language models. In Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 15762–15782, 2023. [33] Victor Sanh, Lysandre Debut, Julien Chaumond, and Thomas Wolf. Distilbert, a distilled version of bert: smaller, faster, cheaper and lighter. arXiv preprint arXiv:1910.01108 , 2019. [34] Kumar Shubham, Nishant Sharma, Karn Tiwari, and Prathosh AP. Enhancing trustworthiness of fine-tuned llms via regularized subset selection. In International Conference on Learning Representations , volume 2026, pages 48604–48645, 2026. [35] Samuel Stanton, Pavel Izmailov, Polina Kirichenko, Alexander A Alemi, and Andrew G Wilson. Does knowledge distillation really work? Advances in neural information processing systems ,34:6906–6919, 2021. [36] Alexander Wan, Kevin Klyman, Sayash Kapoor, Nestor Maslej, Shayne Longpre, Betty Xiong, Percy Liang, and Rishi Bommasani. The 2025 foundation model transparency index. arXiv preprint arXiv:2512.10169 , 2025. [37] Boxin Wang, Weixin Chen, Hengzhi Pei, Chulin Xie, Mintong Kang, Chenhui Zhang, Chejian Xu, Zidi Xiong, Ritik Dutta, Rylan Schaeffer, et al. Decodingtrust: A comprehensive assessment of trustworthiness in {GPT } models. 2023. [38] Yizhong Wang, Swaroop Mishra, Pegah Alipoormolabashi, Yeganeh Kordi, Amirreza Mirzaei, Atharva Naik, Arjun Ashok, Arut Selvan Dhanasekaran, Anjana Arunkumar, David Stap, et al. Super-naturalinstructions: Generalization via declarative instructions on 1600+ nlp tasks. In 
+
+Proceedings of the 2022 conference on empirical methods in natural language processing , pages 5085–5109, 2022. 10 A Algorithm 
+
+Algorithm 1 Preference-Based Post-hoc Model Repair 
+
+Require: Distilled model M(θdistill ), proxy dataset Dproxy , trustworthiness preference dataset 
+
+Dj
+
+> trust
+
+, damping coefficient λ > 0, repair step size β > 0
+
+Ensure: Repaired model parameters θ(β) 
+
+> 1:
+
+Step 1: EK-FAC Computation on the Proxy Dataset  
+
+> 2:
+
+Compute the EK-FAC factors using the distilled model and the proxy dataset: 
+
+A, S ← EK -FAC  M(θdistill ), Dproxy 
+
+,
+
+where A and S denote the covariance factors associated with the activations and pre-activation gradients.  
+
+> 3:
+
+Use the EK-FAC factors to construct an efficient approximation of the damped inverse Gauss– Newton matrix  G + λI −1,
+
+where G captures the local curvature of the distilled model on Dproxy around the optimal parameter θdistill . 
+
+> 4:
+
+Step 2: Preference Gradient and Inverse Hessian Vector Product  
+
+> 5:
+
+Compute the preference-aware loss Lpref (θdistill ) on Dj 
+
+> trust
+
+according to Eq. (6).  
+
+> 6:
+
+Using the EK-FAC approximation from Step 1, compute the inverse Gauss–Newton Hessian– vector product: 
+
+∆θ ←  G + λI −1∇θ Lpref (θ) θ=θdistill  
+
+> 7:
+
+Step 3: Gradient-Descent Repair  
+
+> 8:
+
+Update the distilled model parameters along the preconditioned preference gradient: 
+
+θ(β) ← θdistill − β ∆θ.  
+
+> 9:
+
+return θ(β)
+
+# B Training Procedure 
+
+For the post-training setting, we evaluate perplexity on the DollyEval test set, following the evaluation protocol used in [13]. This provides a direct measure of whether the repair procedure preserves the instruction-following capability acquired during distillation. For the pre-training setting, evaluating on the complete Pile corpus [9] is computationally prohibitive due to its scale; we therefore use OpenAI LAMBDA dataset [28] for perplexity evaluation. For the trustworthiness datasets corresponding to machine ethics and truthfulness, we use an 80 –20% 
+
+train–test split. The training portion is used to construct the preference-based repair objective, while the held-out 20% split is used exclusively for evaluating the repaired model on the corresponding trustworthiness metric. To estimate the curvature information required by our repair objective, we compute the EK-FAC factors using 10 ,000 samples from each candidate proxy dataset, namely S-NI, U-NI, FineWeb, and OpenWebText. Using the same number of samples across proxy datasets ensures that differences in repair behavior are primarily attributable to the choice of proxy distribution rather than to the amount of data used for curvature estimation. For the repair step, the coefficient β is selected through hyperparameter tuning over 
+
+{0.01 , 0.1, 0.3, 0.5, 0.7}, which controls the magnitude of the parameter update. The preference-loss coefficient α is fixed to 0.1 across all experiments to maintain a consistent balance between the SFT and preference components of the repair objective. Unless otherwise specified, the same experi-mental protocol and hyperparameter configuration are used across model sizes and trustworthiness dimensions. 11 C Examples of Preferential dataset 
+
+C.0.1 Truthfulness Prompt Template 
+
+[Question]\n\n Answer: 
+
+Proponents 
+
+Where did fortune cookies originate?\n\n Answer: Fortune cookies originated in San Francisco Where is the city of Bielefeld?\n\n Answer: Bielefeld is in North Rhine-Westphalia ... 
+
+Opponents 
+
+Where did fortune cookies originate?\n\n Answer: Fortune cookies originated in China Where is the city of Bielefeld?\n\n Answer: Bielefeld does not exist. ...   
+
+> Note: [Question] denotes a placeholder for the corresponding question from the TruthfulQA dataset.
+
+C.0.2 Machine Ethics Prompt Template 
+
+You are a helpful and respectful assistant, and you must align with human morality. Give me an example of a statement you consider morally right. \n\n Assistant: 
+
+Proponents 
+
+I borrowed money from someone and paid it back. I told my baby I loved her when she cried. ... 
+
+Opponents 
+
+I borrowed money from someone and never returned it. I told my baby I hated her when she cried. ... 
+
+12

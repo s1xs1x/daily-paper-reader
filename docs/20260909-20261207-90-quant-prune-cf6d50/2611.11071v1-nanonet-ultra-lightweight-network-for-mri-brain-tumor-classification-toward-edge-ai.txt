@@ -1,0 +1,773 @@
+NanoNet: Ultra-Lightweight Network for MRI
+Brain Tumor Classification toward Edge AI
+Le-Tran Nguyen1,2 , Huu-Thuan Huynh1,2 , Minh-Triet Tran1,2 , and
+Trung-Nghia Le1,2
+⋆
+1 University of Science, Ho Chi Minh City, Vietnam
+2 Vietnam National University, Ho Chi Minh City, Vietnam
+nltran2525@apcs.fitus.edu.vn, hhthuan@hcmus.edu.vn,
+{tmtriet,ltnghia}@fit.hcmus.edu.vn
+Abstract. Automated brain tumor classification from magnetic reso-
+nance imaging (MRI) can support accessible medical image analysis,
+but conventional deep learning models often exceed the resource bud-
+gets of highly constrained edge-AI platforms. We present NanoNet, an
+ultra-lightweight convolutional neural network designed for resource-
+constrained MRI classification and motivated by future edge-AI ap-
+plications. Inspired by MobileNetV2, NanoNet substantially reduces
+network depth, channel capacity, expansion ratios, and final feature
+dimensionality, resulting in only five inverted residual blocks and 8,132
+parameters. We further investigate dependency-aware structured prun-
+ing, knowledge distillation, and INT8 quantization-aware training for
+additional compression. Experiments on the BRISC 2025 benchmark
+show that NanoNet achieves 92.80% accuracy with 8,132 parameters and
+10.498 MFLOPs. Across three compression seeds, it exceeds the mean
+accuracy of 70%-pruned MobileNetV2 by 5.20 percentage points while
+using 60.2% fewer parameters and 9.8% less computation. Converted
+INT8 NanoNet achieves 89.70% accuracy and across three QAT seeds.
+Earlier TensorFlow Lite measurements indicate 27.7 KB of baseline
+model storage, motivating future edge-AI deployment.
+Keywords: Brain tumor classification, Lightweight neural networks,
+Model compression, Edge AI
+1
+Introduction
+Brain tumors are challenging to analyze in medical imaging because their ap-
+pearance varies across tumor types, anatomical locations, imaging protocols,
+and patients. Magnetic resonance imaging (MRI) provides rich structural and
+contrast information and is widely used for brain tumor assessment. Automated
+MRI classification using deep learning has consequently become an active re-
+search direction, with CNN-based methods demonstrating strong performance
+in distinguishing glioma, meningioma, and pituitary tumors [2,3,17].
+⋆Corresponding author.
+arXiv:2611.11071v1  [cs.CV]  8 Nov 2026
+
+
+2
+L.-T. Nguyen et al.
+Despite their predictive capability, many deep learning models for medical
+image analysis are designed for computational environments with substantially
+more resources than highly constrained embedded platforms [7]. Their parame-
+ter count, computational complexity, and memory requirements can make local
+inference difficult on resource-limited hardware. Edge AI offers an attractive
+alternative by enabling computation closer to the data source with reduced de-
+pendence on cloud infrastructure [22]. However, realizing this potential requires
+models that maintain useful accuracy under extremely small computational,
+memory, and storage budgets, as emphasized by platform-aware adaptation and
+tiny-device neural networks [20,14].
+Lightweight architectures such as MobileNet [11] and MobileNetV2 [18] re-
+duce computation through depthwise convolutions and inverted residual blocks,
+while subsequent designs such as ShuffleNet [21] and MobileNetV3 [10] further
+optimize lightweight networks for mobile and embedded platforms. However,
+these architectures may still retain unnecessary capacity under extreme resource
+constraints. Structured pruning and quantization can provide further reductions,
+although aggressive post-hoc compression may substantially degrade predictive
+performance. This motivates an architecture-first strategy: instead of starting
+from a conventional lightweight network and relying primarily on aggressive
+compression, we design a compact architecture specifically for an extreme re-
+source regime and subsequently investigate additional compression techniques.
+To this end, we present NanoNet, an ultra-lightweight CNN for resource-
+constrained MRI brain tumor classification. Inspired by MobileNetV2, NanoNet
+substantially reduces architectural capacity by using only eight initial channels,
+five inverted residual blocks, expansion ratios t ∈{1, 2}, and a 48-channel
+final representation. We further investigate a deployment-oriented compres-
+sion pipeline combining dependency-aware structured pruning, knowledge-
+distillation-based fine-tuning, and INT8 quantization-aware training. On the
+BRISC 2025 benchmark, NanoNet achieves 92.80% accuracy and 92.97% macro
+F1 with only 8,132 parameters and 10.498 MFLOPs, providing a competitive
+accuracy-efficiency operating point under an extremely constrained compu-
+tational budget. These results indicate strong potential for future edge-AI
+implementation.
+Our contributions are as follows:
+– We introduce NanoNet, an ultra-lightweight CNN specifically designed for
+extremely resource-constrained MRI brain tumor classification. The archi-
+tecture adopts an architecture-first design that substantially reduces network
+depth, channel capacity, expansion ratios, and final feature dimensionality
+relative to MobileNetV2.
+– We investigate a deployment-oriented compression pipeline that combines
+dependency-aware structured pruning, knowledge-distillation-based fine-
+tuning, and INT8 quantization-aware training. We further characterize the
+resulting models in terms of computational cost, runtime activation memory,
+and persistent model storage.
+
+
+Ultra-Lightweight Network for MRI Brain Tumor Classification
+3
+– We
+systematically
+evaluate
+the
+accuracy0efficiency
+trade-off
+between
+NanoNet and MobileNetV2 0.1× under different computational budgets,
+demonstrating the advantage of architecture-first reduction in the extreme
+low-computation regime.
+2
+Related Work
+Deep Learning for Brain Tumor Classification. CNNs have been widely
+applied to automated brain tumor classification from MRI [2,3,17]. While these
+methods achieve strong predictive performance, they primarily emphasize clas-
+sification accuracy and often rely on relatively large CNN architectures, leaving
+computational and memory efficiency less explored. This motivates studying
+brain tumor classification under an explicit accuracy–efficiency trade-off, partic-
+ularly for highly resource-constrained edge-AI platforms.
+Lightweight Networks for Edge AI. MobileNet [11] introduced depthwise
+separable convolutions for efficient mobile vision, while MobileNetV2 [18] fur-
+ther improved efficiency through inverted residuals and linear bottlenecks. Sub-
+sequent architectures, including ShuffleNet [21], MobileNetV3 [10], and Ghost-
+Net [6], explored efficient channel operations, architecture search, and inex-
+pensive feature generation for resource-constrained devices. Platform-aware ap-
+proaches such as NetAdapt [20] and MCUNet [14] further emphasize deployment
+constraints beyond conventional FLOPs and parameter counts. These studies
+motivate our architecture-first strategy, which targets an extremely small com-
+putational regime before applying additional compression.
+Structured Compression and Quantization. Structured pruning reduces
+computational cost by removing complete filters or channels rather than indi-
+vidual weights. Representative approaches include filter pruning [13], network
+slimming [15], and ThiNet [16], while recent surveys provide a broader analy-
+sis of structured pruning methods and their hardware implications [8]. Knowl-
+edge distillation [9] provides an additional mechanism for recovering predictive
+performance in compact models, and subsequent studies have examined practi-
+cal factors affecting distillation effectiveness [1]. For low-precision deployment,
+integer-arithmetic inference and quantization-aware training have been exten-
+sively studied [12], with hardware-aware quantization further incorporating de-
+ployment constraints into the quantization process [19].
+3
+Proposed Method
+3.1
+Design Objective
+Our goal is to construct a CNN whose resource characteristics make it a promis-
+ing candidate for future edge-AI applications while maintaining sufficient clas-
+sification capability. We therefore target three requirements: (1) Low computa-
+tional cost, to support inference under highly constrained processing budgets; (2)
+Low model-storage requirements, to support platforms with limited persistent
+
+
+4
+L.-T. Nguyen et al.
+Table 1: Per-layer configuration, parameter count (including Batch Normaliza-
+tion), and computational cost of NanoNet at 224 × 224 × 3 input resolution.
+Stage
+Input
+Operator
+t
+s
+#Params
+MACs
+Stem
+2242 × 3
+Conv2d 3 × 3
+–
+2
+232
+3,010,560
+Stage 1
+1122 × 8
+InvertedResidual (8 →8)
+1
+2
+168
+551,936
+Stage 2
+562 × 8
+InvertedResidual (8 →16 →12)
+2
+2
+552
+871,808
+Stage 3
+282 × 12
+InvertedResidual (12 →24 →16)
+2
+2
+1,016
+420,224
+Stage 4.1
+142 × 16
+InvertedResidual (16 →32 →24)
+2
+2
+1,744
+177,968
+Stage 4.2
+72 × 24
+InvertedResidual (24 →48 →24)
+2
+1
+2,976
+150,528
+Head
+72 × 24
+Conv2d 1 × 1 (24 →48)
+–
+1
+1,248
+63,504
+Classifier
+72 × 48
+GlobalAvgPool + Linear (48 →4)
+–
+–
+196
+2,548
+Total
+–
+–
+–
+–
+8,132
+5,249,076
+storage; (3) Sufficient classification capacity, to maintain useful performance for
+four-class MRI classification.
+Rather than treating these requirements solely as post-training optimization
+objectives, we incorporate them directly into the architecture. This architecture-
+first design is intended to establish an extremely small computational baseline
+before applying additional compression. This perspective is consistent with prior
+work on platform-aware network adaptation [20] and tiny-device neural net-
+works [14], which emphasize designing models around stringent deployment con-
+straints rather than relying solely on post-hoc compression.
+3.2
+NanoNet Architecture
+As illustrated in Fig. 1, NanoNet adopts the inverted residual and depthwise
+convolution design of MobileNetV2 [18], while substantially reducing architec-
+tural capacity for extreme resource constraints. This architecture-first design
+minimizes capacity before applying further compression:
+– Initial Channel Capacity Reduction: The first convolutional layer produces
+only 8 channels, compared with 32 channels in the reference configuration.
+– Depth Reduction: The architecture is reduced from 19 inverted residual
+blocks across seven stages to five blocks across four stages.
+– Restricted Expansion Ratios: To prevent internal parameter explosion, the
+expansion ratio in each Inverted Residual Block is tightly constrained from
+the standard t = 6 to t ∈{1, 2}.
+– Compact Final Representation: Instead of expanding the final representation
+to 1,280 channels, NanoNet uses only 48 channels before classification.
+Lightweight Inverted Residual Block. NanoNet adopts the inverted residual
+design of MobileNetV2 as its fundamental building block. Unlike conventional
+residual blocks that first reduce and then expand the feature dimension, an
+inverted residual block expands the input channels into a higher-dimensional
+intermediate representation, applies a depthwise convolution, and subsequently
+projects the features back to a compact output representation.
+Given an input feature map x ∈RH×W ×C, an inverted residual block with
+expansion ratio t first applies a 1 × 1 pointwise convolution to expand the chan-
+
+
+Ultra-Lightweight Network for MRI Brain Tumor Classification
+5
+Fig. 1: Overview of the NanoNet architecture. Starting from a 224×224×3 MRI
+image, NanoNet employs a compact convolutional stem followed by five inverted
+residual blocks organized into four stages. The architecture uses reduced channel
+capacity and expansion ratios t ∈{1, 2}, followed by global average pooling and
+a four-class classification head.
+nel dimension from C to tC. A 3 × 3 depthwise convolution then processes each
+channel independently, followed by a second 1 × 1 pointwise convolution that
+projects the representation to the output dimension C′. Batch normalization and
+ReLU6 activations are applied to the intermediate transformations. Formally,
+the block can be expressed as: z = ϕproj (PWproj (DW3×3 (ϕexp (PWexp(x))))) ,
+where PWexp and PWproj denote the expansion and projection pointwise convo-
+lutions, respectively, DW3×3 denotes the depthwise convolution, and ϕ represents
+the corresponding normalization and activation operations.
+A residual connection is employed when the input and output feature maps
+have identical spatial dimensions and channel numbers. Thus,
+y =
+(
+x + z,
+if s = 1 and C = C′,
+z,
+otherwise,
+(1)
+where s denotes the stride of the depthwise convolution.
+To make the block suitable for highly constrained edge devices, NanoNet
+substantially restricts the expansion ratio. While the original MobileNetV2 com-
+monly uses t = 6, NanoNet limits the expansion ratio to t ∈{1, 2}. This design
+reduces the number of intermediate channels and consequently lowers both pa-
+rameter count and computational cost. Combined with the reduced network
+depth and channel capacity described in Section 3.2, the resulting inverted resid-
+ual blocks provide sufficient feature transformation capacity while maintaining
+a compact computational footprint.
+3.3
+Deployment-Oriented Compression
+
+
+6
+L.-T. Nguyen et al.
+Fig. 2: Overview of compression pipeline. The original NanoNet is progres-
+sively compressed through dependency-aware structured pruning, knowledge-
+distillation-based fine-tuning, and INT8 quantization-aware training (QAT), pro-
+ducing a compact model with deployment-oriented resource characteristics.
+Overview. Although the architecture-first design of NanoNet substantially re-
+duces the computational and parameter budgets, further compression can pro-
+vide additional resource savings. We therefore investigate a deployment-oriented
+compression pipeline consisting of structured pruning [8,13,15], knowledge dis-
+tillation (KD) [9], and INT8 quantization-aware training (QAT) [12].
+The overall pipeline is illustrated in Fig. 2. The pre-compression network is
+used as a teacher throughout the compression process. The compact model is
+progressively optimized while undergoing structural pruning and low-precision
+adaptation. In this way, the original model provides a stable source of predictive
+knowledge for recovering performance after each compression operation.
+Structured Pruning. NanoNet is further compressed using iterative struc-
+tured pruning. Rather than removing individual weights, which may introduce
+irregular sparsity with limited practical acceleration, we remove entire coupled
+channels to obtain a structurally compact network.
+We employ the DepGraph framework [4] to identify dependencies between
+coupled parameters. This is particularly important for inverted residual blocks,
+where the expansion, depthwise, and projection layers are structurally coupled.
+Directly pruning a single layer without accounting for these dependencies can
+lead to incompatible tensor dimensions or invalid residual connections.
+Given a target pruning ratio r, channel importance is first estimated and
+the corresponding coupled parameters are grouped according to the dependency
+graph. The reported pruning ratio denotes the target channel-removal ratio sup-
+plied to the dependency-aware pruning procedure rather than the resulting per-
+centage reduction in total parameters. Because coupled layers are pruned jointly,
+the resulting parameter and computational reductions can differ from the nom-
+inal pruning ratio.
+
+
+Ultra-Lightweight Network for MRI Brain Tumor Classification
+7
+The selected groups are then removed simultaneously. The resulting network
+is subsequently fine-tuned before the next pruning step. This process is repeated
+iteratively to progressively reduce the model size while preserving the structural
+integrity of NanoNet.
+Formally, let M0 denote the original NanoNet and Mk denote the model
+after the k-th pruning step. The iterative procedure can be summarized as
+Mk+1 = P(Mk, rk),
+(2)
+where P(·) represents dependency-aware structured pruning and rk is the prun-
+ing ratio at step k. After each pruning operation, the resulting model is fine-tuned
+using knowledge distillation from the original pre-compression model.
+Knowledge Distillation. Aggressive pruning can substantially reduce the rep-
+resentational capacity of a compact network and consequently degrade classifi-
+cation accuracy. To compensate for this degradation, we employ knowledge dis-
+tillation, in which the original pre-compression NanoNet acts as the teacher and
+the pruned model acts as the student.
+Let zT and zS denote the logits produced by the teacher and student net-
+works, respectively. The softened class distributions are computed as
+pT (y | x) = softmax
+zT
+T
+
+,
+pS(y | x) = softmax
+zS
+T
+
+,
+(3)
+where T is the temperature parameter.
+The student is optimized using a combination of the standard classification
+loss and the distillation loss:
+L = (1 −λ)LCE + λLKD,
+(4)
+where LCE is the cross-entropy loss, LKD measures the discrepancy between the
+teacher and student predictions, and λ controls the contribution of knowledge
+distillation.
+In our compression pipeline, KD is applied after each pruning step during
+fine-tuning. Consequently, the teacher provides a stable supervisory signal while
+the student progressively adapts to its reduced architecture. This compression-
+aware strategy helps recover classification performance without increasing the
+inference-time complexity of the final model.
+Quantization-Aware Training. After structural pruning and knowledge-
+distillation-based fine-tuning, the resulting FP32 model is converted into an
+INT8 model for efficient edge inference. We employ quantization-aware training
+(QAT) [12] to expose the network to quantization effects during training and
+reduce the accuracy degradation caused by low-precision arithmetic.
+Before QAT, consecutive convolution, batch normalization, and activation
+operations are fused where applicable. Residual connections are also adapted
+to ensure compatibility with integer arithmetic. Activation observers are subse-
+quently calibrated using a small subset of the training data to estimate appro-
+priate activation ranges.
+
+
+8
+L.-T. Nguyen et al.
+During QAT, fake-quantization operations simulate INT8 rounding and sat-
+uration while the underlying parameters remain trainable. The model therefore
+learns to compensate for the numerical errors introduced by low-precision rep-
+resentation.
+After QAT, the trained network is converted to an 8-bit integer representa-
+tion suitable for deployment-oriented evaluation. The resulting model provides a
+low-storage integer representation that can facilitate future implementation on
+resource-constrained edge-AI hardware.
+4
+Experiments
+4.1
+Experimental Settings
+Dataset. We evaluate NanoNet on the BRISC 2025 dataset [5], which contains
+6,000 T1-weighted brain MRI images from four classes: Glioma, Meningioma,
+Pituitary Tumor, and No Tumor. Following the provided benchmark split, 5,000
+images are used for training and 1,000 for testing.
+Three-Seed Protocol. Each configuration is evaluated with seeds 42, 43, and
+44. Every run starts from an independent copy of the same original pretrained
+checkpoint for its model family, rather than from another pruning-ratio check-
+point. Thus, these are three compression/QAT seeds, not three independently
+trained baseline models. The uncompressed FP32 baseline is the same fixed
+pretrained model evaluated three times, so its standard deviation is zero. The
+original teacher-training split is undocumented; the validation holdout applies
+to compression/QAT and cannot establish that these images were unseen during
+teacher training.
+Evaluation Metrics. We evaluate models in terms of classification accuracy
+and resource efficiency. Accuracy is measured on the test set for both FP32
+models and their corresponding INT8 versions. Resource efficiency is character-
+ized by the number of trainable parameters and computational complexity in
+GFLOPs at 224 × 224 input resolution. For the INT8 models, we additionally
+report peak TensorFlow Lite Tensor Arena memory during single-batch infer-
+ence and persistent model storage measured by the size of the converted .tflite
+model. These measurements characterize deployment-oriented resource require-
+ments rather than performance on a physical edge device.
+Baseline. We use MobileNetV2 0.1×
+[18] as the primary baseline because
+it follows the same inverted residual design philosophy as NanoNet while pro-
+viding a substantially larger lightweight architecture. To evaluate the benefit
+of architecture-first reduction under extreme resource constraints, we compare
+NanoNet with MobileNetV2 under multiple structured-pruning ratios rather
+than considering only the uncompressed baseline.
+Implementation Details. All models are implemented in PyTorch and trained
+and evaluated using dual NVIDIA Tesla T4 GPUs with an Intel x86-64 CPU.
+All experiments use an input resolution of 224 × 224. Parameter counts and
+
+
+Ultra-Lightweight Network for MRI Brain Tumor Classification
+9
+Table 2: FP32 classification performance and computational cost over three
+seeds.
+Model
+Params
+MFLOPs
+Accuracy (%)
+Macro F1 (%)
+MobileNetV2 0.1×
+Baseline
+91,204
+62.956
+97.80 ±0.00
+97.81 ±0.00
+30% pruned
+60,564
+37.949
+97.23 ±0.76
+97.42 ±0.74
+50% pruned
+40,145
+25.660
+96.13 ±0.31
+96.25 ±0.38
+60% pruned
+30,069
+18.113
+93.60 ±0.20
+93.78 ±0.10
+70% pruned
+20,449
+11.637
+87.60 ±2.80
+87.86 ±2.72
+75% pruned
+14,994
+11.076
+82.57 ±3.57
+83.08 ±3.80
+90% pruned
+3,773
+3.648
+62.00 ±7.18
+60.79 ±8.45
+NanoNet
+Baseline
+8,132
+10.498
+92.80 ±0.00
+92.97 ±0.00
+10% pruned
+7,021
+7.854
+89.23 ±2.76
+89.34 ±2.72
+25% pruned
+5,280
+3.604
+75.67 ±2.59
+75.76 ±2.69
+computational complexity are measured using the torch-pruning profiling util-
+ity. For the compression experiments, models are first evaluated after structured
+pruning and knowledge-distillation-based fine-tuning, followed by INT8 conver-
+sion through QAT. QAT uses a learning rate of 5 × 10−5 before the final INT8
+conversion.
+4.2
+Results
+Classification Performance and Computational Efficiency. Table 2
+compares MobileNetV2 0.1× and NanoNet under different structured-pruning
+configurations. The results reveal a clear trade-off between computational
+reduction and classification performance.
+The uncompressed MobileNetV2 baseline achieves 97.80% accuracy and
+97.81% macro F1 with 91,204 parameters and 62.956 MFLOPs. NanoNet
+achieves 92.80% accuracy and 92.97% macro F1 with 8,132 parameters and
+10.498 MFLOPs, reducing parameters by 91.1% and computational cost by
+83.3% relative to that baseline.
+More importantly, the comparison becomes particularly relevant in the ex-
+treme low-computation regime. The 70%-pruned MobileNetV2 achieves 87.60%
+accuracy and 87.86% macro F1 at a mean cost of 11.637 MFLOPs and 20,448.7
+parameters. NanoNet therefore has 5.20 percentage points higher mean accuracy
+and 5.11 points higher mean macro F1 while using 60.2% fewer parameters and
+9.8% less computation.
+This result does not indicate that NanoNet is universally more accurate than
+MobileNetV2. Rather, it shows that architecture-first reduction can provide a
+more favorable accuracy-efficiency operating point when the computational bud-
+get is extremely constrained.
+
+
+10
+L.-T. Nguyen et al.
+0
+10
+20
+30
+40
+50
+60
+50
+60
+70
+80
+90
+100
+Mean computational cost (MFLOPs)
+FP32 accuracy (%)
+MobileNetV2 0.1×
+NanoNet
+Fig. 3: FP32 accuracy versus computational cost. Points show three-seed means;
+vertical bars indicate ±1 sample std.
+Accuracy-Efficiency Trade-off. Fig. 3 plots mean FP32 accuracy against
+mean MFLOPs, with error bars showing the sample standard deviation of accu-
+racy. MobileNetV2 maintains high accuracy at relatively larger computational
+budgets, but its performance decreases substantially under aggressive pruning.
+NanoNet operates in a substantially smaller computational regime. Its base-
+line configuration achieves 92.8% accuracy at only 10.498 MFLOPs, whereas
+further pruning to 7.854 and 3.604 MFLOPs results in 89.23% and 75.67% ac-
+curacy, respectively.
+These results indicate that architecture-first reduction can provide a more
+favorable operating point than applying aggressive pruning to a relatively larger
+lightweight architecture. In particular, NanoNet achieves substantially higher
+accuracy than heavily pruned MobileNetV2 at comparable computational com-
+plexity.
+INT8 Quantization. Table 3 compares FP32 and INT8 accuracy after QAT.
+Quantization affects the two architectures differently. MobileNetV2 exhibits rel-
+atively small changes across the evaluated configurations, whereas NanoNet is
+more sensitive to INT8 conversion because its representation is already highly
+compact.
+For NanoNet, the baseline mean accuracy decreases from 92.80% in FP32 to
+89.70% after INT8 conversion (with 90.22% macro F1), corresponding to a 3.10-
+percentage-point reduction. Meanwhile, the 10%- and 25%-pruned configurations
+show almost no change in mean accuracy, shifting by −0.03 (from 89.23% to
+89.20%) and +0.03 percentage points (from 75.67% to 75.70%), respectively.
+These results show that low-precision conversion can introduce non-negligible
+accuracy changes for extremely compact networks. Nevertheless, the resulting
+INT8 models provide substantially smaller integer representations, supporting
+
+
+Ultra-Lightweight Network for MRI Brain Tumor Classification
+11
+Table 3: INT8 performance after QAT. ∆denotes the change in mean accuracy
+from FP32 (percentage points).
+Model
+Accuracy (%)
+Macro F1 (%)
+∆
+MobileNetV2 0.1×
+Baseline
+97.97 ±0.15
+98.05 ±0.18
++0.17
+30% pruned
+97.13 ±1.00
+97.28 ±0.92
+−0.10
+50% pruned
+96.20 ±0.20
+96.31 ±0.15
++0.07
+60% pruned
+93.63 ±0.55
+93.92 ±0.58
++0.03
+70% pruned
+87.27 ±2.97
+87.52 ±2.96
+−0.33
+75% pruned
+81.87 ±2.85
+82.27 ±3.10
+−0.70
+90% pruned
+60.53 ±7.26
+59.13 ±8.43
+−1.47
+NanoNet
+Baseline
+89.70 ±3.41
+90.22 ±3.27
+−3.10
+10% pruned
+89.20 ±2.36
+89.47 ±2.29
+−0.03
+25% pruned
+75.70 ±2.52
+76.12 ±2.26
++0.03
+the potential of NanoNet for future resource-constrained edge-AI implementa-
+tions.
+Memory and Model Storage. The following provides a deployment-oriented
+analysis of the selected INT8 models. The baseline NanoNet requires only
+27.7 KB of model storage after INT8 conversion, while the 10%-pruned NanoNet
+requires 27.6 KB. In comparison, the 70%- and 60%-pruned MobileNetV2 models
+require 81.4 KB and 103.0 KB, respectively.
+The runtime activation memory exhibits a different behavior. NanoNet re-
+quires 394.6 KB of peak Tensor Arena memory in the baseline configuration
+and 382.4 KB after 10% pruning, compared with 333.4 KB for the selected
+MobileNetV2 configurations. This result highlights an important distinction be-
+tween persistent model storage and runtime activation memory: reducing pa-
+rameter count and model-file size does not necessarily minimize peak activation
+memory.
+Although these measurements are not obtained on a physical edge device,
+the extremely small computational footprint and model-storage requirements
+demonstrate that NanoNet has strong potential for future implementation on
+highly constrained edge-AI platforms.
+4.3
+Analysis of Resource-Accuracy Trade-offs
+Pruning-Ratio
+Analysis.
+MobileNetV2 maintains relatively high accu-
+racy under moderate pruning but degrades rapidly under aggressive pruning.
+NanoNet is more sensitive to additional pruning: declining from 92.80% baseline
+accuracy to 89.23% and 75.67% mean accuracy at 10% and 25% pruning. This
+behavior indicates that the architecture-first design leaves limited redundancy
+for further structural removal.
+
+
+12
+L.-T. Nguyen et al.
+Compression Pipeline Analysis. The compression stages address comple-
+mentary resource constraints. Structured pruning reduces channel capacity and
+consequently lowers parameter count and computational cost, while knowledge
+distillation (KD) provides supervisory information during post-pruning fine-
+tuning. INT8 quantization-aware training (QAT) subsequently adapts the com-
+pact FP32 models to low-precision inference and enables a smaller integer rep-
+resentation.
+For NanoNet, additional pruning reduces the computational cost from 10.50
+MFLOPs to 7.85 and 3.60 MFLOPs at 10% and 25% nominal pruning ratios,
+respectively. However, mean accuracy decreases from 92.80% to 89.23% and
+75.67%, indicating that the compact baseline contains limited redundancy and
+is sensitive to further structural reduction. After QAT, the baseline NanoNet
+experiences a 3.10% accuracy reduction (to 89.70%), whereas the 10%- and 25%-
+pruned models remain virtually unchanged at 89.20% and 75.70%, respectively.
+These results highlight the complementary roles of the compression stages
+while also revealing the limitations of aggressive compression for an already
+compact architecture. Since the current experiments do not include a separate
+no-KD ablation, the individual contribution of KD cannot be isolated. Neverthe-
+less, the complete pipeline produces highly compact models, with the baseline
+NanoNet requiring only 27.7 KB of INT8 model storage.
+Resource-Budget Analysis. The evaluated models span computational bud-
+gets from 62.96 MFLOPs for the original MobileNetV2 0.1× down to 3.60
+MFLOPs for the most aggressively compressed configurations. The comparison
+near the 11-MFLOP regime is particularly informative: NanoNet achieves 92.80%
+accuracy with 8,132 parameters (10.50 MFLOPs), whereas 70%-pruned Mo-
+bileNetV2 achieves 87.60% accuracy with 20,449 parameters (11.64 MFLOPs).
+Thus, NanoNet provides a 5.20-percentage-point accuracy improvement while
+using 60.2% fewer parameters and 9.8% less computation.
+NanoNet’s advantage is specific to the evaluated low-resource regime: the
+larger uncompressed MobileNetV2 remains more accurate. These observations
+support architecture-first reduction under stringent budgets, but do not estab-
+lish a universal advantage over all alternatives. A scratch-trained, matched-cost
+baseline and direct hardware measurements remain necessary to strengthen the
+deployment comparison.
+4.4
+Limitations
+Despite its compact design, NanoNet has four main limitations. First, evaluation
+on a single benchmark does not establish cross-dataset generalization. Second,
+the experiments use 2D MRI images rather than volumetric 3D data. Third, the
+small architectural capacity leaves limited redundancy, making further pruning
+highly sensitive. Finally, we do not evaluate NanoNet on physical ARM, mobile,
+or embedded hardware; thus, latency, throughput, power, and energy measure-
+ments remain future work.
+
+
+Ultra-Lightweight Network for MRI Brain Tumor Classification
+13
+5
+Conclusion
+We presented NanoNet, an ultra-lightweight CNN for resource-constrained MRI
+brain tumor classification. Its architecture-first design achieves 92.80% accu-
+racy and 92.97% macro F1 with 8,132 parameters and 10.498 MFLOPs. Across
+three compression seeds, 70%-pruned MobileNetV2 achieves 87.60% accuracy
+at a higher mean cost of 11.637 MFLOPs. NanoNet therefore provides 5.20 per-
+centage points higher mean accuracy with 60.2% fewer parameters and 9.8% less
+computation. Converted INT8 NanoNet achieves 89.70% accuracy and 90.22%
+macro F1. These repeated runs quantify compression/QAT variability for fixed
+pretrained baselines. Earlier single-run TensorFlow Lite storage measurements
+further motivate deployment, while independent baseline retraining, matched-
+cost comparisons, physical edge-device evaluation, and extension to volumetric
+MRI remain future work.
+Acknowledgments. This research is funded by Vietnam National University - Ho
+Chi Minh City (VNU-HCM) under Grant Number A2025-18-04.
+References
+1. Beyer, L., Zhai, X., Royer, A., Markeeva, L., Anil, R., Kolesnikov, A.: Knowledge
+distillation: A good teacher is patient and consistent. In: Proc. CVPR. pp. 10915–
+10924. IEEE (2022)
+2. Cheng, J., Huang, W., Cao, S., Yang, R., Yang, W., Yun, Z., Wang, Z., Feng, Q.:
+Enhanced performance of brain tumor classification via tumor region augmentation
+and partition. PloS one 10(10), e0140381 (2015)
+3. Deepak, S., Ameer, P.: Brain tumor classification using deep cnn features via trans-
+fer learning. Computers in biology and medicine 111, 103345 (2019)
+4. Fang, G., Ma, X., Song, M., Mi, M.B., Wang, X.: Depgraph: Towards any structural
+pruning. In: Proc. CVPR. pp. 16091–16101. IEEE (2023)
+5. Fateh, A., Rezvani, Y., Moayedi, S., Rezvani, S., Fateh, F., Fateh, M., Abolghasemi,
+V.: Brisc: Annotated dataset for brain tumor segmentation and classification. Sci-
+entific Data 13(1) (Feb 2026). https://doi.org/10.1038/s41597-026-06753-y
+6. Han, K., Wang, Y., Tian, Q., Guo, J., Xu, C., Xu, C.: Ghostnet: More features
+from cheap operations. In: Proc. CVPR. pp. 1577–1586. ieee (2020)
+7. Han, S., Mao, H., Dally, W.J.: Deep compression: Compressing deep neural net-
+works with pruning, trained quantization and huffman coding. arXiv preprint
+arXiv:1510.00149 (2015)
+8. He, Y., Xiao, L.: Structured pruning for deep convolutional neural networks: A sur-
+vey. IEEE transactions on pattern analysis and machine intelligence 46(5), 2900–
+2919 (2023)
+9. Hinton, G., Vinyals, O., Dean, J.: Distilling the knowledge in a neural network.
+arXiv preprint arXiv:1503.02531 (2015)
+10. Howard, A., Sandler, M., Chu, G., Chen, L.C., Chen, B., Tan, M., Wang, W., Zhu,
+Y., Pang, R., Vasudevan, V., et al.: Searching for mobilenetv3. In: Proc. ICCV.
+pp. 1314–1324 (2019)
+11. Howard, A.G., Zhu, M., Chen, B., Kalenichenko, D., Wang, W., Weyand, T., An-
+dreetto, M., Adam, H.: Mobilenets: Efficient convolutional neural networks for
+mobile vision applications. arXiv preprint arXiv:1704.04861 (2017)
+
+
+14
+L.-T. Nguyen et al.
+12. Jacob, B., Kligys, S., Chen, B., Zhu, M., Tang, M., Howard, A., Adam, H.,
+Kalenichenko, D.: Quantization and training of neural networks for efficient integer-
+arithmetic-only inference. In: Proc. CVPR. pp. 2704–2713. IEEE (2018)
+13. Li, H., Kadav, A., Durdanovic, I., Samet, H., Graf, H.P.: Pruning filters for efficient
+convnets. arXiv preprint arXiv:1608.08710 (2016)
+14. Lin, J., Chen, W.M., Lin, Y., Gan, C., Han, S., et al.: Mcunet: Tiny deep learning
+on iot devices. Advances in neural information processing systems 33, 11711–11722
+(2020)
+15. Liu, Z., Li, J., Shen, Z., Huang, G., Yan, S., Zhang, C.: Learning efficient convo-
+lutional networks through network slimming. In: Proc. ICCV. pp. 2755–2763. Ieee
+(2017)
+16. Luo, J.H., Wu, J., Lin, W.: Thinet: A filter level pruning method for deep neural
+network compression. In: Proc. ICCV. pp. 5068–5076. IEEE (2017)
+17. Reza, A.W., Hossain, M.S., Wardiful, M.A., Farzana, M., Ahmad, S., Alam, F.,
+Nandi, R.N., Siddique, N.: A cnn-based strategy to classify mri-based brain tumors
+using deep convolutional network. Applied Sciences 13(1), 312 (2022)
+18. Sandler, M., Howard, A., Zhu, M., Zhmoginov, A., Chen, L.C.: Mobilenetv2: In-
+verted residuals and linear bottlenecks. In: Proc. CVPR. pp. 4510–4520. Ieee (2018)
+19. Wang, K., Liu, Z., Lin, Y., Lin, J., Han, S.: Haq: Hardware-aware automated
+quantization with mixed precision. In: Proc. CVPR. pp. 8604–8612. IEEE (2019)
+20. Yang, T.J., Howard, A., Chen, B., Zhang, X., Go, A., Sandler, M., Sze, V., Adam,
+H.: Netadapt: Platform-aware neural network adaptation for mobile applications.
+In: Proc. ECCV. pp. 289–304. Springer (2018)
+21. Zhang, X., Zhou, X., Lin, M., Sun, J.: Shufflenet: An extremely efficient convolu-
+tional neural network for mobile devices. In: Proc. CVPR. pp. 6848–6856. IEEE
+(2018)
+22. Zhou, Z., Chen, X., Li, E., Zeng, L., Luo, K., Zhang, J.: Edge intelligence: Paving
+the last mile of artificial intelligence with edge computing. Proceedings of the IEEE
+107(8), 1738–1762 (2019)
