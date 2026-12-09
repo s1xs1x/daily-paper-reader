@@ -1,0 +1,4493 @@
+2026-11-30
+Native Compressed Attention: Trainable Attention
+with Non-Uniform KV Compression
+Yaosheng Fu
+NVIDIA
+Abstract: As agentic workloads demand ever longer contexts, the KV cache has become a major bottleneck
+in serving, since its memory limits how many requests a GPU can serve and how many earlier prompts stay
+cached for reuse. Training-free KV compression shrinks the KV cache of an existing model without adapting
+the model to it, while DeepSeek’s Compressed Sparse Attention was introduced in models pretrained with
+compressed attention. We introduce Native Compressed Attention (NCA), a trainable attention mechanism
+that enables existing models, through short fine-tuning, to attend over a chunkwise-compressed KV cache
+in both prefill and decode. Based on the observation that a small subset of KV tokens and attention heads
+carries most of the measured importance, NCA adopts non-uniform compression in two ways. Across tokens,
+a learned scorer retains the important tokens of each chunk individually as anchors and merges the remainder
+into block summaries. Across attention heads, each head receives its own anchor budget according to its
+measured sensitivity to compression. We apply NCA to three 4B models, Qwen3-4B-Instruct-2507 (full
+attention), Qwen3.5-4B (hybrid with Gated DeltaNet) and Nemotron-3-Nano-4B (hybrid with Mamba2), with
+2,000 training steps and 0.2–1.4% extra parameters each. On average across long-context and long-reasoning
+benchmarks, NCA achieves scores comparable to the uncompressed model at 4–8× compression on all
+three models, while substantially outperforming existing KV compression methods in most settings. On
+Qwen3.5-4B with 4× compression, measured prefill and decode timings yield an estimated throughput gain
+of up to 3.5× under static batching, combining faster attention with a larger batch in memory.
+1.0
+1.5
+2.0
+2.5
+3.0
+Time to first token (s)
+(a) Long context (up to 64K tokens)
+0
+20
+40
+60
+80
+Average score
+1.4× faster than uncompressed
+off scale
+6.8 s
+6.8 s
+6.8 s
+66 s
+44 s
+34 s
+7
+8
+9
+10
+11
+Decode time per step (ms)
+(b) Long reasoning (up to 64K tokens)
+0
+20
+40
+60
+80
+1.3× faster than uncompressed
+NCA
+SnapKV
+KVzip
+FastKVzip
+Attention Matching
+Random Attention
+TriAttention
+R-KV
+Uncompressed
+4×
+8×
+16×
+Figure 1 | NCA improves the accuracy–speed trade-off among the evaluated KV compression
+methods. We compare NCA against existing KV compression methods (a) on long-context benchmarks, by
+average score and time to first token for a 64K-token prompt, and (b) on long-reasoning benchmarks, by
+average score and decode time per step at 64K generated tokens after a 1K-token prompt, on Qwen3.5-4B at
+batch 4 on a single H100. At every ratio from 4× to 16×, NCA is the fastest and most accurate compressed
+method among those evaluated.
+1. Introduction
+The demand for longer contexts keeps growing, especially in the agentic era, where multi-turn agents accumulate
+tool results and their own reasoning across turns [1, 2, 3, 4]. Since full-attention layers store a key and value
+for every context token in the key–value (KV) cache, the GPU memory that the KV cache occupies has
+become a major bottleneck in serving. It limits how many requests a GPU can serve at once and how many
+Corresponding author: Yaosheng Fu (yfu@nvidia.com)
+© 2026 NVIDIA. All rights reserved.
+arXiv:2612.00550v1  [cs.CL]  30 Nov 2026
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+KV caches of earlier prompts can be kept for prompt caching. Smaller caches let more earlier prompts and
+turns remain on the GPU for reuse, reducing transfers from offloaded caches or recomputation. A larger KV
+cache also slows dense decoding, since each query reads the full cache. Reducing the size of the KV cache per
+token therefore improves serving capacity, GPU-resident cache reuse and decode speed.
+Compressed attention, such as Compressed Sparse Attention (CSA) in DeepSeek-V4 and CSA2 in DeepSeek-
+V4.1 [5, 6], alleviates this bottleneck by storing far fewer KV entries. These mechanisms were introduced
+in models pretrained with compressed attention. Sparse attention [7, 8, 9] reduces the attention reads of
+each query, but it still stores every KV entry and often also requires training from scratch. Training-free KV
+compression [10, 11, 12, 13, 14, 15, 16, 17] applies directly to existing models and shrinks the KV cache, but it
+changes what the model reads without adapting the model to it. We find that this mismatch costs the most on
+hybrid-attention models, whose few attention layers handle most of the long-range retrieval. Moreover, most
+training-free methods compress either the prompt or the generated tokens, but not both, whereas a multi-turn
+agent grows its KV cache in both phases. Among trained methods, Dynamic Memory Compression [18] and
+Dynamic Memory Sparsification [19] do apply to existing models, but they decide for each token whether to
+merge or evict it, so the size of the KV cache depends on these decisions and is not known in advance.
+We propose Native Compressed Attention (NCA), a trainable attention mechanism that enables existing
+models, through short fine-tuning, to attend over a chunkwise-compressed KV cache in both prefill and decode.
+NCA is native in the sense that compression is part of the model, learned during fine-tuning and applied
+in the same way in prefill and decode, so the model is fine-tuned on the same kind of KV cache it reads
+at inference. Its KV cache has the same three parts as the attention of Native Sparse Attention (NSA) [7],
+namely compressed summaries, selected tokens and a recent window. NSA uses them to choose what each
+query reads from a full KV cache, whereas NCA uses them to choose what the KV cache stores, so memory
+shrinks together with the attention computation. Unlike compressed attention adopted during pretraining,
+NCA applies to models that are already trained with full or hybrid attention.
+Two observations on existing models determine how the KV cache is compressed in NCA. A select few
+attention heads account for the majority of the measured cost of compression, and within a chunk, a small
+subset of the tokens carries a disproportionate share of the importance. Rather than merging all tokens
+uniformly like DeepSeek CSA, NCA therefore allocates its KV cache non-uniformly. Within each chunk, a
+learned scorer retains important tokens individually as anchors and merges the remaining tokens into block
+summaries, and each attention head receives an anchor budget calibrated to its sensitivity to compression.
+These fixed budgets bound the compressed cache size in advance, enabling static buffer allocation, memory
+savings and faster prefill and decode.
+We apply NCA to three 4B models, Qwen3-4B-Instruct-2507 (full attention), Qwen3.5-4B (hybrid with
+Gated DeltaNet) and Nemotron-3-Nano-4B (hybrid with Mamba2), with 2,000 training steps each and
+only 0.2–1.4% added parameters. On average across long-context and long-reasoning benchmarks, NCA
+achieves scores comparable to the uncompressed model at 4–8× compression on all three models. At the same
+compression ratio, it substantially outperforms existing KV compression methods in most settings. It also
+outperforms a DeepSeek CSA-style uniform merging variant trained with the same recipe, by a margin that
+grows with the compression ratio. On Qwen3.5-4B with 4× compression, measured prefill and decode timings
+yield an estimated throughput gain of up to 3.5× under static batching, combining faster attention with a
+larger batch in memory. Figure 1 shows an improved accuracy–speed trade-off among the evaluated methods.
+2. Rethinking KV Compression for Existing Models
+In this section, we examine training-free KV compression on existing models. We first ask whether compressing
+a single phase is enough for multi-turn agents. We then use KVzip [11], one of the state-of-the-art methods,
+to study how compression without training affects full-attention and hybrid-attention models, and what a
+compressed cache should keep.
+2.1. Compressing a single phase is not enough
+Prompt compression [10, 11] shrinks the cache after prefill but keeps every generated token, whereas decode
+compression [13, 14, 15] evicts tokens only during decoding, so the prompt is always prefilled in full. A
+multi-turn agent does not fit either setting. Each turn reads new input and then generates reasoning and an
+2
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+1
+10
+20
+30
+40
+47
+Turn
+0
+10
+20
+30
+40
+50
+60
+70
+80
+KV cache (k tokens)
+generated:
+51% of
+the cache
+input (prefill)
+generated (decode)
+(a)
+0
+0.5
+1
+Relative layer depth
+RULER
+−25
+−20
+−15
+−10
+−5
+0
+Δ accuracy vs. uncompressed
+L15
+0
+0.5
+1
+Relative layer depth
+HELMET recall + RAG
+L15
+L19
+L27
+Qwen3-4B-Instruct-2507 (36 attn. layers), one at a time
+Qwen3.5-4B (8 attn. layers), one at a time
+Qwen3-4B-Instruct-2507, all 36 layers at once
+Qwen3.5-4B, all 8 layers at once
+(b)
+Figure 2 | (a) An agent’s cache grows in both phases. Cumulative input and generated tokens after
+each turn of a median-length reasoning-agent session from Open-SWE-Traces. (b) Compressing one or all
+layers: full attention vs. hybrid. Accuracy change when one attention layer is compressed 4× by KVzip,
+against the layer’s relative depth, on RULER at 64K (left) and HELMET recall and RAG (right). The dashed
+lines show all attention layers of a model compressed at once, each keeping the same fraction of its cache.
+action, and all of it becomes part of the next turn’s prompt. Figure 2a plots a typical session from public
+agent logs [20], in which both kinds of tokens grow at every turn. Keeping the cache compressed throughout a
+session therefore requires compressing in both prefill and decode.
+2.2. Compressing without training hurts hybrid-attention models
+Hybrid-attention models replace most attention layers with layers that keep a fixed-size state, such as
+Mamba2 [21] or Gated DeltaNet [22], so only a few attention layers handle long-range retrieval. Training-free
+compression changes what these layers read without adapting the model to it, and in a hybrid-attention model
+the resulting error is concentrated in a few layers instead of being spread across many. We confirm this in
+Figure 2b by applying KVzip to one attention layer at a time while the other layers stay uncompressed. For
+reference, we also compress all layers at once, with every layer keeping the same fraction of its cache. On
+Qwen3-4B-Instruct-2507 with full attention, no single layer stands out, and even compressing all 36 layers at
+once costs less than 3 points on either benchmark. On Qwen3.5-4B with hybrid attention, compressing one
+layer alone costs up to 3 points on RULER and 11 points on the recall and retrieval-augmented generation
+(RAG) tasks of HELMET, and compressing all eight attention layers at once costs 12 and 26 points on RULER
+and HELMET (recall and RAG), respectively. The full benchmark results in Section 4.2.1 show the same
+pattern, and training the model on the compressed cache removes this mismatch.
+2.3. What a compressed cache should keep
+If the model is trained on a compressed cache, the remaining question is how to spend its memory. Figure 3
+shows that compression does not affect all heads and tokens equally. Across heads, we measure importance
+as the positive part of the change in negative log-likelihood (NLL) when a head loses its anchors, using the
+calibration proxy of Section 3.3. The proxy rescales anchor quotas across heads to preserve the total budget;
+negative costs are clipped to zero only for this concentration plot. On both Qwen3-4B-Instruct-2507 and
+Qwen3.5-4B, the top 10% of heads hold 60–67% of the importance, while most heads have almost none. Across
+tokens, we score importance with KVzip, which rates each token by the maximum attention it receives when
+the model repeats the context. Within a chunk, the top quarter of the tokens holds 55–65% of the importance.
+PyramidKV [23] and Ada-KV [24] report similar findings. A uniform budget therefore spends memory on
+heads and tokens that need little of it, while uniform merging averages the few important tokens with the rest.
+These findings suggest three design principles. A desirable compression method for existing models would
+(1) compress both prefill and decode, so that the whole cache stays compressed over long generations and
+3
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+0
+10%
+25%
+50%
+75%
+100%
+Share of attention heads, most important first
+0
+25%
+50%
+75%
+100%
+Share of the heads' importance
+all heads equally important
+the top 10% of heads hold
+Qwen3-4B-Instruct-2507 (288 heads): 67%
+Qwen3.5-4B (32 heads): 60%
+(a)
+0
+1/8
+1/4
+1/2
+3/4
+1
+Share of a chunk's tokens, most important first
+0
+25%
+50%
+75%
+100%
+Share of the chunk's importance
+all tokens equally important
+the top 1/4 of tokens hold
+Qwen3-4B-Instruct-2507: 65%
+Qwen3.5-4B: 55%
+(b)
+Figure 3 | Importance is concentrated in a few heads and tokens. (a) Share of the attention heads’
+importance held by the most important heads, where a head’s importance is the positive part of its estimated
+negative log-likelihood (NLL) cost at anchor share 0 under the globally rescaled calibration proxy. (b) Share
+of a chunk’s KVzip importance held by its most important tokens, averaged over chunks and heads, with the
+range over layers shaded. On the dashed diagonals, all heads or all tokens would count equally.
+multi-turn sessions, (2) train the model on the compressed cache, since training-free compression is costly
+on hybrid-attention models, and (3) allocate memory non-uniformly, keeping the few important tokens as
+individual entries and giving larger budgets to sensitive heads.
+3. Native Compressed Attention
+NCA follows the three design principles of Section 2. Each attention layer reads a chunkwise-compressed
+KV cache. A learned scorer keeps the important tokens of each chunk as individual anchors, the remaining
+tokens are merged into summaries, and each head has a budget calibrated to its sensitivity. The same rule
+compresses the cache in prefill and decode, so the cache stays consistently compressed across both phases, even
+in multi-turn sessions. Since the per-head budgets are fixed, the cache capacity can be determined in advance,
+which lets decode run on static buffers. For a given compression ratio, an existing model can be equipped
+with NCA through two short training stages. A warm-up stage trains only NCA’s new parameters with the
+original model frozen, and a compressed-training stage then adapts the whole model to the compressed cache.
+3.1. Overview
+As illustrated in Figure 4, NCA partitions the sequence into chunks of 𝐶tokens and compresses each chunk
+once it is complete. For every compressed chunk and attention head ℎ, a learned scorer with a two-layer MLP
+selects 𝑎ℎtokens whose keys and values are retained individually as anchors. Under grouped-query attention,
+the query heads that share a key–value head also share its compressed cache, so an attention head here means
+one key–value head together with its query heads. The chunk is further divided into blocks of 𝐵tokens, and
+the remaining tokens of each block are merged into a single summary token. A summary token consists of a
+key and a value and has no query or hidden state of its own. Let 𝛼be the nominal compression ratio (𝛼=4
+for 4× compression), with a budget of 𝐶/𝛼entries per head on average for each compressed chunk, counting
+both anchors and summary tokens. Head ℎhas an anchor budget 𝑎ℎ= round(𝑠ℎ𝐶/𝛼) per chunk, where its
+share 𝑠ℎis its number of anchors relative to this budget. A share of 0 keeps no anchors, and a share of 𝛼
+keeps the whole chunk as anchors, in which case no summary tokens are generated. In addition, a recent
+window of up to 𝑊tokens before the current one is always read uncompressed, and the first 𝑛𝑠tokens are
+retained as attention sinks [25].
+For a query at position 𝑡, each head reads its own compressed cache: the sinks, the anchors and summary
+tokens of earlier chunks, and the uncompressed recent window. From here on, we write the equations for one
+attention head and omit its index ℎ, except in the per-head quantities 𝑎ℎand 𝑠ℎ. Throughout, 𝑡denotes the
+position of a query and 𝑖a token in its cache. Let 𝐾𝑡and 𝑉𝑡stack the keys and values of the entries that the
+4
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+ki, h, vi, h
+chunk 1
+chunk 2
+recent window
+block 1
+block 2
+block 1
+block 2
+chunk 1
+chunk 2
+top scores per chunk
+sink token
+anchor token
+merged token
+summary token
+recent token
+Attention head 1
+2 anchors per chunk
+ot, 1
+Attention head 2
+no anchors
+ot, 2
+Attention head 3
+whole chunk kept
+ot, 3
+Anchor selection
+Block merging
+Recent window
+MLP scorer
+Merge
+Merge
+Merge
+Merge
+qt, 1
+softmax
+qt, 2
+softmax
+qt, 3
+softmax
+Figure 4 | NCA architecture. For each attention head, an MLP scorer keeps the highest-scoring tokens of
+each chunk as anchors, and the remaining tokens of each block are merged into one summary token. The sinks
+and the recent window stay uncompressed. Heads keep different numbers of anchors, so their caches differ in
+size, and each head ℎattends to its own cache with its own query 𝑞𝑡,ℎ, as in Equation (1). The example uses
+𝐶=𝑊=8, 𝐵=4 and one sink.
+head reads. All of them share one softmax,
+𝑜𝑡= softmax
+(︁𝑞𝑡𝐾⊤
+𝑡
+√
+𝑑
++ 𝛽𝑡
+)︁
+𝑉𝑡,
+(1)
+where 𝑞𝑡and 𝑜𝑡are the head’s query and output at position 𝑡, 𝑑is the head dimension, and 𝛽𝑡holds the
+bias of each entry, which is zero except for summary tokens, whose bias is given in Equation (3). An anchor
+becomes visible once its token has left the recent window, and a summary token once its whole block has left.
+The shares are constrained so that the heads meet the nominal budget of 𝐶/𝛼entries per chunk on
+average, as detailed in Appendix B. Blocks without remaining tokens need no summary, so the number of valid
+compressed entries can be below this budget. The sinks and the recent window are not counted in it. They
+add about 𝑛𝑠+ 𝑊entries per head, a small constant overhead that does not grow with the sequence length.
+3.2. Algorithm
+Anchor selection.
+Anchors keep a separate key and value for each of the few tokens that later queries
+need individually. The MLP scorer projects the layer input 𝑥𝑖of each token 𝑖to one score 𝑧𝑖per head. In
+each compressed chunk, head ℎkeeps up to 𝑎ℎof the highest-scoring non-sink tokens as anchors. Because
+the selection does not depend on any query, a chunk’s anchors are fixed once it is compressed and are never
+evicted afterwards.
+Summary tokens.
+Summary tokens keep a coarse record of all other tokens, so every token still contributes
+to an entry of the cache. Each chunk is divided into 𝐶/𝐵blocks of 𝐵consecutive tokens, so that each
+summary token covers a short contiguous span. Let ℛ𝑗be the tokens of block 𝑗that are neither anchors nor
+sinks. They are merged into one summary token, which we denote by 𝜎, with weights derived from the same
+5
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+scores 𝑧𝑖that select the anchors:
+𝑤𝑖= softmax
+𝑖∈ℛ𝑗
+(︀
+𝑔𝑧𝑖+ 𝜋𝑖
+)︀
+,
+𝑘𝜎=
+∑︁
+𝑖∈ℛ𝑗
+𝑤𝑖𝑘𝑖,
+𝑣𝜎=
+∑︁
+𝑖∈ℛ𝑗
+𝑤𝑖𝑣𝑖,
+(2)
+where 𝑘𝑖and 𝑣𝑖are the key and value of token 𝑖, 𝑔is a learned scale, and 𝜋𝑖is a learned bias for the position
+of token 𝑖within its block. The merged key then receives the model’s own key normalization and position
+encoding, where the model has them, as described in Appendix A. The bias of the summary token 𝜎in
+Equation (1) is
+𝛽𝜎= ln |ℛ𝑗| + 𝑏𝜎,
+(3)
+where ln |ℛ𝑗| lets one summary stand in for the attention weight of the |ℛ𝑗| tokens it replaces, and 𝑏𝜎is
+a fixed negative offset plus a small learned term. The negative offset gives the summary tokens a minimal
+softmax weight at initialization, when the learned term is zero, so that the model learns to rely on them
+gradually. If every token of a block is an anchor or a sink, ℛ𝑗is empty and the block has no summary token.
+Recent window and compression schedule.
+The recent window gives every query an exact view of its
+local context. With 𝑊=𝐶, a chunk becomes complete and is compressed just before its first token leaves the
+recent window, and it is not compressed again afterwards. All tokens inside the window are therefore read
+uncompressed, and all tokens beyond it have already been compressed. The one exception is the block that
+is crossing the edge of the window. Its merged tokens that have already left the window are not read until
+the last token of the block has left and the summary token becomes visible, which takes at most 𝐵−1 steps.
+Training, prefill and decode all follow this schedule, so every query at inference reads the same kind of cache
+the model was trained on.
+K/V LoRAs.
+The original model’s keys and values were not trained to be read as anchors or merged into
+summaries. We therefore add two LoRAs [26] to the projection weights that map the layer input to keys and
+values, one applied to anchors and the other to merged tokens. All other tokens, namely the sinks and the
+tokens in the recent window, keep the model’s original keys and values. As is standard, both LoRAs are zero
+at initialization, so training starts from the original model’s keys and values.
+Kernel implementation.
+We implement Equation (1) as fused Triton [27] kernels that scan the three
+parts of a head’s cache, namely the anchors, the summary tokens with their bias and the recent window,
+directly from their separate buffers in one online softmax [28]. Prefill and training share the same forward
+kernel for all queries of a sequence, and training adds backward kernels. Decode uses a separate kernel for the
+single new query of each sequence. Each kernel covers all heads of a layer in one launch, where each head
+scans only its own entries, so a head with a smaller budget reads fewer keys. The compression itself, namely
+the scorer, the LoRAs, the anchor selection and the merging, runs as standard PyTorch operations. Fusing
+these operations into a kernel as well could further reduce the compression time, which we do not pursue in
+this paper because this cost is already small at long contexts. Appendix A gives the pseudocode.
+3.3. Per-head budgets
+Each attention head ℎhas its own share 𝑠ℎ, so that the heads that compression hurts most keep more
+anchors and the other heads keep fewer, at the same average budget. The shares are computed once for
+each compression ratio, on the original model before any training, and stay fixed afterwards. The calibration
+follows the head-budget calibration of Attention Matching [12], which we adapt to anchors and summary
+tokens. The calibration process contains two steps: First, for each head, we vary its share with the other
+shares fixed at 1, rescale the resulting anchor quotas to a common total budget, and measure the change in
+NLL of the original model’s own answers to questions about long documents. This gives an estimated cost for
+every share of that head. Second, a swap search assigns one share to each head so that the sum of these costs
+is smallest while the mean share meets the budget, with the full procedure given in Appendix B.
+The resulting shares in Figure 5 are far from uniform. At 4× compression, the calibration assigns a share
+of 0 to 44–50% of the attention heads of the hybrid-attention models, compared with 9% on Qwen3-4B-
+Instruct-2507. These heads rely only on summary tokens and the recent window, while a few heads keep
+every token. Most of the budget goes to the middle and later attention layers, and on Qwen3.5-4B the first
+and last attention layers receive no anchors at all. Heads with share 0 resemble the streaming heads of
+DuoAttention [29], except that they still read summaries of the entire history.
+6
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+0
+5
+10
+15
+20
+25
+30
+35
+Layer
+(a) Qwen3-4B-Instruct-2507
+0
+1
+2
+3
+4
+5
+6
+7
+Attention head
+3 7 11 15 19 23 27 31
+Layer
+(b) Qwen3.5-4B
+0
+1
+2
+3
+12
+17
+24
+32
+Layer
+(c) Nemotron-3-Nano-4B
+0
+1
+2
+3
+4
+5
+6
+7
+0 (none)
+.25
+.5
+.75
+1
+1.5
+2
+3
+4 (all)
+Head share sh
+Figure 5 | Per-head budgets at 4× compression. Share 𝑠ℎof every attention head in every attention
+layer. A head with share 0 reads only summary tokens and the recent window, and a head with share 𝛼=4
+keeps the whole chunk. The calibration assigns a share of 0 to 44–50% of the heads of the hybrid-attention
+models, compared with 9% on Qwen3-4B-Instruct-2507.
+3.4. Training
+NCA converts a pretrained model in two stages, analogous to the warm-up and sparse-training stages of
+DeepSeek Sparse Attention (DSA) [9]. Both stages distill from the original model, which reads its full KV
+cache. More details are given in Appendix C.
+Warm-up.
+We first use a warm-up stage to train the new NCA parameters, namely the scorer, the merging
+weights, the summary bias and the LoRAs. In this stage, the model already reads the compressed cache, and
+all of its original parameters are frozen. The training data are general pretraining text. A distillation loss [30]
+aligns the model’s prediction at every position 𝑡with that of the original model:
+ℒKD = 1
+𝑇
+𝑇
+∑︁
+𝑡=1
+𝐷KL
+(︀
+𝑝𝑡⃦⃦
+^𝑝𝑡
+)︀
+,
+(4)
+where 𝑝𝑡and ^𝑝𝑡are the next-token distributions of the original model and of the compressed model, and 𝑇is
+the sequence length. Since top-𝑘selection provides no gradient, this loss reaches the scorer only through the
+merging weights of Equation (2). A second loss therefore trains the scorer directly, by aligning its scores 𝑧𝑖
+with each token’s importance 𝑢𝑖on the original model, measured by KVzip+ [17], a variant of KVzip [11]:
+ℒS = 𝜏2 𝐷KL
+(︁
+softmax
+𝑖
+(︀
+log 𝑢𝑖/𝜏
+)︀⃦⃦⃦
+softmax
+𝑖
+(︀
+𝑧𝑖/𝜏
+)︀)︁
+,
+(5)
+where both softmaxes run over the tokens of a sequence, 𝜏is a temperature, the factor 𝜏2 keeps the gradient
+scale independent of 𝜏[30], and the loss is averaged over attention heads and layers. The warm-up minimizes
+ℒKD + ℒS. In our experiments, we use a learning rate of 10−3 and train for 1,000 steps, with each step
+consisting of 128 sequences of 16K tokens, for 2.1B tokens in total.
+Compressed training.
+Following the warm-up, we optimize all model parameters with a supervised
+fine-tuning (SFT) loss. This adapts the original model weights to the compressed cache while preserving the
+model’s instruction-following and reasoning abilities. All training data in this stage are SFT conversations, in
+which only the assistant’s responses are supervised. Most of them are general conversations and question
+answering over long documents, and a small share are synthetic long-context tasks. For reasoning models, the
+data additionally include reasoning traces. On the supervised tokens, the loss combines distillation from the
+original model with cross-entropy:
+ℒSFT = ℒKD + ℒCE,
+ℒKD =
+1
+|𝒴|
+∑︁
+𝑡∈𝒴
+𝐷KL
+(︀
+𝑝𝑡⃦⃦
+^𝑝𝑡
+)︀
+,
+ℒCE = −1
+|𝒴|
+∑︁
+𝑡∈𝒴
+log ^𝑝𝑡(𝑦𝑡),
+(6)
+where 𝒴is the set of positions that predict a token of an assistant response, including its reasoning trace if
+any, 𝑦𝑡is the target token at position 𝑡, and ℒCE is the standard next-token cross-entropy loss. Here ℒKD is
+the distillation loss of Equation (4) averaged over 𝒴instead of every position. We use a learning rate of 10−5
+and train for 1,000 steps, with each step consisting of 32 sequences of 64K tokens, for 2.1B tokens in total.
+7
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+4. Experiments
+We evaluate NCA along three dimensions: (1) accuracy on long-context and long-reasoning benchmarks,
+compared with the uncompressed models and existing KV compression methods under the same compression
+ratio, (2) efficiency, assessed by measured attention time and estimated throughput under static batching,
+and (3) an ablation study of its non-uniform compression against uniform compression variants.
+4.1. Experimental setup
+We apply NCA to the three 4B models in Table 1, which have different attention designs. Qwen3-4B-Instruct-
+2507 [31, 32] uses full attention in every layer, Qwen3.5-4B [33] interleaves full attention with Gated DeltaNet
+layers [22], and Nemotron-3-Nano-4B [34] places only four full-attention layers among Mamba2 layers [21].
+One configuration is shared by all models, with 1,024-token chunks, a 1,024-token recent window and 32-token
+blocks, and each model is trained separately at 4×, 8× and 16× compression, as detailed in Appendix C.
+Table 1 | Model configurations. Percentages are relative to the model’s parameters.
+Model
+Attention
+Layers
+(full attention)
+Query /
+attention heads
+Head
+dim
+NCA
+params
+Qwen3-4B-Instruct-2507
+Full
+36 (36)
+32 / 8
+128
+56.4M (1.40%)
+Qwen3.5-4B
+Hybrid with Gated DeltaNet
+32 (8)
+16 / 4
+256
+12.4M (0.30%)
+Nemotron-3-Nano-4B
+Hybrid with Mamba2
+42 (4)
+40 / 8
+128
+7.6M (0.19%)
+Long-context accuracy is measured on RULER [35], HELMET [36] and LongBench [37], and long reasoning
+on AIME 2024 and 2025 (reported together as AIME), MATH-500 [38, 39] and LiveCodeBench v6 (LCB) [40],
+both at up to 64K tokens. Qwen3-4B-Instruct-2507 has no thinking mode and is evaluated on long context
+only. We compare against seven existing KV compression methods under the same compression ratios as NCA.
+SnapKV [10], KVzip [11] and Attention Matching [12] compress the prompt on the long-context benchmarks
+following the query-agnostic protocol of KVzip, and Random Attention [15], TriAttention [14] and R-KV [13]
+compress during decoding on the long-reasoning benchmarks. FastKVzip [41] supports both settings and is
+evaluated on both. Appendices D and E give the evaluation and baseline settings.
+4.2. Accuracy
+We evaluate all methods at 4×, 8× and 16× compression. The baselines are applied to the original models,
+whereas NCA fine-tunes the model as part of the method. To separate the effect of this fine-tuning from
+that of compression, Appendix G compares NCA with the original models fine-tuned without compression.
+Appendix F gives the per-benchmark results.
+4.2.1. Long context
+In Figure 6a–c, NCA is the best compressed method at every ratio on all three models. At 4× compression,
+averaged over the three models and benchmarks, it scores 63.7, against 55.8 for the strongest baselines,
+KVzip and FastKVzip, and 61.8 for the uncompressed model. The baselines lose far more accuracy on the
+hybrid-attention models than on the full-attention model, where KVzip matches the uncompressed model at
+4× compression. On the hybrid-attention models, every baseline falls at least 5 points below the uncompressed
+model at 4× compression, whereas NCA matches or exceeds it.
+The gap between NCA and the baselines widens as the ratio grows. From 4× to 16×, NCA’s lead over the
+strongest baseline grows on all three models, for example from 1.7 to 13.0 points on Qwen3-4B-Instruct-2507.
+NCA itself loses little on this full-attention model, staying within 3 points of the uncompressed model at 16×
+compression. On the two hybrid-attention models, Qwen3.5-4B and Nemotron-3-Nano-4B, it loses about 8
+points, consistent with their few attention layers handling long-range retrieval.
+4.2.2. Long reasoning
+Figure 6d–e shows that NCA outperforms every baseline on Qwen3.5-4B and matches the best one on
+Nemotron-3-Nano-4B. At 4× compression, averaged over both models and three benchmarks, it scores 72.4,
+8
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+4×
+8×
+16×
+Compression ratio
+(a)
+0
+20
+40
+60
+80
+Long context average
+Long context
+Qwen3-4B-Instruct-2507
+4×
+8×
+16×
+Compression ratio
+(b)
+0
+20
+40
+60
+80
+Long context
+Qwen3.5-4B
+4×
+8×
+16×
+Compression ratio
+(c)
+0
+20
+40
+60
+80
+Long context
+Nemotron-3-Nano-4B
+4×
+8×
+16×
+Compression ratio
+(d)
+0
+20
+40
+60
+80
+Long reasoning average
+Long reasoning
+Qwen3.5-4B
+4×
+8×
+16×
+Compression ratio
+(e)
+0
+20
+40
+60
+80
+Long reasoning
+Nemotron-3-Nano-4B
+Uncompressed
+NCA
+SnapKV
+KVzip
+FastKVzip
+Attention Matching
+Random Attention
+TriAttention
+R-KV
+Figure 6 | Accuracy score vs. compression ratio. (a–c) Long context: average of RULER, HELMET and
+LongBench. (d–e) Long reasoning: average of AIME, MATH-500 and LiveCodeBench. Both settings use up
+to 64K tokens. NCA matches or surpasses all other compression methods in every panel. It also stays close
+to the uncompressed model at 4× and 8× compression. TriAttention requires rotary position embeddings
+(RoPE), which Nemotron-3-Nano-4B lacks.
+against 67.1 for the strongest baseline, Random Attention, and 70.2 for the uncompressed model.
+On Qwen3.5-4B, NCA scores above the uncompressed model at 4× and 8× compression and matches
+it at 16× compression, where Random Attention and TriAttention fall 14–17 points below it. R-KV and
+FastKVzip compress the whole cache, including the prompt, and score far below the other methods on this
+model. For R-KV, Appendix F traces this to the problem statement, most of which it evicts. NCA also
+compresses the whole cache, but avoids this loss because the model is fine-tuned on the compressed cache. On
+Nemotron-3-Nano-4B, Random Attention stays within about one point of NCA at every ratio, likely because
+the model has only four attention layers, so its reasoning depends little on which KV entries are kept.
+4.2.3. Contexts longer than in training
+Due to limited GPU resources and long-context training data, NCA is trained on sequences of up to 64K
+tokens. Its accuracy on longer contexts therefore depends on how well the scorer and the model weights
+generalize beyond the training length. In Table 2, NCA keeps its RULER accuracy at twice its training length
+and loses part of it at four times, whereas on HELMET its gap to the uncompressed model already widens at
+twice the training length. On Qwen3.5-4B, which supports 256K tokens, NCA stays within 1.0 point of the
+uncompressed model on RULER up to 128K. On HELMET, it is within 2 points at 32K and 64K and 4.5
+points lower at 128K. At 256K, RULER falls 5.1 points below the uncompressed model, with most of the loss
+on the hardest multi-key retrieval and QA tasks, as broken down in Appendix I. We expect that, by extending
+NCA’s training to sequences of up to 256K tokens with high-quality long-context SFT data, the accuracy gap
+beyond 64K can be reduced.
+Table 2 | Contexts longer than in training, on Qwen3.5-4B. NCA is trained at 4× compression on
+64K-token sequences. HELMET’s settings stop at 128K.
+RULER
+HELMET
+Method
+32K
+64K
+128K
+256K
+32K
+64K
+128K
+Uncompressed
+96.46
+96.31
+94.87
+94.33
+52.62
+51.83
+52.83
+NCA
+95.92
+95.35
+95.01
+89.26
+51.06
+50.06
+48.37
+4.3. Efficiency analysis
+We use Qwen3.5-4B for the efficiency analysis, since its hybrid attention resembles that of recent frontier
+models such as Kimi K3 [42], GLM-5.3-Flash [43] and Qwen3.8-Flash-Next [44]. All timings and memory
+9
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+32K
+64K
+128K
+256K
+Context length
+(a) Prefill
+10
+30
+100
+300
+1000
+Prefill time per sequence (ms)
+2.2×
+3.1×
+3.5×
+3.7×
+2.9×
+4.7×
+6.1×
+6.7×
+3.5×
+6.3×
+9.5×
+11.9×
+32K
+64K
+128K
+256K
+Context length
+(b) Decode
+0.05
+0.1
+0.2
+0.5
+1
+Decode step time (ms)
+2.4×
+2.9×
+3.2×
+3.7×
+3.7×
+4.6×
+5.6×
+6.8×
+5.2×
+6.7×
+9.1×
+11.9×
+Uncompressed
+NCA 4×
+NCA 8×
+NCA 16×
+Figure 7 | Attention time vs. context length on Qwen3.5-4B. Time of one attention layer at batch 4
+(log scale) for the uncompressed model and NCA, whose time includes its compression components (scorer,
+LoRAs, selection and summary tokens). Every head uses the ratio’s average budget. Labels give the speedup
+over the uncompressed model in (a) prefill and (b) decode, with compression cost amortized over the steps.
+measurements use a single H100. For a fair comparison, the uncompressed model and all baselines use NCA’s
+attention kernels on their own caches, and every method runs its decode step as a CUDA graph. Figure 8
+times NCA’s trained checkpoints with their per-head budgets, whereas Figure 7 gives every head the average
+budget.
+Attention.
+In Figure 7, the attention speedup grows with the context length and the compression ratio.
+We time one attention layer at batch 4, and NCA’s time includes its compression components. At 256K,
+prefill and decode reach nearly the same speedup: 3.7×, 6.7–6.8× and 11.9× at 4×, 8× and 16× compression,
+respectively. Attention over the compressed KV cache is as efficient per entry as full attention, and the gap to
+the nominal ratio comes from the compression overhead. In prefill, this overhead is relatively large at short
+contexts and shrinks as the context grows, because the compression itself grows linearly with the context
+length whereas attention over the compressed KV cache grows quadratically. In decode, compression runs
+only when a chunk is complete, so its overhead is amortized over all steps within a chunk and stays small.
+Throughput under static batching.
+To demonstrate the benefit of compressing consistently across prefill
+and decode, we estimate request throughput under static batching at 4× compression for requests with an
+equal number of prompt and generated tokens, from 16K each to 128K each. We combine measured prefill
+times with sampled decode timings using the calculation in Appendix D. SnapKV, KVzip and Attention
+Matching compress only the prompt. Random Attention, TriAttention and R-KV compress during decode,
+where the first two compress only the generated tokens and R-KV compresses the prompt as well. Only
+NCA and FastKVzip compress during both prefill and decode. In Figure 8, NCA has the highest request
+throughput at every length. At batch 4, its lead over the uncompressed model grows with length and reaches
+1.7× at 128K. At the largest tested batch that fits in memory, compressing both phases lets NCA hold up
+to 4× as many requests on one GPU as the uncompressed model. The estimated throughput reaches up
+to 3.5× the request throughput of the uncompressed model, and up to 1.5× that of the best baseline. The
+baselines that compress only the prompt or only the generated tokens leave the other half of each request’s
+cache uncompressed, so they fit at most 1.6× as many requests. FastKVzip and R-KV compress the whole
+cache and fit about as many requests as NCA. However, their decode step is slower for two reasons: (1) they
+evict every 128 steps, whereas NCA compresses once per 1,024-token chunk, and (2) each eviction processes
+the whole cache, whereas NCA compresses only within the latest completed chunk each time.
+4.4. Ablation: non-uniform vs. uniform compression
+NCA’s compression is non-uniform in two respects, matching the two kinds of concentration in Figure 3:
+across tokens, since important tokens remain individual anchors while the rest are merged, and across heads,
+since each head receives its own budget. We separate the two on Qwen3.5-4B with two variants, each trained
+through both stages with NCA’s data, steps and settings at each ratio: (1) uniform-budget NCA (uNCA),
+with every head at the average share, and (2) CSA-style merging (CSA), in which no head keeps anchors
+10
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+16K/16K
+32K/32K
+64K/64K
+128K/128K
+Input/output length
+(a) Batch 4
+0.6
+0.8
+1.0
+1.2
+1.4
+1.6
+1.8
+Estimated request throughput
+relative to uncompressed
+16K/16K
+32K/32K
+64K/64K
+128K/128K
+Input/output length
+(b) Largest tested batch that fits
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+3.0
+3.5
+Estimated request throughput
+relative to uncompressed
+Uncompressed
+NCA
+SnapKV
+KVzip
+Attention Matching
+FastKVzip
+Random Attention
+TriAttention
+R-KV
+Figure 8 | Estimated throughput under static batching on Qwen3.5-4B at 4× compression on a
+single H100, with equal numbers of prompt and generated tokens per request. Request throughput relative to
+the uncompressed model (dashed) at the same length, (a) at batch 4 and (b) at the largest tested batch that
+fits in memory. Estimates combine measured prefill and sampled decode timings (Appendix D).
+and every 𝐵= 𝛼tokens of a chunk are merged into one summary token, so every head keeps exactly 1/𝛼of
+each chunk. The learned weights and position bias of this variant resemble the original CSA, but it has no
+sparse indexer or cross-layer cache reuse, so it is not a full reproduction of DeepSeek’s CSA or CSA2.
+Table 3 | Non-uniform vs. uniform KV compression on Qwen3.5-4B. Best variant per ratio in bold.
+Compression ratio
+Variant
+RULER
+HELMET
+LongBench
+AIME
+MATH-500
+LCB
+Avg.
+4×
+NCA
+95.35
+50.06
+51.34
+67.92
+93.85
+50.50
+68.17
+uNCA
+92.31
+48.52
+51.79
+64.79
+93.75
+51.54
+67.12
+CSA
+89.00
+50.54
+51.96
+65.62
+93.15
+50.88
+66.86
+8×
+NCA
+91.05
+45.86
+50.60
+62.29
+93.15
+48.02
+65.16
+uNCA
+85.81
+42.13
+50.10
+62.71
+92.75
+46.64
+63.36
+CSA
+82.01
+44.56
+50.32
+59.38
+90.55
+44.60
+61.90
+16×
+NCA
+81.48
+39.08
+49.84
+58.54
+92.80
+43.83
+60.93
+uNCA
+78.60
+36.30
+49.83
+55.00
+89.00
+42.46
+58.53
+CSA
+77.02
+40.22
+49.40
+50.62
+88.30
+38.22
+57.30
+In Table 3, NCA scores higher than CSA on RULER and AIME at every ratio, and its lead on long
+reasoning grows with the ratio, while HELMET and LongBench stay within about one point. With anchors
+chosen in the same way, giving every head the same budget (uNCA) lowers RULER by 2.9–5.2 points and
+HELMET by 1.5–3.7 points across the three ratios, while LongBench stays within 0.5 points. On long
+reasoning, the uniform budget shows no clear gap at 4× and 8× compression but loses 1.4–3.8 points on every
+benchmark at 16× compression. Anchors with a uniform budget do not beat merging everywhere. uNCA
+outperforms CSA on RULER at every ratio but is 2.0–3.9 points lower on HELMET. This is likely because
+RULER asks for verbatim retrieval of a few tokens, which anchors keep individually. HELMET’s tasks instead
+draw on information spread over the whole context, which CSA’s summary tokens record more finely, as each
+covers only 𝛼tokens instead of a 32-token block. Per-head budgets recover the loss on HELMET, and with
+both parts NCA is close to or ahead of CSA on every benchmark and ratio. In addition, recent work [45] shows
+that fixed-stride compression such as CSA exposes periodic weak spots in long-context retrieval with highly
+dense information. On a corresponding retrieval probe, NCA shows much weaker four-token phase dependence
+than CSA, possibly due to its content-based anchor selection. More details can be found in Appendix H.
+5. Related Work
+Existing KV cache compression.
+Prompt compression methods select which prompt tokens to retain
+after prefill. SnapKV [10] scores tokens by the attention they receive from the end of the prompt, and
+11
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+PyramidKV [23] and Ada-KV [24] split its budget differently across layers and heads. KVzip [11] scores
+tokens with a pass in which the model repeats the context, while FastKVzip [41] and KVzap [17] use small
+trained scorers. Attention Matching [12] instead constructs a small new cache whose attention outputs
+match those of the original. Decode compression methods bound the cache during generation. H2O [46] and
+R-KV [13] rank tokens by attention, StreamingLLM [25] by position and TriAttention [14] by frequency-domain
+statistics, whereas Random Attention [15] evicts generated tokens at random while keeping all prompt tokens.
+DuoAttention [29], RazorAttention [47] and HeadKV [48] assign different budgets to different heads. NCA
+differs from these methods in three respects. First, the model is fine-tuned on the compressed KV cache,
+whereas these methods do not adapt the model to it. Second, NCA compresses prompt and generated tokens
+by the same rule in training, prefill and decode. Finally, it keeps the important tokens individually and merges
+the remaining tokens into block summaries rather than discarding them.
+Trained compressed and sparse attention.
+DeepSeek-V4’s CSA and Heavily Compressed Attention
+(HCA) [5] combine learned KV merging with a recent-token window, and DeepSeek-V4.1’s CSA2 [6] refines
+them. They are adopted during pretraining and merge every token at the same rate. NCA instead converts
+existing models and keeps a non-uniform cache of individual anchors and merged block summaries under
+sensitivity-based per-head budgets. Sparse attention methods [7, 8, 9, 49, 50, 51], on the other hand, let each
+query read only part of the cache while still storing the full cache, so the memory usage of the KV cache
+remains the same as in full attention. RocketKV [16] combines KV compression and sparse attention as
+consecutive stages during prefill and decode, respectively. Finally, KV offloading [52, 53, 54] moves unselected
+entries to CPU memory at the cost of PCIe transfers during decode. NCA instead shrinks the stored cache
+itself, and the two can be combined.
+Learned compression for pretrained models.
+Locret [55] trains additional heads that score which cache
+entries to evict. Dynamic Memory Compression (DMC) [18] teaches an existing model either to append each
+new token to the cache or to merge it into the last entry. Dynamic Memory Sparsification (DMS) [19] learns
+per-token eviction decisions for each head and delays them by a short window, allowing information to pass to
+later tokens before eviction. DMC and DMS both decide token merging or eviction at runtime, so the exact
+KV compression ratio is not known in advance. NCA instead selects anchors within each chunk under fixed
+per-head budgets and explicitly merges the remaining tokens into block summaries, so its nominal compression
+budget is fixed in advance; the realized ratio also depends on empty summary blocks and the uncompressed
+sinks and recent window. Activation Beacon [56], Landmark Attention [57] and gist tokens [58] learn short
+summaries of past context. Latent Context Language Models [59] add a separate encoder, trained jointly with
+an existing model, that merges every block of tokens into one latent embedding. NCA instead compresses the
+KV cache inside the model’s own attention layers, without an encoder, and keeps the important tokens of
+each chunk as individual entries.
+6. Conclusion
+We present Native Compressed Attention (NCA), which enables an existing model, through short fine-tuning,
+to attend over a KV cache compressed by the same rule in training, prefill and decode.
+The cache is
+non-uniform: important tokens stay as individual anchors, the rest are merged into block summaries, and
+each attention head receives its own budget. On a full-attention model and two hybrid-attention models,
+NCA achieves average scores comparable to the uncompressed model at 4–8× compression. At the same
+compression ratio, it substantially outperforms existing KV compression methods in most settings. It also
+outperforms a DeepSeek CSA-style uniform merging variant trained with the same recipe. On Qwen3.5-4B
+at 4× compression, measured prefill and decode timings yield up to 3.5× the estimated throughput of the
+uncompressed model under static batching. We hope NCA encourages further research on trainable KV
+compression methods.
+References
+[1] Yufan Zhuang, Xiaodong Yu, Jialian Wu, Ximeng Sun, Ze Wang, Jiang Liu, Yusheng Su, Jingbo Shang, Zicheng
+Liu, and Emad Barsoum. Self-taught agentic long context understanding. In Annual Meeting of the Association
+for Computational Linguistics (ACL), 2025.
+12
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+[2] Siyuan Wang, Gaokai Zhang, Li Lyna Zhang, Ning Shang, Fan Yang, Dongyao Chen, and Mao Yang. LoongRL:
+Reinforcement learning for advanced reasoning over long contexts. In International Conference on Learning
+Representations (ICLR), 2026.
+[3] John Yang, Carlos E. Jimenez, Alexander Wettig, Kilian Lieret, Shunyu Yao, Karthik Narasimhan, and Ofir
+Press. SWE-agent: Agent-computer interfaces enable automated software engineering. In Conference on Neural
+Information Processing Systems (NeurIPS), 2024.
+[4] Xingyao Wang, Boxuan Li, Yufan Song, Frank F. Xu, Xiangru Tang, Mingchen Zhuge, Jiayi Pan, Yueqi Song,
+Bowen Li, Jaskirat Singh, Hoang H. Tran, Fuqiang Li, Ren Ma, Mingzhang Zheng, Bill Qian, Yanjun Shao, Niklas
+Muennighoff, Yizhe Zhang, Binyuan Hui, Junyang Lin, Robert Brennan, Hao Peng, Heng Ji, and Graham Neubig.
+OpenHands: An open platform for AI software developers as generalist agents. In International Conference on
+Learning Representations (ICLR), 2025.
+[5] DeepSeek-AI.
+DeepSeek-V4:
+Towards highly efficient million-token context intelligence.
+arXiv preprint
+arXiv:2606.19348, 2026.
+[6] DeepSeek-AI. DeepSeek-V4.1-Flash: Pushing the limits of KV cache compression. arXiv preprint arXiv:2609.19969,
+2026.
+[7] Jingyang Yuan, Huazuo Gao, Damai Dai, Junyu Luo, Liang Zhao, Zhengyan Zhang, Zhenda Xie, Yuxing Wei,
+Lean Wang, Zhiping Xiao, Yuqing Wang, Chong Ruan, Ming Zhang, Wenfeng Liang, and Wangding Zeng. Native
+sparse attention: Hardware-aligned and natively trainable sparse attention. In Annual Meeting of the Association
+for Computational Linguistics (ACL), 2025.
+[8] Enzhe Lu, Zhejun Jiang, Jingyuan Liu, Yulun Du, Tao Jiang, Chao Hong, Shaowei Liu, Weiran He, Enming Yuan,
+Yuzhi Wang, Zhiqi Huang, Huan Yuan, Suting Xu, Xinran Xu, Guokun Lai, Yanru Chen, Huabin Zheng, Junjie
+Yan, Jianlin Su, Yuxin Wu, Yutao Zhang, Zhilin Yang, Xinyu Zhou, Mingxing Zhang, and Jiezhong Qiu. MoBA:
+Mixture of block attention for long-context LLMs. In Conference on Neural Information Processing Systems
+(NeurIPS), 2025.
+[9] DeepSeek-AI. DeepSeek-V3.2: Pushing the frontier of open large language models. arXiv preprint arXiv:2512.02556,
+2025.
+[10] Yuhong Li, Yingbing Huang, Bowen Yang, Bharat Venkitesh, Acyr Locatelli, Hanchen Ye, Tianle Cai, Patrick
+Lewis, and Deming Chen. SnapKV: LLM knows what you are looking for before generation. In Conference on
+Neural Information Processing Systems (NeurIPS), 2024.
+[11] Jang-Hyun Kim, Jinuk Kim, Sangwoo Kwon, Jae W. Lee, Sangdoo Yun, and Hyun Oh Song. KVzip: Query-
+agnostic KV cache compression with context reconstruction. In Conference on Neural Information Processing
+Systems (NeurIPS), 2025.
+[12] Adam Zweiger, Xinghong Fu, Han Guo, and Yoon Kim. Fast KV compaction via Attention Matching. In
+International Conference on Machine Learning (ICML), 2026.
+[13] Zefan Cai, Wen Xiao, Hanshi Sun, Cheng Luo, Yikai Zhang, Ke Wan, Yucheng Li, Yeyang Zhou, Li-Wen Chang,
+Jiuxiang Gu, Zhen Dong, Animashree Anandkumar, Abedelkadir Asi, and Junjie Hu. R-KV: Redundancy-aware
+KV cache compression for reasoning models. In Conference on Neural Information Processing Systems (NeurIPS),
+2025.
+[14] Weian Mao, Xi Lin, Wei Huang, Yuxin Xie, Tianfu Fu, Bohan Zhuang, Song Han, and Yukang Chen. TriAttention:
+Efficient long reasoning with trigonometric KV compression. In International Conference on Machine Learning
+(ICML), 2026.
+[15] Heng Wang, Jielin Qiu, Wenting Zhao, Cheng Qian, Liangwei Yang, Weizhi Zhang, Jiawei Han, Heng Ji, Silvio
+Savarese, Shelby Heinecke, and Huan Wang. Random attention: Rethinking KV cache eviction for efficient
+reasoning. arXiv preprint arXiv:2609.03430, 2026.
+[16] Payman Behnam, Yaosheng Fu, Ritchie Zhao, Po-An Tsai, Zhiding Yu, and Alexey Tumanov. RocketKV:
+Accelerating long-context LLM inference via two-stage KV cache compression. In International Conference on
+Machine Learning (ICML), 2025.
+[17] Simon Jégou and Maximilian Jeblick. KVzap: Fast, adaptive, and faithful KV cache pruning. arXiv preprint
+arXiv:2601.07891, 2026.
+13
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+[18] Piotr Nawrot, Adrian Łańcucki, Marcin Chochowski, David Tarjan, and Edoardo M. Ponti. Dynamic memory
+compression: Retrofitting LLMs for accelerated inference. In International Conference on Machine Learning
+(ICML), 2024.
+[19] Adrian Łańcucki, Konrad Staniszewski, Piotr Nawrot, and Edoardo Maria Ponti. Inference-time hyper-scaling
+with KV cache compression. In Conference on Neural Information Processing Systems (NeurIPS), 2025.
+[20] Wasi Uddin Ahmad, Nikolai Ludwig, Somshubra Majumdar, and Boris Ginsburg.
+OPEN-SWE-TRACES:
+Advancing dual-mode multilingual distillation for software engineering agents. In Findings of the Association for
+Computational Linguistics: EMNLP 2026, 2026.
+[21] Tri Dao and Albert Gu. Transformers are SSMs: Generalized models and efficient algorithms through structured
+state space duality. In International Conference on Machine Learning (ICML), 2024.
+[22] Songlin Yang, Jan Kautz, and Ali Hatamizadeh. Gated delta networks: Improving Mamba2 with delta rule. In
+International Conference on Learning Representations (ICLR), 2025.
+[23] Zefan Cai, Yichi Zhang, Bofei Gao, Yuliang Liu, Yucheng Li, Tianyu Liu, Keming Lu, Wayne Xiong, Yue Dong,
+Junjie Hu, and Wen Xiao. PyramidKV: Dynamic KV cache compression based on pyramidal information funneling.
+In Conference on Language Modeling (COLM), 2025.
+[24] Yuan Feng, Junlin Lv, Yukun Cao, Xike Xie, and S. Kevin Zhou. Ada-KV: Optimizing KV cache eviction by
+adaptive budget allocation for efficient LLM inference. In Conference on Neural Information Processing Systems
+(NeurIPS), 2025.
+[25] Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis. Efficient streaming language models
+with attention sinks. In International Conference on Learning Representations (ICLR), 2024.
+[26] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and
+Weizhu Chen. LoRA: Low-rank adaptation of large language models. In International Conference on Learning
+Representations (ICLR), 2022.
+[27] Philippe Tillet, H. T. Kung, and David Cox. Triton: An intermediate language and compiler for tiled neural
+network computations. In ACM SIGPLAN International Workshop on Machine Learning and Programming
+Languages (MAPL), 2019.
+[28] Tri Dao, Dan Fu, Stefano Ermon, Atri Rudra, and Christopher Ré. FlashAttention: Fast and memory-efficient
+exact attention with IO-awareness. In Conference on Neural Information Processing Systems (NeurIPS), 2022.
+[29] Guangxuan Xiao, Jiaming Tang, Jingwei Zuo, Junxian Guo, Shang Yang, Haotian Tang, Yao Fu, and Song
+Han. DuoAttention: Efficient long-context LLM inference with retrieval and streaming heads. In International
+Conference on Learning Representations (ICLR), 2025.
+[30] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the knowledge in a neural network. arXiv preprint
+arXiv:1503.02531, 2015.
+[31] Qwen Team. Qwen3-4B-Instruct-2507. https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507, 2025.
+[32] Qwen Team. Qwen3 technical report. arXiv preprint arXiv:2505.09388, 2025.
+[33] Qwen Team. Qwen3.5-4B. https://huggingface.co/Qwen/Qwen3.5-4B, 2026.
+[34] NVIDIA. NVIDIA-Nemotron-3-Nano-4B. https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16,
+2026.
+[35] Cheng-Ping Hsieh, Simeng Sun, Samuel Kriman, Shantanu Acharya, Dima Rekesh, Fei Jia, and Boris Ginsburg.
+RULER: What’s the real context size of your long-context language models? In Conference on Language Modeling
+(COLM), 2024.
+[36] Howard Yen, Tianyu Gao, Minmin Hou, Ke Ding, Daniel Fleischer, Peter Izsak, Moshe Wasserblat, and Danqi
+Chen. HELMET: How to evaluate long-context models effectively and thoroughly. In International Conference on
+Learning Representations (ICLR), 2025.
+[37] Yushi Bai, Xin Lv, Jiajie Zhang, Hongchang Lyu, Jiankai Tang, Zhidian Huang, Zhengxiao Du, Xiao Liu, Aohan
+Zeng, Lei Hou, Yuxiao Dong, Jie Tang, and Juanzi Li. LongBench: A bilingual, multitask benchmark for long
+context understanding. In Annual Meeting of the Association for Computational Linguistics (ACL), 2024.
+14
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+[38] Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song, and
+Jacob Steinhardt. Measuring mathematical problem solving with the MATH dataset. In Conference on Neural
+Information Processing Systems (NeurIPS), Datasets and Benchmarks Track, 2021.
+[39] Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harrison Edwards, Bowen Baker, Teddy Lee, Jan Leike, John
+Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. In International Conference on Learning
+Representations (ICLR), 2024.
+[40] Naman Jain, King Han, Alex Gu, Wen-Ding Li, Fanjia Yan, Tianjun Zhang, Sida Wang, Armando Solar-Lezama,
+Koushik Sen, and Ion Stoica. LiveCodeBench: Holistic and contamination free evaluation of large language models
+for code. In International Conference on Learning Representations (ICLR), 2025.
+[41] Jang-Hyun Kim, Dongyoon Han, and Sangdoo Yun. Fast KVzip: Efficient and accurate LLM inference with gated
+KV eviction. In Conference on Neural Information Processing Systems (NeurIPS), 2026.
+[42] Kimi Team. Kimi K3: Open frontier intelligence. arXiv preprint arXiv:2607.24653, 2026.
+[43] Z.ai. GLM-5.3-Flash. https://huggingface.co/zai-org/GLM-5.3-Flash, 2026.
+[44] Zihan Qiu, Zekun Wang, Xiao Li, Yanpeng Li, Yang Xu, Yixuan Wang, Huaqing Zhang, Rui Men, Bochao Mao,
+Chengruidong Zhang, Fan Zhou, Hao Luo, Haofeng Huang, Haoran Lian, Haoyan Huang, Hongqing Chen, Jianwei
+Zhang, Jing Xu, Junjie Wang, Langshi Chen, Liangyu Wang, Linlang Jiang, Man Yuan, Minmin Sun, Peng Jin,
+Siqi Zhang, Siyu Wang, Xingzhang Ren, Yakai Wang, Yi Zhang, Yiming Dong, Yizhong Cao, Yubo Ma, Yunfei
+Mao, Bo Zheng, and Dayiheng Liu. On the design of Qwen3.8-Next architecture: Evaluation, efficiency, and
+training stability. arXiv preprint arXiv:2608.30320, 2026.
+[45] Xingyu Zhu, Pu (Luke) Yi, Ziheng Cheng, Ang Lv, Jing Liu, Lexing Ying, Yiyuan Ma, and Xin Dong. Periodic
+weak spots: Phase sensitivity from chunked KV-cache compression. arXiv preprint arXiv:2609.36322, 2026.
+[46] Zhenyu Zhang, Ying Sheng, Tianyi Zhou, Tianlong Chen, Lianmin Zheng, Ruisi Cai, Zhao Song, Yuandong Tian,
+Christopher Ré, Clark Barrett, Zhangyang Wang, and Beidi Chen. H2O: Heavy-hitter oracle for efficient generative
+inference of large language models. In Conference on Neural Information Processing Systems (NeurIPS), 2023.
+[47] Hanlin Tang, Yang Lin, Jing Lin, Qingsen Han, Danning Ke, Shikuan Hong, Yiwu Yao, and Gongyi Wang.
+RazorAttention: Efficient KV cache compression through retrieval heads. In International Conference on Learning
+Representations (ICLR), 2025.
+[48] Yu Fu, Zefan Cai, Abedelkadir Asi, Wayne Xiong, Yue Dong, and Wen Xiao. Not all heads matter: A head-level
+KV cache compression method with integrated retrieval and reasoning. In International Conference on Learning
+Representations (ICLR), 2025.
+[49] Weilin Zhao, Zihan Zhou, Zhou Su, Chaojun Xiao, Yuxuan Li, Yanghao Li, Yudi Zhang, Weilun Zhao, Zhen Li,
+Yuxiang Huang, Ao Sun, Xu Han, and Zhiyuan Liu. InfLLM-V2: Dense-sparse switchable attention for seamless
+short-to-long adaptation. In International Conference on Learning Representations (ICLR), 2026.
+[50] Jiaming Tang, Yilong Zhao, Kan Zhu, Guangxuan Xiao, Baris Kasikci, and Song Han. QUEST: Query-aware
+sparsity for efficient long-context LLM inference. In International Conference on Machine Learning (ICML), 2024.
+[51] Luka Ribar, Ivan Chelombiev, Luke Hudlass-Galley, Charlie Blake, Carlo Luschi, and Douglas Orr. Sparq attention:
+Bandwidth-efficient LLM inference. In International Conference on Machine Learning (ICML), 2024.
+[52] Hanshi Sun, Li-Wen Chang, Wenlei Bao, Size Zheng, Ningxin Zheng, Xin Liu, Harry Dong, Yuejie Chi, and
+Beidi Chen. ShadowKV: KV cache in shadows for high-throughput long-context LLM inference. In International
+Conference on Machine Learning (ICML), 2025.
+[53] Yuxiang Huang, Pengjie Wang, Jicheng Han, Weilin Zhao, Zhou Su, Ao Sun, Hongya Lyu, Hengyu Zhao, Yudong
+Wang, Chaojun Xiao, Xu Han, and Zhiyuan Liu. NOSA: Native and offloadable sparse attention. In Conference
+on Empirical Methods in Natural Language Processing (EMNLP), 2026.
+[54] Yaosheng Fu, Guangxuan Xiao, Xin Dong, Song Han, and Oreste Villa. SparDA: Sparse decoupled attention for
+efficient long-context LLM inference. In Conference on Neural Information Processing Systems (NeurIPS), 2026.
+[55] Yuxiang Huang, Binhang Yuan, Xu Han, Chaojun Xiao, and Zhiyuan Liu. Locret: Enhancing eviction in
+long-context LLM inference with trained retaining heads on consumer-grade devices. Transactions on Machine
+Learning Research, 2025.
+15
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+[56] Peitian Zhang, Zheng Liu, Shitao Xiao, Ninglu Shao, Qiwei Ye, and Zhicheng Dou. Long context compression
+with activation beacon. In International Conference on Learning Representations (ICLR), 2025.
+[57] Amirkeivan Mohtashami and Martin Jaggi. Random-access infinite context length for transformers. In Conference
+on Neural Information Processing Systems (NeurIPS), 2023.
+[58] Jesse Mu, Xiang Li, and Noah Goodman. Learning to compress prompts with gist tokens. In Conference on
+Neural Information Processing Systems (NeurIPS), 2023.
+[59] Ang Li, Sean McLeish, Haozhe Chen, Nimit Kalra, Zaiqian Chen, Artem Gazizov, Venkata Anoop Suhas Kumar
+Morisetty, Bhavya Kailkhura, Harshitha Menon, Zhuang Liu, Brian R. Bartoldson, Tom Goldstein, Sanae Lotfi,
+Micah Goldblum, and Pavel Izmailov. End-to-end context compression at scale. arXiv preprint arXiv:2606.09659,
+2026.
+[60] Richard Yuanzhe Pang, Alicia Parrish, Nitish Joshi, Nikita Nangia, Jason Phang, Angelica Chen, Vishakh
+Padmakumar, Johnny Ma, Jana Thompson, He He, and Samuel R. Bowman. QuALITY: Question answering
+with long input texts, yes! In Conference of the North American Chapter of the Association for Computational
+Linguistics (NAACL), 2022.
+[61] Alessio Devoto, Maximilian Jeblick, and Simon Jégou. Expected attention: KV cache compression by estimating
+attention from future queries distribution. arXiv preprint arXiv:2510.00636, 2025.
+16
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+A. Algorithms
+Algorithms 1 and 2 present one prefill step and one decode step of an NCA layer. Training applies the same
+selection, summary and visibility rules as prefill. Both algorithms are written for one attention head, with its
+index ℎomitted.
+Algorithm 1: NCA prefill step of one attention layer.
+Input: layer inputs 𝑥𝑖with the head’s queries, keys and values 𝑞𝑖, 𝑘𝑖, 𝑣𝑖= 𝑃𝑄𝑥𝑖, 𝑃𝐾𝑥𝑖, 𝑃𝑉𝑥𝑖; anchor
+and merge LoRAs Δa, Δm; anchors per chunk 𝑎ℎ; sink tokens 𝒮, the first 𝑛𝑠tokens of the
+sequence; chunk size 𝐶, block size 𝐵, window size 𝑊
+Output: the head’s output 𝑜𝑡at every position 𝑡
+# score every token with the head’s scorer
+1 𝑧𝑖←MLP(𝑥𝑖);
+2 for each chunk 𝑐followed by a later token do
+# keep up to 𝑎ℎanchors with the anchor LoRA; sink tokens do not compete
+3
+𝒜𝑐←argtopk𝑖∈𝑐∖𝒮(𝑧𝑖, min(𝑎ℎ, |𝑐∖𝒮|));
+4
+𝑘a
+𝑖, 𝑣a
+𝑖←(𝑃𝐾+ Δa
+𝐾) 𝑥𝑖, (𝑃𝑉+ Δa
+𝑉) 𝑥𝑖for 𝑖∈𝒜𝑐;
+5
+for each block 𝑗of chunk 𝑐do
+6
+ℛ𝑗←𝑗∖(𝒜𝑐∪𝒮);
+7
+if ℛ𝑗̸ = ∅then
+# merge the remaining tokens with the merge LoRA
+8
+𝑘m
+𝑖, 𝑣m
+𝑖←(𝑃𝐾+ Δm
+𝐾) 𝑥𝑖, (𝑃𝑉+ Δm
+𝑉) 𝑥𝑖for 𝑖∈ℛ𝑗;
+9
+𝑤𝑖←softmax𝑖∈ℛ𝑗(𝑔𝑧𝑖+ 𝜋𝑖);
+10
+𝑘𝜎, 𝑣𝜎←∑︀
+𝑖∈ℛ𝑗𝑤𝑖𝑘m
+𝑖, ∑︀
+𝑖∈ℛ𝑗𝑤𝑖𝑣m
+𝑖;
+# bias that lets the summary token stand in for |ℛ𝑗| tokens
+11
+𝛽𝜎←ln |ℛ𝑗| + 𝑏𝜎;
+12 for each position 𝑡do
+# ℰ𝑡: anchors whose token, and summary tokens whose whole block, has left the recent window
+[𝑡−𝑊, 𝑡]
+# sinks are part of ℰ𝑡like anchors, with their original keys and values 𝑘𝑖, 𝑣𝑖
+# 𝒲𝑡: the uncompressed keys and values inside the window, with zero bias
+13
+𝐾𝑡, 𝑉𝑡, 𝛽𝑡←stack(ℰ𝑡∪𝒲𝑡);
+# one softmax over both parts
+14
+𝑜𝑡←softmax
+(︀
+𝑞𝑡𝐾⊤
+𝑡/
+√
+𝑑+ 𝛽𝑡
+)︀
+𝑉𝑡;
+Algorithm 2: NCA decode step of one attention layer.
+Input: layer input 𝑥𝑡of the new token with 𝑞𝑡, 𝑘𝑡, 𝑣𝑡; the head’s cache: compressed entries ℰ(sinks,
+anchors, summary tokens), recent window 𝒲, and open chunk 𝒪, not yet compressed;
+compression settings of Algorithm 1
+Output: the head’s output 𝑜𝑡
+# add the new token, and keep only the last 𝑊+1 tokens in the window
+1 𝒪←𝒪∪{𝑥𝑡}, 𝒲←{(𝑘𝑖, 𝑣𝑖, 0) : 𝑡−𝑊≤𝑖≤𝑡};
+# read the compressed entries beyond the window, ℰ𝑡⊆ℰ, and the window in one softmax
+2 𝐾𝑡, 𝑉𝑡, 𝛽𝑡←stack(ℰ𝑡∪𝒲);
+3 𝑜𝑡←softmax
+(︀
+𝑞𝑡𝐾⊤
+𝑡/
+√
+𝑑+ 𝛽𝑡
+)︀
+𝑉𝑡;
+4 if |𝒪| = 𝐶+1 then
+5
+𝑧𝑖←MLP(𝑥𝑖) for the first 𝐶tokens of 𝒪;
+# the chunk is complete: compress its first 𝐶tokens by lines 3–11 of Algorithm 1
+6
+ℰ←ℰ∪{(𝑘a
+𝑖, 𝑣a
+𝑖, 0)} ∪{(𝑘𝜎, 𝑣𝜎, 𝛽𝜎)};
+# the first chunk also adds its sinks (𝑘𝑖, 𝑣𝑖, 0) for 𝑖∈𝒮
+# the last token opens the next chunk
+7
+𝒪←{𝑥𝑡};
+17
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Key normalization and position encoding.
+The algorithms leave out two steps that depend on the
+model. Query–key normalization (QK-Norm) and RoPE are independent, and NCA applies each of them
+only where the model does. With QK-Norm, the LoRA correction is added to a key before it is normalized,
+and a merged key is normalized after merging. With RoPE, the key of an anchor is rotated by the anchor’s
+own position, whereas a merged key is rotated by the first position of its block. Qwen3-4B-Instruct-2507 and
+Qwen3.5-4B use both in their attention layers, and Nemotron-3-Nano-4B uses neither.
+B. Budget Calibration
+The per-head budgets are determined without training, on the original model.
+Budget.
+For budgeting, we reserve 𝑎ℎanchors and up to 𝐶/𝐵summary tokens per compressed chunk for
+head ℎ. We set this nominal average to 𝐶/𝛼entries per chunk, which fixes the mean share ¯𝑠, with ¯𝑎the mean
+anchor budget over heads:
+¯𝑎+ 𝐶
+𝐵= 𝐶
+𝛼
+⇐⇒
+¯𝑠= 1 −𝛼
+𝐵.
+(7)
+Blocks with no remaining non-anchor, non-sink tokens need no summary; a head that keeps the whole chunk
+needs none. The valid compressed entries can therefore occupy less than the nominal budget. The sinks and
+the recent window add uncompressed entries outside this budget, so the realized cache compression ratio need
+not equal 𝛼.
+Data and targets.
+We use the first 6 articles of 3K–13K tokens from the QuALITY v1.0.1 development
+set [60], with up to 20 questions each. The prompt consists of the article, the question and its options,
+formatted with the model’s chat template with thinking off, or as raw text ending in “Answer:” for Qwen3-
+4B-Instruct-2507. The target is the original model’s greedy answer to each question.
+Sensitivity curves.
+The article tokens are ranked by their KVzip+ scores. KVzip+ [17] is a variant of
+KVzip [11] that also scales each attention weight by the value’s output contribution ‖𝑃𝑂𝑣‖, divided by the
+query hidden-state norm. The candidate shares are 0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12 and 16, up to 𝛼
+(0–4 at 4× compression). For every attention head and candidate share, we measure the target NLL while
+varying that head’s share and holding the other shares at 1. Before selecting anchors, the proxy rescales all
+quotas by the inverse mean share to keep the total anchor budget fixed. Thus, other heads retain their shares
+but their token quotas also change. Costs are measured relative to the reference with all shares set to 1. We
+define a head’s sensitivity as its cost at share 0, namely the increase in NLL when its share drops from 1 to 0.
+The probe is approximate: the prompt is prefilled without compression, and compression is applied only when
+scoring the answer, with anchors ranked across the article and untrained summaries for the remaining tokens.
+In the calibration curves of Figure 9 at 4× compression, the few sensitive heads lose the most when their
+share drops below 1 and gain when it rises above it, whereas most heads are flat.
+Search.
+The swap search of Attention Matching [12] minimizes the sum of these per-head cost estimates
+under the mean-share constraint of Equation (7), and the result is rounded to the candidate shares with
+the mean restored. The budgets at 8× and 16× compression are solved in the same way at their own 𝛼.
+The solver exploits the trade-off between sensitive and flat heads at every ratio, as Figure 5 shows for 4×
+compression and Figure 10 for 8× and 16× compression.
+C. Training Details
+Configuration.
+We use a single configuration, shared by all models and ratios: chunk size and window
+size 𝐶=𝑊=1,024, block size 𝐵=32, 𝑛𝑠=4 sink tokens, LoRA rank 𝑟=16, and an fp32 scorer MLP with 512
+hidden units. Each model is trained separately at 𝛼=4, 8 and 16, with nominal average budgets of 224, 96
+and 32 anchors per chunk, respectively, plus up to 32 summary tokens. The two stages together process about
+4.2B tokens, and we report the final checkpoint of every run without checkpoint selection.
+Hyperparameters.
+The three models share the settings of both stages, which are listed in Table 4. We
+optimize with AdamW (𝛽1=0.9, 𝛽2=0.95, 𝜖=10−8, weight decay 0.01) using fp32 master weights, gradient
+18
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+0
+1
+2
+3
+4
+Head share sh (others at 1)
+(a) Qwen3-4B-Instruct-2507
+−3
+−2
+−1
+0
+1
+2
+ΔNLL (% of reference)
+most sensitive
+layer 24, head 5
+layer 20, head 3
+layer 7, head 1
+0
+1
+2
+3
+4
+Head share sh (others at 1)
+(b) Qwen3.5-4B
+−7.5
+−5.0
+−2.5
+0.0
+2.5
+5.0
+most sensitive
+layer 19, head 1
+layer 11, head 2
+layer 19, head 0
+0
+1
+2
+3
+4
+Head share sh (others at 1)
+(c) Nemotron-3-Nano-4B
+−15
+−10
+−5
+0
+5
+most sensitive
+layer 24, head 2
+layer 12, head 0
+layer 32, head 0
+Figure 9 | Calibration curves at 4× compression. Change in answer NLL, normalized by the NLL of the
+compressed reference with all shares set to 1, as one head’s share 𝑠ℎvaries. Each gray line corresponds to one
+head. A head’s sensitivity is its cost at share 0, namely the increase in NLL when its share drops from 1 to 0,
+and the three most sensitive heads are highlighted, with layers numbered as in the model.
+0
+5
+10
+15
+20
+25
+30
+35
+0
+1
+2
+3
+4
+5
+6
+7
+8×
+attention head
+Qwen3-4B-Instruct-2507
+3
+7 11 15 19 23 27 31
+0
+1
+2
+3
+Qwen3.5-4B
+12
+17
+24
+32
+0
+1
+2
+3
+4
+5
+6
+7
+Nemotron-3-Nano-4B
+0
+5
+10
+15
+20
+25
+30
+35
+Layer
+0
+1
+2
+3
+4
+5
+6
+7
+16×
+attention head
+3
+7 11 15 19 23 27 31
+Layer
+0
+1
+2
+3
+12
+17
+24
+32
+Layer
+0
+1
+2
+3
+4
+5
+6
+7
+0
+0.25
+0.5
+0.75
+1
+1.5
+2
+3
+4
+6
+8
+12
+16
+Head share sh
+Figure 10 | Per-head budgets at 8× (top) and 16× (bottom) compression ratios, as used in training,
+on the candidate shares up to 𝛼. As the budget shrinks, more heads drop to share 0 and the remaining budget
+concentrates in fewer heads.
+clipping at norm 1.0, a 50-step learning-rate warm-up and cosine decay to 10−6. The scorer loss of Equation (5)
+in the warm-up stage is computed per sample and attention head over all tokens 𝑖, with 𝜏=2 and weight 1. In
+compressed training, the loss of each sequence in Equation (6) is multiplied by a weight that depends on its
+data source, 0.3 for the synthetic tasks and 0.7 for the other sources, and is averaged over the sequences of a
+step.
+Training cost.
+Each stage runs on 32 H100 GPUs, and every step processes 2.1M tokens. Training
+both stages at 4× compression takes 437 GPU-hours on Qwen3-4B-Instruct-2507, 299 on Qwen3.5-4B and
+160 on Nemotron-3-Nano-4B, 896 in total, and NCA adds 0.2–1.4% parameters to each model. Attention
+Matching moves the cost to inference instead. With its QA recipe, compressing the HELMET prompts of the
+three models takes about 2,600 GPU-hours, nearly three times the cost of training NCA on all three at 4×
+compression.
+19
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Table 4 | Training configuration.
+Warm-up
+Compressed training
+Trains
+NCA parameters
+all parameters
+Context × sequences per step
+16K × 128
+64K × 32
+Steps
+1,000
+1,000
+Learning rate
+10−3
+10−5
+Schedule
+50-step warm-up, cosine
+same
+Data
+pretraining text
+general conversations, long-document
+question
+answering,
+synthetic
+long-
+context tasks, and reasoning traces for
+the reasoning models
+Loss
+ℒKD at every position, plus ℒS with 𝜏=2
+ℒKD plus ℒCE on the assistant’s re-
+sponse tokens
+D. Evaluation Details
+Long context.
+RULER uses its official generator at 64K tokens with each model’s tokenizer. HELMET
+uses its official 64K configurations, 7 categories and 21 datasets with 100 samples per dataset, or 500 for
+in-context learning, and we report the official average over its seven categories. We use GPT-5.2 to judge
+the HELMET tasks that were originally designed for a GPT-4o judge. For LongBench, we use 14 tasks and
+truncate prompts longer than 64K tokens in the middle. Decoding is greedy with thinking off for all three
+benchmarks.
+Long reasoning.
+For Qwen3.5-4B and Nemotron-3-Nano-4B, we enable thinking and allow up to 64K output
+tokens. We use 8 seeds per problem for AIME 2024 and 2025, and 4 seeds for MATH-500 and LiveCodeBench
+v6. Each model uses its own math prompt, a standard boxed-answer prompt for Qwen3.5-4B and NeMo-Skills’
+prompt for Nemotron-3-Nano-4B. Sampling follows each model card: temperature 1.0, top-𝑝0.95, top-𝑘20
+and presence penalty 1.5 for Qwen3.5-4B, and temperature 1.0 and top-𝑝0.95 for Nemotron-3-Nano-4B.
+Answers are extracted from the text after the last </think> if it contains a boxed answer, and from the whole
+generation otherwise. LiveCodeBench uses its official prompt, code extraction and tests. We report the mean
+and the standard error over seeds in Table 6.
+Throughput estimation.
+We estimate request throughput under static batching for requests with 𝐿prompt
+tokens and 𝐿generated tokens. For a batch of 𝑏requests, the estimated duration is 𝑏𝑡prefill + 𝑇decode(𝑏, 𝐿),
+giving 3600𝑏/(𝑏𝑡prefill +𝑇decode(𝑏, 𝐿)) requests per hour when times are in seconds. Here 𝑡prefill is the measured
+time to first token per request at batch 4, applied to each request in the batch. We estimate 𝑇decode by
+trapezoidal integration of the measured step times at 𝐿/8, 𝐿/4, 𝐿/2, 3𝐿/4 and 𝐿generated tokens, with
+linear extrapolation back to zero. This assumes sequential prefill followed by batched decode, with no overlap
+between phases. Figure 8 reports batch 4 and the largest tested batch that fits in memory for each method
+and length. The latter is found with a batch-size ladder and is not necessarily the exact maximum. These are
+estimates from component timings, not direct measurements of a serving scheduler.
+E. Baseline Settings
+Every baseline runs its official implementation, or its implementation in kvpress [61] for SnapKV and KVzip,
+through an adapter, on our models, harness, prompts, sampling and seeds. On the hybrid-attention models,
+every method acts only on the attention layers and leaves the Mamba2 and Gated DeltaNet states untouched.
+Budgets.
+To ensure a fair comparison, every baseline keeps the newest tokens uncompressed, as NCA does
+with its recent window, and uses a nominal budget of 1/𝛼of the older tokens for its compressed entries.
+Prompt compression methods apply this rule once after prefill, with the newest 1,024 prompt tokens in place
+of their own recency windows. Decode compression methods apply it at every eviction, with a recent window
+of at most 1,024 tokens: Random Attention evicts every 64 steps, and R-KV, TriAttention and FastKVzip
+every 128 steps. This matches the nominal budget for the portion of the cache being compressed at each
+compression event, rather than the total cache size at every decode step. Prompt-only methods retain all
+20
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+subsequently generated tokens. Random Attention and TriAttention keep the prompt intact, as their official
+implementations do, whereas R-KV and FastKVzip, like NCA, compress the whole cache, including the
+prompt. Keeping the prompt intact favors Random Attention and TriAttention in the reasoning comparison.
+Question handling.
+SnapKV, KVzip and Attention Matching compress the context without the question,
+which is then fed on the compressed cache. This setting follows the cache-reuse motivation and evaluation
+protocol of KVzip. KVzip shows that a KV cache compressed by SnapKV for the first question loses accuracy
+when reused for different questions, so withholding the question evaluates compression without access to future
+queries. NCA likewise compresses each chunk before the question arrives. FastKVzip prefills the question
+with the context, but its scores are causal and do not depend on the question.
+Settings.
+Scoring and eviction settings follow the official implementations, under the same compression
+ratios and with the question handling described above. FastKVzip uses its released or trained gates, which
+are small scorers trained with the model frozen. Random Attention evicts at random, independently for each
+attention head. TriAttention uses its official experiment settings with per-model calibration statistics. R-KV
+scores tokens with the attention of the last 8 queries, mixed with key redundancy at weight 0.1. Attention
+Matching uses AM-HighestAttnKeys with on-policy reference queries, non-negative least-squares (NNLS)
+score biases and least-squares values, with the authors’ repeat queries for RULER and ss-plus-repeat
+queries for HELMET and LongBench, and compacts the cache in 10,000-token chunks. Its per-head budgets
+are the released ones for Qwen3-4B-Instruct-2507 and, for the hybrid-attention models, those produced by the
+repository’s own head-budget optimization, applied unchanged at every ratio.
+F. Additional Accuracy Analysis
+Long context.
+At 4× compression, NCA matches or outperforms the uncompressed model in 6 of the 9
+cases of Table 5 and is within 1.8 points in the other three. On Qwen3-4B-Instruct-2507, KVzip is 0.7 points
+ahead of NCA on HELMET, the one case where a baseline leads. On the hybrid-attention models, KVzip and
+FastKVzip fall 4.3–18.5 HELMET points below the uncompressed model. From 4× to 16×, NCA’s RULER
+lead over the strongest baseline grows from 2.5 to 25.7 points on Qwen3-4B-Instruct-2507 and from 4.6 to
+13.6 points on Nemotron-3-Nano-4B. On Qwen3-4B-Instruct-2507, NCA stays within about 3 points of the
+uncompressed model on every benchmark at 8× compression, whereas on the hybrid-attention models it loses
+about 15 RULER points at 16× compression.
+Long reasoning.
+At 8× and 16× compression, Table 6 shows that NCA stays above the uncompressed
+model on AIME and MATH-500 on Qwen3.5-4B, whereas Random Attention and TriAttention lose 14–29
+AIME points. Its LiveCodeBench score does fall from 50.5 to 43.8 between 4× and 16× compression. On
+Qwen3.5-4B, R-KV fails because it evicts the problem statement. As Figure 11 shows, it re-ranks the whole
+cache every 128 steps and, within 2K generated tokens, keeps almost none of the prompt’s digit tokens. These
+tokens hold the problem’s numbers, which the solution needs and the rest of the prompt cannot supply. As
+a result, 64% of its answers later restate a truncated or different problem, and only 3.1% finish within the
+output limit. Keeping the whole prompt raises its AIME score to 38.3, still below Random Attention and
+TriAttention. FastKVzip keeps about a quarter of the prompt throughout, close to its overall budget. NCA
+keeps 29% of the prompt as anchors and merges the rest into summary tokens. This exceeds its average
+anchor share of a chunk, which implies that its scorer favors the prompt over the generated tokens that share
+its chunk.
+G. Training Without Compression
+The main comparisons use the original models as the reference, since these are the models that the baselines
+compress. NCA also fine-tunes the model, so Table 7 adds a control for each model that separates the effect of
+compression from that of training. The control is the original model fine-tuned with its full KV cache, using
+the same data mixture, loss, optimizer settings and 1,000 steps at 64K as NCA’s compressed-training stage,
+without the warm-up.
+At nominal 4× compression, NCA stays close to the fine-tuned control on the long-context benchmarks. It
+is within 0.8 points on every benchmark for Qwen3-4B-Instruct-2507 and about 2 points lower on average on
+21
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Table 5 | Long context per benchmark, with RULER, HELMET and LongBench at up to 64K (HELMET
+graded with GPT-5.2), the scores averaged in Figure 6a–c. Best compressed method in bold.
+Model
+Benchmark
+Uncompressed
+Ratio
+NCA
+SnapKV
+KVzip
+FastKVzip
+Attn. Matching
+Qwen3-4B-
+Instruct-2507
+RULER
+91.21
+4×
+93.69
+38.16
+90.60
+91.16
+89.70
+8×
+93.84
+32.55
+83.23
+82.34
+87.16
+16×
+90.45
+25.63
+64.78
+59.81
+63.00
+HELMET
+50.99
+4×
+49.78
+27.28
+50.50
+49.14
+45.81
+8×
+47.98
+22.08
+44.86
+40.16
+43.10
+16×
+41.99
+17.88
+32.14
+33.29
+37.01
+LongBench
+47.52
+4×
+50.75
+41.02
+47.97
+48.03
+47.05
+8×
+50.10
+36.65
+45.56
+44.76
+45.65
+16×
+49.06
+32.57
+35.62
+37.14
+42.59
+Qwen3.5-4B
+RULER
+96.31
+4×
+95.35
+47.32
+86.67
+85.45
+78.68
+8×
+91.05
+39.87
+48.37
+42.26
+54.41
+16×
+81.48
+35.37
+29.25
+28.00
+37.48
+HELMET
+51.83
+4×
+50.06
+26.18
+33.34
+33.94
+36.94
+8×
+45.86
+20.89
+16.54
+20.29
+30.46
+16×
+39.08
+16.72
+8.96
+12.93
+26.33
+LongBench
+46.52
+4×
+51.34
+37.65
+37.76
+38.71
+39.15
+8×
+50.60
+32.70
+26.84
+32.27
+35.66
+16×
+49.84
+28.94
+22.91
+29.42
+31.49
+Nemotron-3-
+Nano-4B
+RULER
+92.83
+4×
+93.18
+36.08
+87.92
+88.55
+75.15
+8×
+89.49
+33.00
+74.71
+70.49
+69.26
+16×
+77.64
+31.75
+51.85
+36.78
+64.00
+HELMET
+34.85
+4×
+41.58
+16.05
+30.55
+29.15
+24.16
+8×
+37.67
+12.62
+22.68
+21.44
+20.16
+16×
+28.78
+11.01
+13.22
+13.34
+18.39
+LongBench
+44.36
+4×
+47.59
+36.55
+37.00
+38.19
+37.07
+8×
+45.32
+32.48
+31.28
+33.22
+33.88
+16×
+40.80
+29.35
+27.50
+29.26
+32.10
+1k
+2k
+4k
+8k
+16k
+32k
+64k
+Generated tokens
+0
+10%
+20%
+30%
+Prompt tokens retained individually
+NCA
+FastKVzip
+R-KV
+all prompt tokens
+prompt tokens with digits
+Figure 11 | Re-ranking the whole cache discards
+the prompt. Share of prompt tokens kept as indi-
+vidual entries during generation, for all prompt tokens
+(solid) and for those containing digits, which hold the
+problem’s numbers (dashed), on Qwen3.5-4B AIME (16
+problems) at 4× compression.
+the two hybrid-attention models, with most of this gap on HELMET. On long reasoning, the gap is slightly
+larger, about 3 points on average. The fine-tuned control also scores above the original model on LongBench
+for all three models and on long reasoning for Qwen3.5-4B, so the additional training contributes to NCA’s
+gains over the original models on these benchmarks. DeepSeek-V4 and DeepSeek-V4.1 [5, 6], which are
+pretrained with compressed attention, indicate that a model can learn to use a compressed KV cache without
+a noticeable accuracy drop when given enough training. We therefore expect that longer fine-tuning with
+more reasoning SFT data, or a dedicated reinforcement learning phase for reasoning, could close the gap
+between NCA and the fine-tuned control on long reasoning.
+22
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Table 6 | Long reasoning per benchmark, the scores averaged in Figure 6d–e: mean ± standard error
+over 8 seeds for AIME (the 2024 and 2025 problems) and 4 seeds for MATH-500 and LiveCodeBench (LCB).
+Best compressed method in bold.
+Benchmark Ratio Uncompressed
+NCA
+Random TriAttention
+R-KV
+FastKVzip
+Qwen3.5-4B
+AIME
+4×
+56.04 ± 1.44
+67.92 ± 1.83
+48.75 ± 1.21
+46.67 ± 1.04
+0.83 ± 0.31 19.38 ± 1.41
+8×
+62.29 ± 1.18
+41.67 ± 0.94
+39.38 ± 1.26
+0.00 ± 0.00
+2.50 ± 0.45
+16×
+58.54 ± 1.90
+33.96 ± 0.54
+27.50 ± 1.18
+0.00 ± 0.00
+0.00 ± 0.00
+MATH-500
+4×
+90.20 ± 0.36
+93.85 ± 0.41
+90.35 ± 0.46
+90.30 ± 0.10 32.80 ± 0.85 60.80 ± 1.33
+8×
+93.15 ± 0.39
+87.15 ± 0.57
+87.60 ± 0.29 19.75 ± 0.67 33.50 ± 0.10
+16×
+92.80 ± 0.18
+84.85 ± 0.21
+82.65 ± 0.15 16.95 ± 0.35 18.10 ± 0.56
+LCB
+4×
+49.23 ± 0.99
+50.50 ± 0.91
+44.93 ± 0.09
+44.60 ± 0.21 10.46 ± 0.50 28.63 ± 0.73
+8×
+48.02 ± 0.48
+39.37 ± 0.42
+40.97 ± 0.39
+4.63 ± 0.41
+5.84 ± 0.33
+16×
+43.83 ± 0.43
+35.13 ± 0.41
+34.80 ± 0.50
+2.59 ± 0.19
+1.32 ± 0.31
+Nemotron-3-Nano-4B
+AIME
+4×
+78.12 ± 1.74
+76.67 ± 0.83
+73.75 ± 0.88
+– 49.58 ± 1.08 61.25 ± 1.47
+8×
+71.25 ± 1.80
+68.75 ± 0.76
+– 24.38 ± 1.81 25.21 ± 1.62
+16×
+68.54 ± 0.73
+67.92 ± 0.93
+– 13.54 ± 1.49
+8.33 ± 0.89
+MATH-500
+4×
+93.20 ± 0.38
+92.60 ± 0.42 92.70 ± 0.35
+– 87.75 ± 0.38 90.45 ± 0.62
+8×
+91.35 ± 0.38 92.10 ± 0.29
+– 82.70 ± 0.93 82.80 ± 0.74
+16×
+91.45 ± 0.41 91.60 ± 0.47
+– 77.80 ± 0.61 74.20 ± 0.41
+LCB
+4×
+54.63 ± 0.32
+52.64 ± 1.12
+51.82 ± 0.85
+– 43.39 ± 0.59 43.61 ± 0.39
+8×
+49.56 ± 0.71 50.39 ± 1.05
+– 32.54 ± 0.06 28.58 ± 0.50
+16×
+44.77 ± 0.74 46.48 ± 0.83
+– 24.67 ± 0.40 19.77 ± 0.33
+Table 7 | Training without compression. Original models, uncompressed controls fine-tuned with the
+data and settings of NCA’s compressed-training stage, and NCA at 4× compression, evaluated as in Figure 6.
+Qwen3-4B-Instruct-2507 has no thinking mode and is not evaluated on long reasoning.
+Long context
+Long reasoning
+Model
+Variant
+RULER
+HELMET
+LongBench
+AIME
+MATH-500
+LCB
+Qwen3-4B-
+Instruct-2507
+Original
+91.21
+50.99
+47.52
+–
+–
+–
+Fine-tuned
+93.33
+50.56
+50.49
+–
+–
+–
+NCA (4×)
+93.69
+49.78
+50.75
+–
+–
+–
+Qwen3.5-4B
+Original
+96.31
+51.83
+46.52
+56.04
+90.20
+49.23
+Fine-tuned
+96.00
+54.10
+52.41
+71.25
+95.50
+56.00
+NCA (4×)
+95.35
+50.06
+51.34
+67.92
+93.85
+50.50
+Nemotron-3-
+Nano-4B
+Original
+92.83
+34.85
+44.36
+78.12
+93.20
+54.63
+Fine-tuned
+94.72
+44.31
+48.90
+80.42
+93.55
+56.17
+NCA (4×)
+93.18
+41.58
+47.59
+76.67
+92.60
+52.64
+H. Periodic Weak-Spot Probe
+Prior work [45] shows that fixed-stride compression can make retrieval depend on the source token’s position
+modulo the stride. We adapt its key–value retrieval probe to the NCA and CSA checkpoints at 4× compression
+in Table 3. In Figure 12, CSA, whose block size is 𝐵= 4, has a repeating four-token pattern, with accuracy
+ranging from 8.2% to 42.0% across the four phases. NCA varies by only 0.3 points across these phases, and a
+permutation test detects no effect of its own 32-token block phase either. Averaged over the same prompts,
+NCA scores 33.0% vs. 21.2% for CSA, although CSA is stronger at one of the four phases. On this probe,
+NCA shows much weaker four-token phase dependence than CSA, possibly due to its content-based anchor
+selection.
+23
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+0
+4
+8
+12
+16
+20
+24
+28
+31
+Source-key position tK mod 32
+0
+10
+20
+30
+40
+50
+60
+Retrieval accuracy (%)
+CSA: repeating 4-token pattern
+CSA
+NCA
+Figure 12 | Periodic weak spots: NCA vs.
+CSA on Qwen3.5-4B at 4× compression. Re-
+trieval accuracy by source-key position modulo
+32. Alternating bands mark groups of four tokens,
+which is CSA’s block size.
+I. Detailed Accuracy Results
+We present 11 detailed tables with the per-task accuracy results behind the previous sections. In the tables
+with several methods, the best compressed method at each ratio is in bold.
+Table 8 | RULER at 64K per task, Qwen3-4B-Instruct-2507.
+Ratio
+Method
+Single 1
+Single 2
+Single 3
+Multi-key 1
+Multi-key 2
+Multi-key 3
+Multi-value
+Multi-query
+Var. tracking
+Common words
+Frequent words
+QA 1
+QA 2
+Avg.
+–
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+98.0
+96.0
+100.0
+99.5
+98.4
+67.2
+98.7
+60.0
+68.0
+91.2
+4×
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+99.0
+99.5
+100.0
+96.2
+99.3
+66.0
+58.0
+93.7
+SnapKV
+94.0
+76.0
+2.0
+22.0
+6.0
+2.0
+12.0
+17.5
+96.8
+35.8
+94.0
+14.0
+24.0
+38.2
+KVzip
+100.0
+100.0
+100.0
+98.0
+98.0
+90.0
+100.0
+99.0
+98.8
+70.0
+96.0
+62.0
+66.0
+90.6
+FastKVzip
+100.0
+100.0
+100.0
+98.0
+96.0
+94.0
+96.5
+99.0
+99.2
+70.4
+96.0
+68.0
+68.0
+91.2
+Attn. Matching
+98.0
+100.0
+100.0
+100.0
+98.0
+96.0
+100.0
+99.5
+95.6
+65.0
+94.0
+56.0
+64.0
+89.7
+8×
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+99.5
+100.0
+96.4
+100.0
+64.0
+60.0
+93.8
+SnapKV
+88.0
+58.0
+2.0
+10.0
+2.0
+2.0
+10.0
+16.0
+95.2
+20.0
+92.0
+10.0
+18.0
+32.6
+KVzip
+100.0
+100.0
+100.0
+82.0
+90.0
+80.0
+81.5
+95.0
+98.8
+59.4
+95.3
+44.0
+56.0
+83.2
+FastKVzip
+100.0
+98.0
+100.0
+74.0
+88.0
+98.0
+67.5
+94.0
+99.2
+48.4
+97.3
+52.0
+54.0
+82.3
+Attn. Matching
+90.0
+96.0
+98.0
+100.0
+96.0
+98.0
+97.5
+98.0
+87.2
+57.0
+91.3
+60.0
+64.0
+87.2
+16×
+NCA
+100.0
+100.0
+98.0
+100.0
+100.0
+78.0
+99.5
+99.0
+100.0
+95.4
+100.0
+60.0
+46.0
+90.5
+SnapKV
+62.0
+18.0
+2.0
+4.0
+0.0
+2.0
+10.0
+16.0
+94.8
+11.0
+89.3
+8.0
+16.0
+25.6
+KVzip
+100.0
+72.0
+88.0
+58.0
+72.0
+38.0
+52.0
+80.5
+98.8
+22.2
+86.7
+34.0
+40.0
+64.8
+FastKVzip
+100.0
+72.0
+66.0
+56.0
+74.0
+62.0
+34.5
+51.0
+97.6
+12.4
+86.0
+22.0
+44.0
+59.8
+Attn. Matching
+80.0
+80.0
+48.0
+68.0
+84.0
+16.0
+69.0
+74.5
+75.6
+44.6
+87.3
+52.0
+40.0
+63.0
+Table 9 | HELMET at 64K per category, Qwen3-4B-Instruct-2507.
+Ratio
+Method
+Recall
+RAG
+Re-rank
+Cite
+LongQA
+Summ.
+ICL
+Avg.
+–
+Uncompressed
+99.8
+59.2
+22.4
+22.4
+38.2
+28.1
+86.9
+51.0
+4×
+NCA
+99.1
+61.8
+34.0
+6.4
+38.4
+23.1
+85.7
+49.8
+SnapKV
+13.8
+38.1
+1.9
+7.4
+30.1
+22.1
+77.6
+27.3
+KVzip
+98.9
+58.5
+22.2
+20.5
+38.4
+27.9
+87.1
+50.5
+FastKVzip
+99.6
+58.7
+21.3
+17.0
+33.7
+26.6
+87.0
+49.1
+Attn. Matching
+71.3
+58.6
+16.0
+21.7
+38.8
+27.5
+86.7
+45.8
+8×
+NCA
+98.8
+60.7
+29.0
+4.1
+38.1
+20.5
+84.7
+48.0
+SnapKV
+8.8
+33.0
+0.6
+4.5
+26.9
+17.2
+63.6
+22.1
+KVzip
+92.1
+57.6
+14.8
+11.8
+26.3
+25.5
+85.9
+44.9
+FastKVzip
+93.9
+54.2
+15.8
+5.3
+8.7
+17.8
+85.3
+40.2
+Attn. Matching
+57.5
+57.1
+14.3
+19.5
+37.7
+29.0
+86.6
+43.1
+16×
+NCA
+78.4
+59.0
+20.5
+2.0
+32.5
+20.1
+81.6
+42.0
+SnapKV
+7.7
+28.8
+0.6
+3.5
+20.8
+12.6
+51.2
+17.9
+KVzip
+64.8
+41.2
+9.0
+3.9
+8.1
+15.6
+82.3
+32.1
+FastKVzip
+81.4
+40.1
+7.8
+1.7
+8.1
+12.9
+81.0
+33.3
+Attn. Matching
+34.5
+50.5
+7.7
+17.1
+37.5
+26.7
+85.0
+37.0
+24
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Table 10 | LongBench per task, Qwen3-4B-Instruct-2507.
+Ratio
+Method
+2wikimqa
+gov_report
+hotpotqa
+multifieldqa
+musique
+narrativeqa
+passage_count
+passage_retrieval
+qasper
+qmsum
+repobench-p
+samsum
+trec
+triviaqa
+Avg.
+–
+Uncompressed
+43.4
+30.7
+58.8
+49.9
+24.5
+27.0
+1.5
+100.0
+44.6
+22.4
+55.6
+45.3
+73.5
+87.9
+47.5
+4×
+NCA
+50.8
+33.0
+60.8
+53.2
+33.3
+31.3
+2.5
+100.0
+48.3
+26.1
+61.7
+44.1
+77.0
+88.4
+50.7
+SnapKV
+31.2
+28.6
+47.9
+33.6
+14.8
+23.5
+0.8
+92.0
+33.0
+20.8
+54.8
+45.7
+63.0
+84.7
+41.0
+KVzip
+46.5
+30.0
+59.6
+50.4
+24.5
+25.8
+1.2
+100.0
+44.4
+22.9
+57.3
+44.8
+76.0
+88.2
+48.0
+FastKVzip
+45.1
+30.6
+59.9
+51.0
+24.4
+27.4
+3.2
+100.0
+44.7
+22.6
+57.7
+44.4
+74.5
+86.9
+48.0
+Attn. Matching
+43.0
+30.9
+56.8
+50.7
+24.5
+27.5
+1.8
+100.0
+43.2
+23.0
+55.1
+44.9
+73.0
+84.3
+47.0
+8×
+NCA
+51.0
+33.0
+60.3
+52.4
+29.4
+30.7
+2.0
+100.0
+47.0
+26.3
+61.2
+42.7
+77.5
+87.9
+50.1
+SnapKV
+27.7
+27.0
+39.2
+31.8
+13.3
+19.8
+0.5
+61.5
+29.1
+19.4
+55.3
+44.7
+61.0
+82.7
+36.6
+KVzip
+46.2
+29.0
+55.8
+51.5
+22.1
+23.6
+5.5
+82.5
+41.2
+22.6
+58.0
+43.3
+73.5
+83.0
+45.6
+FastKVzip
+40.6
+29.0
+53.9
+52.7
+17.4
+25.4
+5.5
+78.5
+42.7
+22.6
+59.4
+43.7
+72.0
+83.4
+44.8
+Attn. Matching
+42.1
+30.7
+57.2
+51.2
+25.7
+26.7
+1.2
+83.5
+41.6
+22.6
+54.2
+44.6
+73.5
+84.2
+45.7
+16×
+NCA
+46.9
+32.8
+58.0
+50.4
+29.1
+29.3
+5.0
+100.0
+45.4
+25.8
+62.2
+44.2
+71.5
+86.2
+49.1
+SnapKV
+26.7
+26.0
+34.7
+27.6
+10.0
+15.2
+1.6
+33.2
+24.2
+18.6
+56.0
+43.6
+59.0
+79.5
+32.6
+KVzip
+27.8
+26.4
+43.2
+41.9
+11.2
+21.2
+3.5
+34.5
+32.8
+21.4
+58.3
+42.6
+67.0
+66.8
+35.6
+FastKVzip
+38.4
+25.9
+44.0
+45.1
+12.3
+21.9
+5.0
+25.0
+33.9
+21.6
+58.2
+42.9
+65.0
+80.9
+37.1
+Attn. Matching
+43.0
+30.2
+55.5
+46.4
+25.5
+25.5
+1.0
+53.5
+41.5
+22.5
+53.4
+44.5
+70.5
+83.3
+42.6
+Table 11 | RULER at 64K per task, Qwen3.5-4B.
+Ratio
+Method
+Single 1
+Single 2
+Single 3
+Multi-key 1
+Multi-key 2
+Multi-key 3
+Multi-value
+Multi-query
+Var. tracking
+Common words
+Frequent words
+QA 1
+QA 2
+Avg.
+–
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+86.0
+66.0
+96.3
+4×
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+99.5
+100.0
+100.0
+100.0
+100.0
+78.0
+62.0
+95.3
+SnapKV
+100.0
+28.0
+2.0
+16.0
+18.0
+26.0
+62.5
+27.5
+99.6
+82.2
+97.3
+18.0
+38.0
+47.3
+KVzip
+100.0
+98.0
+92.0
+98.0
+100.0
+84.0
+83.5
+98.5
+100.0
+93.4
+75.3
+52.0
+52.0
+86.7
+FastKVzip
+100.0
+100.0
+98.0
+100.0
+96.0
+100.0
+76.5
+98.5
+100.0
+83.8
+78.0
+32.0
+48.0
+85.4
+Attn. Matching
+100.0
+96.0
+4.0
+94.0
+100.0
+70.0
+86.5
+90.0
+88.4
+90.6
+85.3
+66.0
+52.0
+78.7
+8×
+NCA
+100.0
+100.0
+98.0
+100.0
+96.0
+56.0
+100.0
+100.0
+100.0
+99.6
+100.0
+68.0
+66.0
+91.0
+SnapKV
+100.0
+12.0
+2.0
+10.0
+14.0
+12.0
+40.5
+22.5
+98.8
+79.2
+93.3
+10.0
+24.0
+39.9
+KVzip
+100.0
+56.0
+12.0
+60.0
+38.0
+14.0
+38.5
+45.5
+100.0
+44.2
+84.7
+16.0
+20.0
+48.4
+FastKVzip
+100.0
+32.0
+10.0
+12.0
+84.0
+46.0
+9.5
+16.0
+100.0
+40.6
+69.3
+12.0
+18.0
+42.3
+Attn. Matching
+100.0
+64.0
+2.0
+58.0
+50.0
+6.0
+44.5
+45.5
+82.0
+70.6
+84.7
+54.0
+46.0
+54.4
+16×
+NCA
+100.0
+100.0
+100.0
+100.0
+44.0
+8.0
+100.0
+100.0
+100.0
+99.2
+100.0
+58.0
+50.0
+81.5
+SnapKV
+100.0
+6.0
+2.0
+6.0
+8.0
+12.0
+27.0
+18.0
+96.8
+64.0
+88.0
+6.0
+26.0
+35.4
+KVzip
+100.0
+2.0
+2.0
+6.0
+6.0
+6.0
+4.5
+4.5
+100.0
+37.2
+82.0
+8.0
+22.0
+29.2
+FastKVzip
+100.0
+0.0
+2.0
+2.0
+14.0
+6.0
+2.0
+4.0
+100.0
+20.0
+84.0
+10.0
+20.0
+28.0
+Attn. Matching
+100.0
+40.0
+2.0
+38.0
+6.0
+6.0
+19.0
+28.5
+82.0
+31.8
+80.0
+22.0
+32.0
+37.5
+Table 12 | HELMET at 64K per category, Qwen3.5-4B.
+Ratio
+Method
+Recall
+RAG
+Re-rank
+Cite
+LongQA
+Summ.
+ICL
+Avg.
+–
+Uncompressed
+98.8
+52.1
+41.8
+19.7
+47.7
+30.0
+72.8
+51.8
+4×
+NCA
+99.5
+64.0
+32.2
+5.5
+42.4
+21.9
+84.8
+50.1
+SnapKV
+17.9
+25.2
+4.1
+10.4
+36.8
+23.0
+65.9
+26.2
+KVzip
+86.6
+27.8
+13.9
+5.0
+8.0
+15.9
+76.2
+33.3
+FastKVzip
+95.2
+25.4
+9.3
+4.3
+6.7
+15.1
+81.5
+33.9
+Attn. Matching
+58.8
+38.3
+17.9
+10.4
+46.3
+27.5
+59.4
+36.9
+8×
+NCA
+69.8
+61.4
+33.9
+19.4
+35.9
+19.9
+80.8
+45.9
+SnapKV
+10.2
+19.1
+1.9
+5.9
+33.6
+19.8
+55.7
+20.9
+KVzip
+30.9
+10.0
+0.6
+2.8
+3.9
+10.0
+57.7
+16.5
+FastKVzip
+42.7
+8.5
+1.6
+1.1
+3.5
+6.2
+78.5
+20.3
+Attn. Matching
+33.1
+31.7
+9.0
+12.5
+45.3
+26.5
+55.0
+30.5
+16×
+NCA
+38.4
+60.0
+22.3
+13.6
+41.8
+19.6
+77.9
+39.1
+SnapKV
+8.5
+13.4
+1.4
+4.6
+28.7
+14.0
+46.4
+16.7
+KVzip
+4.7
+9.1
+0.4
+1.0
+3.3
+3.6
+40.6
+9.0
+FastKVzip
+8.9
+6.1
+0.2
+0.9
+3.0
+4.7
+66.8
+12.9
+Attn. Matching
+24.7
+20.8
+9.0
+12.4
+40.6
+24.8
+52.0
+26.3
+25
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Table 13 | LongBench per task, Qwen3.5-4B.
+Ratio
+Method
+2wikimqa
+gov_report
+hotpotqa
+multifieldqa
+musique
+narrativeqa
+passage_count
+passage_retrieval
+qasper
+qmsum
+repobench-p
+samsum
+trec
+triviaqa
+Avg.
+–
+Uncompressed
+57.7
+31.8
+64.7
+58.2
+45.3
+30.6
+8.5
+92.4
+45.8
+21.9
+45.3
+2.5
+64.5
+82.1
+46.5
+4×
+NCA
+65.0
+35.1
+63.7
+52.6
+40.7
+28.9
+4.0
+100.0
+43.5
+24.7
+58.6
+43.2
+70.0
+88.8
+51.3
+SnapKV
+42.4
+30.5
+54.1
+38.9
+28.2
+25.1
+8.5
+67.5
+36.0
+20.0
+41.0
+3.0
+56.5
+75.3
+37.7
+KVzip
+40.5
+29.4
+49.0
+48.2
+25.7
+24.8
+13.0
+58.5
+36.5
+20.9
+37.9
+19.8
+56.5
+68.0
+37.8
+FastKVzip
+51.2
+29.2
+53.7
+52.7
+24.2
+25.1
+9.0
+48.5
+36.8
+20.6
+42.8
+5.1
+67.0
+76.0
+38.7
+Attn. Matching
+49.9
+31.1
+60.7
+51.4
+38.8
+29.9
+10.2
+49.3
+40.6
+21.6
+39.7
+1.1
+62.5
+61.2
+39.2
+8×
+NCA
+60.8
+33.3
+65.0
+50.9
+36.0
+26.9
+6.5
+100.0
+42.5
+23.1
+59.3
+42.4
+72.5
+89.2
+50.6
+SnapKV
+36.2
+28.9
+44.5
+33.0
+21.9
+25.4
+9.0
+47.2
+30.8
+18.4
+36.8
+3.6
+52.5
+69.5
+32.7
+KVzip
+32.8
+26.1
+34.1
+31.6
+11.7
+17.3
+8.5
+25.3
+31.0
+17.9
+33.6
+12.8
+49.5
+43.6
+26.8
+FastKVzip
+42.2
+25.9
+45.0
+41.0
+14.2
+20.4
+6.5
+31.5
+29.4
+18.4
+40.8
+5.0
+62.5
+69.1
+32.3
+Attn. Matching
+48.0
+30.4
+55.2
+47.1
+32.0
+29.0
+9.7
+30.8
+39.3
+21.3
+33.4
+0.6
+62.5
+60.1
+35.7
+16×
+NCA
+62.6
+32.6
+61.3
+49.3
+41.1
+27.9
+1.5
+100.0
+40.8
+23.2
+58.6
+43.0
+65.5
+90.2
+49.8
+SnapKV
+29.7
+27.8
+39.4
+27.8
+17.2
+21.9
+10.0
+35.8
+27.9
+17.0
+36.3
+4.4
+47.5
+62.5
+28.9
+KVzip
+26.8
+25.5
+29.5
+26.0
+10.6
+14.0
+8.0
+15.0
+25.3
+17.0
+31.8
+11.1
+44.0
+36.0
+22.9
+FastKVzip
+38.6
+25.0
+40.0
+31.4
+9.6
+18.4
+6.0
+29.0
+25.6
+18.1
+38.8
+4.5
+62.0
+65.0
+29.4
+Attn. Matching
+45.6
+29.4
+49.9
+40.4
+26.9
+26.7
+8.2
+15.1
+33.9
+20.2
+29.3
+0.6
+60.5
+54.2
+31.5
+Table 14 | RULER at 64K per task, Nemotron-3-Nano-4B.
+Ratio
+Method
+Single 1
+Single 2
+Single 3
+Multi-key 1
+Multi-key 2
+Multi-key 3
+Multi-value
+Multi-query
+Var. tracking
+Common words
+Frequent words
+QA 1
+QA 2
+Avg.
+–
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+98.0
+100.0
+100.0
+100.0
+100.0
+97.4
+91.3
+56.0
+64.0
+92.8
+4×
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+98.0
+97.3
+58.0
+58.0
+93.2
+SnapKV
+100.0
+0.0
+0.0
+6.0
+10.0
+2.0
+9.0
+33.0
+93.6
+96.8
+86.7
+10.0
+22.0
+36.1
+KVzip
+100.0
+100.0
+100.0
+92.0
+90.0
+100.0
+99.5
+100.0
+98.4
+96.4
+84.7
+28.0
+54.0
+87.9
+FastKVzip
+100.0
+100.0
+100.0
+100.0
+90.0
+100.0
+100.0
+99.5
+100.0
+97.0
+82.7
+32.0
+50.0
+88.6
+Attn. Matching
+98.0
+100.0
+94.0
+100.0
+70.0
+6.0
+99.0
+98.5
+67.2
+94.2
+88.0
+20.0
+42.0
+75.1
+8×
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+92.0
+98.5
+100.0
+99.2
+91.0
+92.7
+42.0
+48.0
+89.5
+SnapKV
+100.0
+0.0
+0.0
+6.0
+4.0
+2.0
+8.0
+13.0
+87.2
+96.8
+80.0
+10.0
+22.0
+33.0
+KVzip
+100.0
+100.0
+96.0
+52.0
+82.0
+58.0
+82.5
+86.5
+98.4
+95.2
+76.7
+8.0
+36.0
+74.7
+FastKVzip
+100.0
+88.0
+92.0
+72.0
+46.0
+46.0
+84.0
+77.0
+98.4
+97.0
+62.0
+18.0
+36.0
+70.5
+Attn. Matching
+100.0
+100.0
+92.0
+96.0
+14.0
+0.0
+97.5
+95.5
+63.2
+94.8
+91.3
+20.0
+36.0
+69.3
+16×
+NCA
+100.0
+100.0
+100.0
+98.0
+70.0
+0.0
+99.0
+99.0
+98.0
+90.0
+95.3
+28.0
+32.0
+77.6
+SnapKV
+100.0
+0.0
+0.0
+4.0
+2.0
+0.0
+8.0
+12.0
+82.4
+96.4
+74.0
+12.0
+22.0
+31.8
+KVzip
+100.0
+64.0
+62.0
+48.0
+46.0
+0.0
+29.5
+63.0
+98.4
+81.8
+53.3
+10.0
+18.0
+51.8
+FastKVzip
+100.0
+24.0
+18.0
+14.0
+16.0
+0.0
+10.0
+35.0
+96.4
+88.8
+48.0
+10.0
+18.0
+36.8
+Attn. Matching
+98.0
+96.0
+72.0
+94.0
+6.0
+0.0
+96.0
+94.0
+48.8
+95.2
+90.0
+12.0
+30.0
+64.0
+Table 15 | HELMET at 64K per category, Nemotron-3-Nano-4B.
+Ratio
+Method
+Recall
+RAG
+Re-rank
+Cite
+LongQA
+Summ.
+ICL
+Avg.
+–
+Uncompressed
+99.8
+60.3
+2.2
+18.9
+42.1
+18.1
+2.6
+34.8
+4×
+NCA
+100.0
+56.0
+4.2
+3.9
+38.7
+15.0
+73.2
+41.6
+SnapKV
+15.5
+43.4
+0.0
+5.4
+33.5
+14.1
+0.6
+16.1
+KVzip
+98.4
+54.2
+0.0
+3.0
+40.3
+16.7
+1.2
+30.6
+FastKVzip
+98.0
+52.3
+0.0
+1.3
+35.6
+16.1
+0.8
+29.2
+Attn. Matching
+40.6
+53.3
+0.8
+13.4
+40.4
+18.7
+1.8
+24.2
+8×
+NCA
+91.1
+50.0
+2.7
+1.5
+36.9
+15.0
+66.5
+37.7
+SnapKV
+9.2
+37.4
+0.0
+3.6
+27.4
+10.3
+0.4
+12.6
+KVzip
+76.9
+39.5
+0.0
+0.6
+28.7
+12.8
+0.2
+22.7
+FastKVzip
+71.4
+41.2
+0.0
+1.1
+28.5
+7.7
+0.2
+21.4
+Attn. Matching
+26.1
+48.2
+0.4
+8.4
+37.4
+19.0
+1.6
+20.2
+16×
+NCA
+46.5
+43.2
+0.5
+2.0
+33.1
+17.3
+58.9
+28.8
+SnapKV
+7.8
+33.6
+0.0
+1.9
+23.9
+9.6
+0.3
+11.0
+KVzip
+29.4
+31.5
+0.0
+0.5
+23.6
+7.4
+0.2
+13.2
+FastKVzip
+26.4
+35.8
+0.0
+0.6
+24.8
+5.7
+0.1
+13.3
+Attn. Matching
+23.2
+45.8
+0.0
+4.9
+36.2
+18.2
+0.5
+18.4
+26
+
+
+Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression
+Table 16 | LongBench per task, Nemotron-3-Nano-4B.
+Ratio
+Method
+2wikimqa
+gov_report
+hotpotqa
+multifieldqa
+musique
+narrativeqa
+passage_count
+passage_retrieval
+qasper
+qmsum
+repobench-p
+samsum
+trec
+triviaqa
+Avg.
+–
+Uncompressed
+59.3
+28.6
+67.6
+48.5
+40.1
+24.5
+3.5
+70.0
+39.7
+21.3
+54.8
+13.0
+65.5
+84.7
+44.4
+4×
+NCA
+59.8
+32.1
+65.5
+47.3
+36.2
+25.0
+1.0
+88.5
+41.2
+24.1
+54.3
+35.0
+68.5
+87.8
+47.6
+SnapKV
+43.5
+27.2
+56.0
+33.1
+26.9
+20.4
+5.0
+44.5
+30.2
+19.5
+53.4
+14.2
+54.0
+83.9
+36.6
+KVzip
+47.2
+28.6
+60.0
+44.8
+33.2
+21.1
+3.0
+15.0
+33.4
+21.1
+54.8
+15.7
+54.5
+85.5
+37.0
+FastKVzip
+52.9
+27.1
+58.2
+44.1
+29.7
+20.2
+2.5
+29.5
+34.5
+21.0
+54.1
+15.8
+61.0
+84.2
+38.2
+Attn. Matching
+48.6
+27.6
+57.9
+40.3
+30.9
+21.8
+3.5
+23.0
+34.1
+21.6
+54.1
+13.5
+58.5
+83.7
+37.1
+8×
+NCA
+53.8
+31.8
+60.7
+44.9
+32.0
+26.4
+0.5
+74.5
+41.3
+23.3
+55.0
+36.9
+67.0
+86.4
+45.3
+SnapKV
+37.8
+26.3
+46.6
+27.5
+22.2
+19.4
+4.0
+27.5
+27.8
+19.4
+53.0
+14.0
+47.0
+82.4
+32.5
+KVzip
+42.2
+24.7
+43.6
+33.4
+17.9
+16.6
+2.5
+11.5
+25.5
+19.6
+52.4
+18.8
+46.5
+82.7
+31.3
+FastKVzip
+47.4
+23.7
+51.7
+34.2
+16.8
+16.5
+2.0
+17.5
+30.3
+19.6
+53.0
+16.8
+57.0
+78.7
+33.2
+Attn. Matching
+39.7
+26.0
+53.0
+34.5
+25.2
+20.3
+3.5
+18.5
+31.9
+20.7
+53.5
+14.6
+51.5
+81.5
+33.9
+16×
+NCA
+51.7
+30.6
+59.7
+41.6
+27.7
+24.4
+0.5
+34.0
+36.8
+23.0
+55.1
+34.2
+65.5
+86.4
+40.8
+SnapKV
+34.1
+25.4
+37.1
+24.0
+19.1
+15.3
+3.5
+18.5
+25.6
+18.9
+53.2
+14.4
+42.5
+79.4
+29.3
+KVzip
+36.4
+23.6
+34.9
+26.3
+12.4
+12.8
+2.0
+10.0
+21.7
+19.3
+51.4
+15.9
+41.5
+76.8
+27.5
+FastKVzip
+40.1
+23.0
+44.3
+27.7
+13.6
+13.3
+2.0
+15.5
+27.5
+19.1
+53.4
+13.4
+48.5
+68.3
+29.3
+Attn. Matching
+41.2
+25.2
+51.3
+28.8
+22.2
+20.6
+3.0
+14.5
+28.5
+20.4
+52.2
+15.5
+48.0
+77.9
+32.1
+Table 17 | RULER per task at each context length on Qwen3.5-4B, with NCA at 4× compression ratio trained
+on 64K-token sequences. The 64K rows are the runs of Figure 6.
+Length
+Method
+Single 1
+Single 2
+Single 3
+Multi-key 1
+Multi-key 2
+Multi-key 3
+Multi-value
+Multi-query
+Var. tracking
+Common words
+Frequent words
+QA 1
+QA 2
+Avg.
+32K
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+88.0
+66.0
+96.5
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+99.0
+100.0
+100.0
+100.0
+100.0
+80.0
+68.0
+95.9
+64K
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+86.0
+66.0
+96.3
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+99.5
+100.0
+100.0
+100.0
+100.0
+78.0
+62.0
+95.3
+128K
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+100.0
+97.3
+82.0
+54.0
+94.9
+NCA
+100.0
+100.0
+100.0
+100.0
+100.0
+98.0
+100.0
+100.0
+99.6
+96.8
+98.7
+82.0
+60.0
+95.0
+256K
+Uncompressed
+100.0
+100.0
+100.0
+100.0
+98.0
+100.0
+100.0
+100.0
+100.0
+99.6
+98.7
+82.0
+48.0
+94.3
+NCA
+100.0
+100.0
+100.0
+100.0
+88.0
+68.0
+93.5
+99.5
+96.8
+96.6
+100.0
+68.0
+50.0
+89.3
+Table 18 | HELMET per category at each context length on Qwen3.5-4B, with NCA at 4× compression ratio
+trained on 64K-token sequences. The 64K rows are the runs of Figure 6.
+Length
+Method
+Recall
+RAG
+Re-rank
+Cite
+LongQA
+Summ.
+ICL
+Avg.
+32K
+Uncompressed
+97.5
+53.3
+53.5
+35.1
+42.5
+29.2
+57.2
+52.6
+NCA
+100.0
+65.8
+40.2
+13.6
+36.7
+19.5
+81.6
+51.1
+64K
+Uncompressed
+98.8
+52.1
+41.8
+19.7
+47.7
+30.0
+72.8
+51.8
+NCA
+99.5
+64.0
+32.2
+5.5
+42.4
+21.9
+84.8
+50.1
+128K
+Uncompressed
+99.2
+58.8
+33.4
+6.0
+54.2
+32.7
+85.4
+52.8
+NCA
+99.5
+60.6
+24.6
+2.8
+45.6
+19.5
+86.0
+48.4
+27

@@ -1,0 +1,2442 @@
+LLMGD: Compressing LLMs with Layerwise
+Geodesic Distances
+Soumen Sikder Shuvo
+Jinwen Wu
+Zhuo Feng
+Department of Electrical and Computer Engineering
+Stevens Institute of Technology
+{sshuvo, jwu74, zfeng12}@stevens.edu
+Abstract
+Compressing large language models (LLMs) requires knowing which layers can
+tolerate pruning or reduced precision. We address this with LLMGD, a layer-sensitivity
+metric computed from the geometry of the entire calibration population rather than
+from a statistic of a layer’s weights, activations or gradients. A graph is built over
+all calibration samples at a layer’s input and again at its output, each graph is turned
+into a symmetric positive definite (SPD) precision matrix through a probabilistic
+graphical model, and the score is the affine-invariant Riemannian distance between
+the two matrices. We characterize exactly what this distance measures. Writing λi
+for the generalized eigenvalues of the two precision matrices, LLMGD is the ℓ2 norm
+of (logλ1,...,logλN), and the ℓ∞norm of the same vector is the Thompson metric,
+which equals the log distortion of the two quadratic forms and upper bounds twice the
+log of the layer’s node-restricted bi-Lipschitz constant. The two norms agree up to a
+factor of
+√
+N, and we give a statistical reason to prefer the ℓ2 member. Applied to a
+layer’s clean and quantized representations, the same identity bounds the geometric
+damage that quantization causes. Empirically, we study mixed-precision quantization
+and layer pruning. Against nine layer-sensitivity criteria on 24 models from ten
+families (1.3B to 32B parameters), including Hessian-trace, Fisher, gradient-based
+and quantization-aware criteria, LLMGD matches the strongest of them in the number
+of high-precision layers needed at both the 1.10× and 1.05× perplexity targets, using
+only forward passes through the unquantized model. It also clearly outperforms
+cosine similarity, the most widely used criterion computed from hidden states: it
+needs fewer high-precision layers on most models and gives a 1.34× weight-memory
+reduction at the 1.05× target, against 1.26×. For pruning, blockwise LLMGD selects
+contiguous blocks whose replacement yields post-pruning perplexity up to 8× lower
+than cosine-similarity selection and up to 17× lower than KL-divergence selection on
+OPT models. On mathematical reasoning, keeping four LLMGD-selected layers in
+FP16 recovers most of the math-benchmark accuracy lost to INT4.
+1
+Introduction
+Large language models are expensive to deploy in memory, latency and energy [43, 44, 51], and
+model compression is the standard response. Its two most common forms, pruning, which removes
+transformations, and quantization, which lowers their numerical precision, operate at different
+levels but rest on one question: which transformations in a transformer matter, and which can be
+simplified without hurting model quality.
+Preprint.
+arXiv:2612.09079v1  [cs.LG]  5 Dec 2026
+
+
+There is growing evidence that layers are far from equally important. Some carry out substantial
+representational updates, while others barely change the residual stream or tolerate coarse numerical
+approximation [18, 19, 30, 45]. A principled way to measure the role of each layer is therefore needed.
+We take a geometric view. A transformer layer maps an input hidden-state manifold to an output
+hidden-state manifold, and how strongly it distorts that manifold is a natural indicator of its role. A
+contiguous block that changes the geometry only slightly is a candidate for removal, and a single
+layer that distorts it strongly is likely to be sensitive to reduced precision; both are granularities
+of the same quantity.
+We make this precise with LLMGD, a layerwise criterion based on geodesic distances between
+precision matrices estimated from hidden states. We use probabilistic graphical models to derive
+precision matrices summarizing the dependency structure of a layer’s embeddings. These matrices
+are symmetric positive definite (SPD) and so lie on a non-Euclidean manifold where distances
+are measured by the affine-invariant Riemannian metric (AIRM), giving a smooth measure of
+representational distortion at two granularities: blockwise over contiguous intervals for pruning,
+and layerwise for mixed-precision allocation. The criteria in common use score a layer from its
+own weights, its activation statistics, gradients, or the loss of a quantized model. LLMGD instead
+scores it by how it deforms the relational geometry of the whole calibration population, through
+a graph over samples rather than a statistic of features.
+LLMGD also admits an exact geometric interpretation: it is the ℓ2 norm of the log generalized
+eigenvalues of the precision matrices at a layer’s input and output, whose ℓ∞norm is the Thompson
+metric [4, 42], the exact log distortion of the two quadratic forms. It requires only forward passes
+through the unquantized model, with no gradients, second-order information or quantized network,
+and the comparison against criteria that need these is the main empirical content of the paper. We
+claim effectiveness relative to the nine alternatives we implement, on the models and settings we
+describe, not optimality or dominance on every model; Section 6 reports where competing criteria
+do better and Section 8 what we have not tested.
+Contributions.
+• We propose scoring layer sensitivity by the deformation a layer applies to the geometry of
+the whole calibration population, and instantiate it as LLMGD, a geodesic distance between
+SPD precision matrices of sample graphs, used blockwise for pruning and layerwise for
+quantization (Section 3).
+• We compare LLMGD against nine layer-sensitivity criteria on 24 models from ten families,
+organized by what each criterion requires at computation time. Needing neither gradients
+nor a quantized model, LLMGD matches the strongest criteria, which need one or both, and
+clearly outperforms cosine similarity; we report where it wins, ties and loses (Section 6).
+• We characterize LLMGD geometrically. It is the ℓ2 norm of a log-spectrum whose ℓ∞norm is
+the Thompson metric, which equals the log distortion of the layer’s quadratic forms exactly
+and bounds its node-restricted bi-Lipschitz distortion in the induced resistance metrics; the
+two norms are equivalent up to √N −1 for the precision matrices we construct. Applied
+to a layer’s clean and quantized precision matrices, the same identity bounds the damage
+quantization does to that layer’s representation (Section 4).
+2
+Related Work
+Probabilistic graphical models.
+PGMs model dependencies among random variables through
+graph-based representations [24]. In the setting we use, each node is a sample embedding and
+weighted edges connect samples with strong pairwise affinity, so the edge configuration collectively
+approximates the underlying data manifold [34]. Our precision matrices are estimated by graph
+learning from smooth signals [10, 11, 21], a Laplacian-constrained specialization of graphical
+2
+
+
+Lasso [17], and sparsified using spectral sparsification [39] implemented through low-resistance-
+diameter decomposition [1, 8].
+Layer pruning.
+Depth pruning removes whole layers or blocks rather than attention heads [31],
+filters [29], or individual weights [15, 41, 47]. ShortGPT [30] ranks layers by Block Influence,
+LaCo [48] merges layers, Gromov et al. [19] use angular distance between residual states, and
+Kim et al. [22] and Song et al. [37] study depth pruning with and without recovery training. Block
+Influence equals 1 −cosine similarity and so shares the limitations of angular criteria discussed
+in Appendix C. Unlike methods that remove layers without adaptation, we replace the removed
+block with a lightweight trained module, which also preserves the sequential computation flow
+more naturally than pruning non-contiguous layers.
+Layer sensitivity for quantization.
+A large family of criteria rank layers by estimated sensitivity
+so that precision can be allocated unevenly: HAWQ [12] uses the top Hessian eigenvalue and HAWQ-
+V2 [13] the Hessian trace, optionally weighted by the quantization perturbation of the weights;
+SqueezeLLM [23] uses Fisher information; SensiBoost and KurtBoost [50] use, respectively, the
+output error a layer incurs when its weights are quantized and the kurtosis of its weights; DeltaLoss
+[7] estimates the loss change under quantization by a first-order expansion, combining quantization
+error with gradients taken on the quantized model; and NVIDIA AutoQuantize [32] scores candidate
+formats using gradient information. These criteria differ not only in accuracy but in what they
+require at computation time, and Section 6 organizes them on that basis. Uniform low-bit methods
+such as GPTQ [16], AWQ [27] and HQQ [3] are complementary; we use HQQ as the quantizer
+and compare allocation criteria on top of it.
+Geometry of SPD matrices.
+The affine-invariant metric on the SPD cone [4, 33] is one of several
+natural choices, alongside the log-Euclidean metric [2] and the Thompson (part) metric [4, 42].
+Section 4 shows that the last of these is precisely the quantity a bi-Lipschitz analysis calls for, and
+explains why we nonetheless compute the affine-invariant one. Methods that compare representations
+by similarity indices such as CKA [25] are invariant to isotropic scaling, so a layer that changes the
+scale of its representation is indistinguishable from one that leaves it unchanged; cosine similarity,
+which we use as a baseline, has the same property. LLMGD does register a change of scale. This
+lets it see a rescaling that these measures miss, but it also means the score mixes changes of scale
+with changes of geometry, which Section 8 discusses as a possible confound. Like these measures
+it is symmetric, and so does not separate expansion from contraction.
+3
+Layerwise Geodesic Distance
+Figure 1 outlines the LLMGD pipeline, which consists of two phases: (1) precision matrix construc-
+tion from hidden-state embeddings, and (2) geodesic distance computation on the SPD manifold.
+3.1
+Precision Matrix Construction
+Hidden state extraction and pooling.
+We sample N sequences from a calibration corpus, pass
+them through the model in evaluation mode, retrieve the full stack of hidden states, and mean-pool
+over the token dimension to obtain one vector per sequence per layer:
+h(ℓ)
+p
+= 1
+Tp
+Tp
+∑
+t=1
+H(ℓ)
+p,t ∈RD,
+p = 1,...,N,
+(1)
+where H(ℓ)
+p,t ∈RD is the embedding of token t of sample p at layer ℓand D is the hidden width.
+Stacking over samples gives X(ℓ) ∈RN×D. The orientation of X(ℓ) is the modeling choice on which
+the rest of the construction depends, so we state it explicitly: we treat the N samples as graph nodes
+and the D coordinates as D real-valued signals on those nodes. This is the graph-learning-from-
+smooth-signals setting of Dong et al. [10] and Kalofolias [21] rather than a Gaussian graphical
+3
+
+
+Layer-wise Precision
+Matrix Estimation
+Pooling
+Transformer Layer [0]
+𝐈𝐧𝐩𝐮𝐭∈ ℝ𝑵 × 𝑻
+Hidden State
+Vector Emb. ℝ𝑵 × 𝑫
+Riemannian Manifold
+LLM
+Transformer Layer [1]
+Transformer Layer [2]
+Transformer Layer [ℓ-1]
+Pooling
+Pooling
+Pooling
+PGM
+PGM
+PGM
+High Dim. Emb. 
+ℝ𝑵 × 𝑻 × 𝑫
+h[0]
+h[1]
+h[2]
+h[3]
+h[4]
+h[5]
+Θ!
+Θ"
+Θ#
+Θ$
+𝑑%&
+Hidden State Extraction
+(1) Precision Matrix Estimation
+(2) LLMGD Calc.
+PGM
+Geodesic Distance,
+𝑑ℓ(Θ"#, Θ$%&) = ' log' 𝜆( Θ"#
+)*Θ$%&
+(
+*
+'
+…
+…
+…
+Figure 1: A high-level overview of the LLMGD pipeline, including hidden state extraction, (Phase 1)
+construction of a graph-based precision matrix motivated by a PGM, and (Phase 2) geodesic distance
+computation between precision matrices using the Riemannian metric. The distance is computed
+once, from the unquantized model, using forward passes only.
+model over feature dimensions, so the object we estimate is N ×N and describes the geometry of
+the sample cloud, which is what a layer map acts on.
+Precision matrix construction.
+Under a Gaussian Markov random field with precision Θ ∈SN
+++,
+the log-likelihood of the observed signals is, up to constants, logdetΘ−1
+D Tr(X⊤ΘX). Restricting
+Θ to the Laplacian-plus-identity family gives
+max
+Θ
+F(Θ) = logdetΘ −1
+D Tr
+
+X⊤ΘX
+
+,
+s.t.
+Θ = L + 1
+σ2 IN, L ∈L,
+(2)
+where L is the set of valid combinatorial Laplacians of weighted undirected graphs on N nodes,
+meaning non-positive off-diagonal entries and zero row sums, and σ2 > 0 is a prior variance on
+the features. Writing xp for the p-th row of X,
+Tr(X⊤L X) =
+∑
+(p,q)∈E
+wpq ∥xp −xq∥2
+2,
+(3)
+so the second term of (2) is a smoothness penalty while the log-determinant rewards spectral spread;
+the two correspond to logdet(Θ) and Tr⟨ΘS⟩in graphical Lasso [17]. Since L 1 = 0, every feasible
+Θ satisfies Θ1 = σ−21 and Θ ≻0 for finite σ2, which places Θ on the SPD cone. All off-diagonal
+entries are non-positive, so the estimate is an attractive GMRF [11, 35].
+Remark 1 (On the ℓ1 term). Laplacian-constrained formulations are often written with an additional
+β∥Θ∥1 penalty inherited from graphical Lasso. On the feasible set of (2) that term evaluates to
+4∑(p,q)∈E wpq + N/σ2 = 2Tr(L ) + N/σ2, so it acts as a uniform shrinkage of total edge weight
+rather than as a differential penalty on individual edges. Ying et al. [49] show that under Laplacian
+constraints an ℓ1 term does not promote sparsity and can produce denser graphs. We therefore omit it
+and obtain sparsity from the explicit sparsification step below.
+Graph construction and sparsification.
+We do not solve (2) to optimality. We construct a
+Laplacian-plus-identity surrogate that (2) motivates, in two steps. We first build a k-nearest-neighbor
+graph on {xp} using Euclidean distance, with weights wpq = ∥xp −xq∥−2
+2 , and symmetrize it. A
+Gaussian alternative, wpq = exp(−∥xp −xq∥2
+2/τ) with τ the median squared distance over all k-NN
+4
+
+
+pairs, gives almost the same results: averaged over the 23 models of Section 6 it needs 13.52 and
+21.26 FP16 layers at the two targets, against 13.65 and 21.09. The analysis of Section 4 holds for any
+nonnegative weights; only the derivation of the edge score in Appendix B assumes the inverse-square
+form. We then prune edges in increasing order of the importance score
+ρpq = wpq Rσ(p,q),
+Rσ(p,q) = e⊤
+pqΘ−1epq,
+epq = ep −eq,
+(4)
+which derives from the first-order stationarity condition of (2) in wpq (Appendix B) and is the
+regularized analogue of the edge sampling probability used in spectral sparsification [38]. We
+implement this with low-resistance-diameter decomposition [1, 8]. Note that Rσ is the regularized
+effective resistance, defined through Θ−1 rather than through the pseudoinverse L †. It is finite
+whether or not the graph is connected, which removes both the connectivity requirement and the
+pseudoinverse approximation that an unregularized resistance would introduce.
+3.2
+Geodesic Distance on the SPD Cone
+Definition 2 (LLMGD). For ΘX,ΘY ∈SN
+++, let λ1,...,λN > 0 be the generalized eigenvalues of the
+matrix pencil (ΘY,ΘX), that is the eigenvalues of Θ−1
+X ΘY, and let v = (logλ1,...,logλN). Then
+G(ΘX,ΘY) = ∥v∥2 =
+"
+N
+∑
+i=1
+log2 λi
+#1/2
+.
+(5)
+This is the affine-invariant Riemannian distance ∥log(Θ−1/2
+X
+ΘYΘ−1/2
+X
+)∥F [33], a matrix analogue
+of |log(a/b)| for positive scalars [5]. Its invariance is under congruence, Θ 7→AΘA⊤for invertible
+A ∈RN×N, which acts on the N-dimensional sample space rather than on the hidden space. With
+respect to the hidden states themselves, the construction is invariant only to rotations, reflections
+and translations, since it depends on them only through pairwise Euclidean distances. We use
+the distance at two granularities:
+layerwise:
+Gℓ= G
+
+Θ(ℓ−1), Θ(ℓ)
+,
+(6)
+blockwise:
+G[a:b] = G
+
+Θ(a−1), Θ(b)
+.
+(7)
+Gℓmeasures how much a single layer deforms the sample geometry and drives mixed-precision
+allocation; G[a:b] measures the cumulative deformation of a contiguous block and drives pruning.
+Smaller values indicate lower distortion, meaning the transformation better preserves the geometric
+structure of the data. Since ∥v∥2 grows with N, comparisons across calibration sizes should use
+bG = G/
+√
+N; rankings within a model are unaffected.
+Using the score.
+For pruning we select the contiguous interval with the smallest G[a:b] and replace
+it with a bottleneck module: a down-projection, a SiLU activation and an up-projection at a 4×
+reduction, with a residual connection and layer normalization, trained on hidden-state pairs from
+the original model to minimize mean squared error. For mixed-precision quantization we rank
+layers by Gℓand preserve the highest-scoring layers in higher precision. Because Gℓis computed
+once from the unquantized model, the same scores can be reused across bit-widths, group sizes
+and quantizers without recomputation.
+4
+Geometric Characterization of the Score
+Bi-Lipschitz maps formalize the idea that a transformation preserves the relative geometry of data
+points, by bounding how much distances can distort. A function f : (X,dX) →(Y,dY) is κ-bi-
+Lipschitz if there exists κ ≥1 such that for all p,q ∈X,
+1
+κ dX(p,q) ≤dY(f(p), f(q)) ≤κ dX(p,q).
+(8)
+This section makes precise how G relates to κ. Proofs are given in Appendix A.
+5
+
+
+4.1
+Setting
+The Laplacian component of the precision matrix encodes an undirected graph that can be read
+as a graph-based manifold, in which each node is a sample embedding and each edge a pairwise
+conditional dependency. We work on this manifold under the following assumptions.
+Assumption 1. We assume throughout that (i) node p at layer ℓ−1 and node p at layer ℓrefer to the
+same calibration sample, so the layer map acts as the identity on node indices and changes only the
+metric; (ii) distances are measured in the regularized resistance metric induced by the layer’s own
+precision matrix, dℓ(p,q) = (e⊤
+pq(Θ(ℓ))−1epq)1/2, which is a genuine metric because (Θ(ℓ))−1 ≻0;
+and (iii) all layers use the same N, k, sparsification ratio and σ2.
+Effective resistance is the natural distance here because it captures both local and global connectivity,
+with lower resistance indicating higher connectivity [14]. Under Assumption 1 the layer map is
+fℓ: (V,dℓ−1) →(V,dℓ), and (8) implies that its bi-Lipschitz constant is
+κℓ= max
+
+max
+p̸=q
+dℓ(p,q)
+dℓ−1(p,q), max
+p̸=q
+dℓ−1(p,q)
+dℓ(p,q)
+
+≥1.
+(9)
+4.2
+The Constant Direction Carries No Distortion
+Lemma 3. Under Assumption 1(iii), 1 is a common eigenvector of every Θ(ℓ) with eigenvalue σ−2.
+Consequently λ = 1 is a generalized eigenvalue of every pencil (Θ(ℓ),Θ(ℓ′)) with eigenvector 1, it
+contributes zero to (5), and each (Θ(ℓ))−1 preserves the splitting RN = span(1)⊕1⊥.
+Difference vectors epq always lie in 1⊥. Relaxing a maximum over {epq} to a maximum over 1⊥
+is a genuine relaxation and is in general strict, since the extremizers of the ratio of the two inverse
+quadratic forms are in general not differences of two basis vectors; that slack is why Proposition 6 is
+an inequality. Lemma 3 shows that the further step from 1⊥to all of RN costs nothing, because the
+extra direction carries λ = 1, which is the benefit of the Laplacian-plus-identity construction.
+4.3
+Two Norms of a Single Log-Spectrum
+Definition 4 (Thompson metric). dT(ΘX,ΘY) = ∥v∥∞= maxi |logλi|, with v as in Definition 2.
+Proposition 5 (The Thompson metric is the log distortion). Let qℓ(u) = u⊤(Θ(ℓ))−1u, and let ˜κ
+be the smallest constant c ≥1 with c−1qℓ−1(u) ≤qℓ(u) ≤cqℓ−1(u) for all u ∈RN. Then log ˜κ =
+dT(Θ(ℓ−1),Θ(ℓ)). The identity is exact and involves no relaxation.
+This is a standard property of the Thompson metric [4, 26]; we state it in the notation used here
+because the results that follow build on it.
+Proposition 6 (Node-restricted distortion). With κℓas in (9), 2logκℓ≤dT(Θ(ℓ−1),Θ(ℓ)). Let λ ⋆∈
+{λmin,λmax} be an extreme generalized eigenvalue with |logλ ⋆| = dT, and Eλ ⋆its generalized
+eigenspace. Equality holds if and only if, for some such λ ⋆, a difference vector epq lies in Θ(ℓ−1)Eλ ⋆;
+the extremizers of qℓ/qℓ−1 are the vectors Θ(ℓ−1)x with x ∈Eλ ⋆, not x itself. The factor of 2 appears
+because effective resistance is a squared distance.
+Proposition 7 (Norm equivalence). For all ΘX,ΘY ∈SN
+++, dT(ΘX,ΘY) ≤G(ΘX,ΘY) ≤
+√
+N dT(ΘX,ΘY), and both constants are attained over SN
+++. If in addition ΘX1 = ΘY1 = σ−21, as for
+every pair of precision matrices built in Section 3, then G(ΘX,ΘY) ≤√N −1dT(ΘX,ΘY), and this
+constant is attained within that class. Combining with Proposition 6, logκℓ≤1
+2dT(Θ(ℓ−1),Θ(ℓ)) ≤
+1
+2Gℓ.
+Remark 8 (Why the ℓ2 member). Propositions 5 to 7 show that the quantity a bi-Lipschitz analysis
+calls for is governed by dT, which equals log ˜κ exactly and bounds 2logκℓ. They also show that
+6
+
+
+dT and the quantity we compute, G, are the ℓ∞and ℓ2 norms of the same log-spectrum, equivalent
+up to
+√
+N. One could therefore compute dT directly and obtain the exact quadratic-form distortion.
+Our reason for computing G instead is statistical rather than geometric: dT is determined by a single
+extreme generalized eigenvalue, which is typically among the least stable spectral statistics of a
+precision matrix estimated from D signals on N nodes, whereas G aggregates the full spectrum.
+Figure 3 in Appendix D shows the spectra in question: the bulk is concentrated near logλ = 0 while
+the extremes are far from it, so the two statistics read very different parts of the same distribution.
+We note that this is an argument rather than a measurement: we have not compared the across-seed
+variance of the two statistics directly, and Section 8 lists this as an open item.
+4.4
+From Distortion to Quantization Sensitivity
+Propositions 5 to 7 bear most directly on the pruning criterion. A block with small G[a:b] is close to
+an isometry in the induced metric, which makes it a candidate for replacement by a small trained
+module (Section 7). The quantization criterion needs one further step, because deforming the data
+manifold and amplifying parameter noise are not the same property. The following result is the
+closest connection the geometry provides.
+Proposition 9 (Damage to a layer’s own geometry). Let ˜Θ(ℓ) be the precision matrix estimated from
+the outputs of layer ℓafter that layer is quantized, and let ˜dℓbe the resistance metric it induces. Then
+for every pair p̸ = q,
+log
+˜dℓ(p,q)
+dℓ(p,q)
+ ≤1
+2 dT
+
+Θ(ℓ), ˜Θ(ℓ)
+≤1
+2 G
+
+Θ(ℓ), ˜Θ(ℓ)
+.
+(10)
+Proposition 9 is Proposition 5 applied to the clean and quantized precision matrices of the same
+layer, with the factor 1
+2 because resistance is a squared distance. It says that the geometric damage
+quantization does to a layer is controlled by an LLMGD distance, measured between the layer’s
+clean and quantized representations rather than between its input and its output.
+The statement is local to layer ℓ. Composing per-layer constants over depth would give an exponential
+of a sum of scores, vacuous at realistic depths, so we treat the prominence of the early layers in
+Section 5 as an empirical observation rather than a prediction of the theory.
+Remark 10 (What the analysis does and does not establish). Propositions 5 to 9 are statements about
+the geometry that LLMGD measures: they identify the Thompson metric as the exact log distortion
+of the quadratic forms, bound the node-restricted bi-Lipschitz constant by it, and bound the damage
+quantization does to a layer’s own representation by an LLMGD distance. They do not derive the
+criterion we actually use. Ranking layers by Gℓ, the distance between a layer’s input and output, rests
+on the additional hypothesis that layers deforming their input more also suffer a larger Θ(ℓ) →˜Θ(ℓ)
+perturbation at a fixed quantization budget. That hypothesis is empirical, and Sections 5 and 6 test it
+directly. All distortion is measured in the resistance metrics induced by each layer’s own k-NN graph
+rather than in the ambient Euclidean geometry.
+5
+Agreement with Per-Layer Quantization Sensitivity
+We separate two questions that are often merged: whether a criterion ranks layers correctly, and
+whether acting on that ranking helps. This section addresses the first, and Section 6 the second.
+Ground truth.
+For each model we quantize one layer at a time, leaving all others in FP16,
+and record the resulting WikiText-2 perplexity increase. This gives a per-layer sensitivity vector
+against which any criterion can be scored. Obtaining it requires one full evaluation pass per layer,
+so we report the correlation for one model and the top-1 identification for three, rather than for
+the full suite used in Section 6.
+As shown in Table 1, LLMGD attains r=0.865 on Llama-2-7B, the highest among the quantization-
+free criteria in this table. DeltaLoss attains r=0.995, but this agreement is expected: DeltaLoss is
+7
+
+
+Table 1: Pearson correlation between layer sensitivity criteria and empirical per-layer quantization
+sensitivity, defined as the perplexity increase from quantizing each layer individually, on Llama-2-7B.
+Higher |r| indicates stronger agreement. The distribution is heavy-tailed, since layer 1 alone accounts
+for a +1241% increase, so these coefficients are influenced disproportionately by that layer and are
+evidence about the top of the ranking rather than about its full ordering.
+Criterion
+Quantization-free
+Pearson r
+p-value
+DeltaLoss [7]
+✗
+0.995
+8.8e-32
+LLMGD (ours)
+✓
+0.865
+1.7e-10
+KurtBoost [50]
+✓
+0.605
+2.4e-4
+SensiBoost [50]
+✗
+0.397
+0.024
+Cosine similarity
+✓
+−0.311
+0.083
+Weight quantization error
+✗
+−0.147
+0.422
+a first-order estimate, computed on the quantized model, of the same loss increase that the ground
+truth measures directly, and it is tied to a specific quantization configuration. The sign of the cosine
+coefficient is the expected one, since high similarity means little change and therefore low sensitivity;
+what is weak is its magnitude and significance, which is consistent with the view that pointwise
+similarity measures capture little of the geometric structure relevant to quantization robustness.
+Identifying the single most sensitive layer.
+Correlation over a full ranking can hide failure at the
+top, which is where allocation operates. On Llama-2-7B, quantizing layer 1 alone increases perplexity
+from 5.28 to 70.82, and LLMGD ranks it first while four of five baselines do not. Across the three mod-
+els for which we computed per-layer ground truth, LLMGD and DeltaLoss identify the most sensitive
+layer in all three, SensiBoost in one, and cosine similarity, KurtBoost and weight quantization error
+in none. With three models this is a small sample and we treat it as corroborating rather than decisive.
+6
+Mixed-Precision Quantization
+6.1
+What Each Criterion Requires at Computation Time
+Layer-sensitivity criteria are usually compared only on accuracy, but they differ substantially in
+what they need in order to be computed at all. A criterion is quantization-free if it needs neither a
+quantized model nor a quantization operator, and so can be reused across bit-widths, group sizes and
+quantizers without recomputation; it is gradient-free if it needs only forward passes. Table 2 places
+the ten criteria along these axes, and the column groups of Table 3 follow it. LLMGD sits in the
+least demanding cell, with cosine similarity and KurtBoost. Fisher and the HAWQ-V2 trace need
+gradient or second-order information but no quantizer; SensiBoost and weight quantization error
+need a quantizer but no gradients; DeltaLoss, HAWQ Ωand AutoQuantize need both.
+6.2
+Protocol
+We evaluate all ten criteria under a progressive restore protocol on 24 models from 1.3B to 32B
+parameters, covering the Qwen, Llama, Mistral, Falcon, OLMo, Granite, Phi, DeepSeek, Gemma and
+OPT families. Each model is first quantized throughout with HQQ [3] at 3-bit precision with group
+size 64. We then restore layers to FP16 one at a time in the order given by the criterion under test,
+recording WikiText-2 perplexity after each restoration, and report the number of restorations needed to
+come within 1.10× and 1.05× of the FP16 baseline. Fewer restored layers indicates a better ranking,
+since the criterion has identified the layers that matter with less of the model held at high precision.
+All criteria are evaluated on the same quantized models with the same restore semantics, so differences
+in the reported layer counts are attributable to the ranking alone. Restoring to FP16 isolates
+the ranking from any bit-allocation solver, and since such solvers consume a ranking, a better
+ordering helps them too.
+8
+
+
+Table 2: The ten layer-sensitivity criteria we evaluate, organized by what each requires at computation
+time. Quantization-free criteria need neither a quantized model nor a quantization operator, so their
+scores can be reused across quantization configurations. Gradient-free criteria need only forward
+passes.
+Criterion
+Signal used
+Quantization-free
+Gradient-free
+LLMGD (ours)
+hidden-state manifold geometry
+✓
+✓
+Cosine similarity
+angular change in residual stream
+✓
+✓
+KurtBoost [50]
+weight kurtosis
+✓
+✓
+Fisher [23]
+diagonal Fisher proxy
+✓
+✗
+HAWQ-V2 trace [13]
+Hessian trace
+✓
+✗
+SensiBoost [50]
+output error under quantized weights
+✗
+✓
+HAWQ Ω[13]
+trace × weight perturbation
+✗
+✗
+AutoQuantize [32]
+gradient-based format score
+✗
+✗
+DeltaLoss [7]
+first-order loss change
+✗
+✗
+Weight quantization error
+∥W −Q(W)∥
+✗
+✓
+6.3
+Layer Budget at Matched Quality
+Table 3 reports every model and criterion; means and per-model comparisons use the 23 models on
+which all ten criteria were run. Four criteria form the top group at both targets. At 1.10× LLMGD
+needs 13.65 FP16 layers on average, the Hessian trace and HAWQ Ω13.74 and AutoQuantize
+14.00; at 1.05× LLMGD needs 21.09, HAWQ Ω21.13, the Hessian trace 21.39 and AutoQuantize
+21.48. LLMGD thus has the lowest mean at both targets, though by small margins. A two-sided
+sign test over models, ties excluded, finds no significant difference between LLMGD and Fisher,
+AutoQuantize or either Hessian criterion at either target (p ≥0.09). LLMGD therefore matches the
+strongest criteria we evaluate, and it is the only member of this group that needs neither gradients
+nor a quantized model. Three observations qualify and extend this.
+Against criteria with the same requirements.
+Cosine similarity and KurtBoost, like LLMGD,
+need only the unquantized model and no gradients. LLMGD needs fewer layers than cosine similarity,
+the most widely used criterion computed from hidden states, on 17 of 23 models at 1.10× and 16
+of 23 at 1.05× (p = 0.0001 and 0.027), and 14.2% and 9.9% fewer in total. Against KurtBoost
+the records are 14/4/5 and 12/5/6 (wins/ties/losses).
+Gradient and quantization information do not by themselves help.
+The five quantization-
+dependent criteria, namely SensiBoost, DeltaLoss, weight quantization error, AutoQuantize and
+HAWQ Ω, do not collectively outperform the quantization-free ones. DeltaLoss requires a quantized
+model and gradients through it, placing it in the most demanding cell of Table 2, and it still needs
+more FP16 layers than LLMGD on 12 of 23 models at the 1.05× target and fewer on 7. This is
+consistent with DeltaLoss correlating almost perfectly with per-layer sensitivity in Section 5: a
+criterion can rank isolated single-layer damage accurately and still order the restore sequence poorly,
+since the two tasks differ once several layers have been restored.
+Where competing criteria do better.
+The two HAWQ-V2 criteria win more individual models
+than LLMGD. At 1.05× HAWQ Ωneeds fewer layers on 16 of 23 models and the Hessian trace
+on 14, against 7 for LLMGD in each comparison; their means stay comparable because LLMGD’s
+wins are larger. Both require second-order information and could not be run on Qwen3-32B, where
+LLMGD also trails Fisher, SensiBoost and AutoQuantize (11 FP16 layers at 1.10× against 4).
+9
+
+
+Table 3: Progressive restore under HQQ 3-bit quantization with group size 64. Each entry is the
+number of layers that must be restored to FP16, in the order given by that criterion, before WikiText-2
+perplexity falls within the stated factor of the FP16 baseline. Lower is better and the best entries in
+each row, including ties, are bold; L is the total depth. Criteria are grouped by what they require at
+computation time, as in Table 2. The two Hessian-based criteria could not be run on Qwen3-32B (-);
+that row is shown for completeness, and all means and per-model comparisons use the 23 models on
+which every criterion was run.
+Quantization-free
+Quantization-dependent
+Gradient-free
+Gradient-based
+Model
+L
+LLMGD
+Cos
+Kurt
+Fish
+Trace
+Sensi
+AutoQ
+Delta
+QErr
+Ω
+Target: perplexity ≤1.10× FP16 baseline
+OPT-1.3B
+24
+18
+19
+18
+19
+16
+18
+17
+19
+18
+16
+R1-Qwen-1.5B
+28
+12
+23
+14
+20
+21
+17
+19
+20
+16
+21
+Gemma-2-2B
+26
+18
+18
+19
+19
+19
+17
+19
+19
+19
+19
+OPT-2.7B
+32
+26
+29
+22
+23
+21
+24
+20
+22
+23
+20
+Phi-3-mini
+32
+24
+24
+22
+22
+21
+29
+21
+23
+29
+21
+Qwen3.5-4B
+32
+10
+8
+9
+10
+10
+11
+10
+14
+12
+13
+DS-Math-7B
+30
+7
+7
+8
+8
+8
+21
+8
+9
+29
+8
+Mistral-7B-I
+32
+1
+2
+3
+1
+8
+13
+1
+8
+5
+9
+Qwen2.5-7B-I
+28
+10
+12
+11
+12
+7
+7
+10
+11
+7
+7
+Llama-2-7B
+32
+2
+3
+2
+2
+2
+27
+2
+7
+31
+2
+OLMo-2-7B
+32
+15
+20
+18
+17
+13
+13
+16
+18
+14
+13
+Falcon3-7B
+28
+7
+7
+7
+7
+6
+7
+7
+11
+9
+6
+R1-Qwen-7B
+28
+15
+16
+16
+16
+10
+8
+17
+13
+10
+9
+Llama-3.1-8B
+32
+17
+18
+17
+18
+17
+31
+18
+18
+25
+17
+Llama-3.1-8B-I
+32
+15
+15
+14
+15
+15
+29
+15
+15
+25
+14
+R1-Llama-8B
+32
+16
+18
+20
+16
+16
+31
+16
+18
+27
+15
+Granite-3.3-8B
+40
+23
+25
+24
+21
+23
+24
+24
+24
+24
+22
+Qwen3-8B-B
+36
+20
+21
+18
+20
+18
+18
+19
+18
+25
+18
+Qwen3-8B
+36
+14
+18
+20
+15
+15
+14
+16
+25
+19
+15
+Qwen3.5-9B-B
+32
+13
+14
+15
+12
+20
+18
+12
+13
+21
+21
+Qwen3.5-9B
+32
+6
+9
+10
+8
+5
+4
+8
+7
+6
+5
+R1-Qwen-14B
+48
+21
+24
+24
+23
+21
+21
+22
+26
+22
+21
+Qwen3-14B
+40
+4
+16
+9
+4
+4
+10
+5
+32
+33
+4
+Qwen3-32B
+64
+11
+9
+17
+4
+–
+4
+4
+25
+18
+–
+Mean (23 models)
+13.65
+15.91
+14.78
+14.26
+13.74
+17.91
+14.00
+16.96
+19.52
+13.74
+Target: perplexity ≤1.05× FP16 baseline
+OPT-1.3B
+24
+21
+20
+21
+21
+21
+21
+19
+21
+20
+19
+R1-Qwen-1.5B
+28
+15
+25
+18
+24
+27
+19
+22
+24
+25
+27
+Gemma-2-2B
+26
+22
+23
+23
+22
+23
+20
+22
+22
+23
+23
+OPT-2.7B
+32
+28
+30
+28
+27
+27
+27
+27
+27
+27
+26
+Phi-3-mini
+32
+28
+29
+27
+26
+26
+31
+26
+27
+31
+26
+Qwen3.5-4B
+32
+16
+22
+19
+22
+24
+18
+17
+25
+24
+21
+DS-Math-7B
+30
+15
+17
+23
+15
+18
+23
+15
+22
+29
+18
+Mistral-7B-I
+32
+13
+14
+13
+15
+15
+25
+14
+15
+14
+15
+Qwen2.5-7B-I
+28
+17
+21
+20
+19
+15
+16
+17
+19
+15
+15
+Llama-2-7B
+32
+15
+15
+15
+15
+14
+27
+15
+16
+31
+14
+OLMo-2-7B
+32
+24
+26
+26
+23
+21
+20
+22
+25
+23
+21
+Falcon3-7B
+28
+16
+17
+18
+17
+14
+16
+16
+18
+19
+15
+R1-Qwen-7B
+28
+20
+26
+19
+23
+25
+16
+23
+20
+15
+25
+Llama-3.1-8B
+32
+25
+24
+24
+24
+24
+31
+24
+24
+26
+24
+Llama-3.1-8B-I
+32
+23
+22
+23
+23
+22
+31
+24
+23
+25
+22
+R1-Llama-8B
+32
+23
+25
+26
+25
+23
+31
+25
+25
+28
+22
+Granite-3.3-8B
+40
+30
+29
+28
+29
+29
+29
+29
+29
+32
+29
+Qwen3-8B-B
+36
+28
+29
+27
+27
+25
+26
+28
+25
+25
+25
+Qwen3-8B
+36
+21
+29
+28
+23
+24
+22
+25
+33
+25
+25
+Qwen3.5-9B-B
+32
+23
+23
+24
+20
+22
+27
+21
+20
+26
+22
+Qwen3.5-9B
+32
+15
+12
+13
+14
+8
+10
+15
+14
+14
+8
+R1-Qwen-14B
+48
+33
+36
+36
+36
+32
+34
+34
+36
+35
+31
+Qwen3-14B
+40
+14
+24
+23
+13
+13
+13
+14
+34
+34
+13
+Qwen3-32B
+64
+24
+28
+34
+18
+–
+15
+17
+27
+26
+–
+Mean (23 models)
+21.09
+23.39
+22.70
+21.87
+21.39
+23.17
+21.48
+23.65
+24.61
+21.13
+10
+
+
+Table 4: Weight memory of the mixed-precision models selected at each quality target, derived
+from the layer counts of Table 3 over the same 23 models (mean FP16 weight memory 13.34 GiB).
+Uniform 3-bit compresses furthest but reaches neither target on any model, so it appears as a reference
+point rather than as a competing configuration. FP16-layer percentages are pooled over models (total
+retained layers over total layers), and sizes are means over models.
+Target
+Selection
+FP16 layers
+Size (GiB)
+Compression
+Memory saved
+–
+FP16 (reference)
+100%
+13.34
+1.00×
+–
+–
+Uniform HQQ 3-bit
+0%
+4.28
+3.12×
+67.9%
+≤1.10×
+Cosine similarity
+49.2%
+8.37
+1.59×
+37.3%
+LLMGD
+42.2%
+7.71
+1.73×
+42.2%
+≤1.05×
+Cosine similarity
+72.3%
+10.60
+1.26×
+20.6%
+LLMGD
+65.2%
+9.96
+1.34×
+25.3%
+6.4
+Perplexity at a Fixed Layer Budget
+Progressive restore asks how many layers reach a target; the complementary question is what
+perplexity is achieved at a fixed budget. We preserve the top k ∈{1,4,8,12} layers in FP16 and
+quantize the rest to INT4, comparing LLMGD against cosine similarity and random selection.
+Figure 4 in Appendix D reports the grid. Random selection is consistently worse than both informed
+criteria at every budget and on nearly every model, which establishes that the choice of which layers
+to preserve matters and not merely how many. This is the necessary control for any sensitivity
+criterion, and without it a gap between two criteria would be difficult to interpret. LLMGD-guided
+selection achieves lower perplexity than cosine similarity in the majority of settings, across families,
+scales and budgets, although the two are close on several models and cosine is ahead on a few.
+The advantage holds at k=1, where the entire decision reduces to identifying a single layer, which
+is the setting Section 5 addresses directly.
+6.5
+Memory at Matched Quality
+The layer counts in Table 3 translate directly into deployed model size, since every layer left in FP16
+forgoes the compression that layer would otherwise contribute. Table 4 converts them, over the
+same 23 models used for the means of Table 3. Weight memory is computed analytically as packed
+3-bit weights plus per-group scales and zero points, the retained FP16 layers, and the embeddings,
+which is the quantity usually reported for post-training quantization.
+Measured as a fraction of the memory that can be removed at all, LLMGD removes 13% more than
+cosine similarity at the 1.10× target and 23% more at 1.05×. That the margin widens as the quality
+bar tightens is the same pattern visible in the layer counts, expressed in the units a deployment cares
+about. Uniform 3-bit quantization compresses further than either mixed configuration, removing
+67.9% of weight memory, but reaches neither target on any of the 24 models, which is the trade
+the mixed-precision setting exists to make.
+Appendix E reports prefill latency for these configurations. In summary, a mixed model is faster than
+the uniform 3-bit model it replaces, because layers retained in FP16 also avoid the dequantization the
+3-bit backend performs on every forward pass, and latency does not separate the two selection criteria.
+Sample size, stability and cost.
+LLMGD is a property of a sample cloud, so it needs enough
+samples for the weighted k-NN graph to resolve the global connectivity of the representation and
+not merely local neighborhoods. At a few hundred to a thousand samples we observed the layer
+ordering to move with k and the sparsification level, and to become less sensitive to these settings as
+N grew. We have not quantified this, but it is why we use N = 20,000 rather than the few hundred
+samples typical of calibration-based criteria. At that size, on three models we checked, the layers the
+restore protocol needs to reach either target are identical for k ∈{20,30,50}. Large N is affordable:
+11
+
+
+Table 5: Reasoning benchmark results for DeepSeek-R1-Distill-Qwen-1.5B under FP16, INT4 and
+LLMGD-guided mixed precision, with the top 4 LLMGD-ranked layers kept in FP16. AIME refers
+to AIME 2024.
+Precision
+GSM8K
+MATH500
+AIME
+FP16
+0.7904
+0.718
+0.300
+Uniform INT4
+0.7354
+0.624
+0.167
+LLMGD mixed (top-4 FP16)
+0.7835
+0.680
+0.267
+from extracted hidden states a layer pair costs 32 seconds at N = 20,000 on GPU (Appendix F). The
+cost is paid once per model, and the same scores can be reused for every bit-width, group size and
+quantizer, whereas the quantization-dependent criteria must be recomputed for each configuration
+and the gradient-based ones also require backward passes.
+6.6
+Downstream Reasoning Benchmarks
+Perplexity does not establish that multi-step reasoning survives quantization, so we also evaluate
+mathematical reasoning on DeepSeek-R1-Distill-Qwen-1.5B, comparing FP16, uniform INT4, and
+LLMGD-guided mixed precision with the four highest-LLMGD layers in FP16 (Table 5). Preserving
+four layers recovers 87% of the GSM8K and 60% of the MATH500 accuracy lost to uniform INT4,
+and 3 of the 4 AIME 2024 problems it loses.
+Layerwise reasoning sensitivity.
+We also repeat the single-layer protocol with a reasoning objective
+on GSM8K-Test, using chain-of-thought prompting with chat templates and controlled decoding, on
+DeepSeek-R1-Distill-Qwen-1.5B and Llama-3.1-8B-Instruct. For each run exactly one layer is kept
+in FP16 while all others are quantized to INT4, and we measure the relative accuracy drop
+Accuracy Loss = Accfp16 −Accquantized
+Accfp16
+×100%.
+(11)
+As shown in Figure 2, layers with larger LLMGD values tend to yield smaller accuracy loss when
+preserved in high precision, which is the direction the ranking hypothesis of Remark 10 assumes,
+though the relationship is noisy across the middle of the depth. In Llama-3.1-8B-Instruct the second
+layer (layer 1 in Figure 2, which indexes from 0) has the highest LLMGD score, and preserving it
+in FP16 yields the smallest GSM8K accuracy loss among all single-layer settings.
+7
+Layer Pruning
+We conduct pruning experiments on OPT-1.3B and OPT-2.7B. To identify removable layer intervals
+we compute blockwise LLMGD over contiguous layer spans using 10,000 randomly selected
+sequences from SlimPajama-6B, a cleaned and deduplicated subset of RedPajama [36, 46]. For
+a candidate interval, LLMGD is measured between the input manifold of the first layer and the
+output manifold of the last, providing a block-level estimate of cumulative geometric distortion.
+Following the layer-replacement protocol of LLM-Streamline [6], a selected block is removed
+and replaced with a lightweight module trained to approximate its behavior, using 50,000 further
+SlimPajama sequences. The module is the bottleneck described in Section 3, with about 2.1M
+parameters on OPT-1.3B and 3.3M on OPT-2.7B, roughly 4% of a single decoder layer (50M and
+79M respectively), so the parameter saving is essentially that of the removed layers. We compare
+against two baselines, described in Appendix C: cosine similarity, which is the interval-selection
+criterion of LLM-Streamline and, through the affine reparameterization 1−cos, the Block Influence
+score of ShortGPT [30]; and KL divergence.
+We report perplexity rather than zero-shot accuracy, on which aggressively pruned small models
+can score above the unpruned baseline by collapsing to the majority class.
+12
+
+
+3000
+4000
+5000
+6000
+7000
+LLMGD
+LLama-3.1-8b-Instruct
+0
+5
+10
+15
+20
+25
+30
+Layer Index
+4
+6
+8
+Accuracy Loss
+5000
+6000
+7000
+8000
+LLMGD
+DeepSeek-R1-Distill-Qwen-1.5B
+0
+5
+10
+15
+20
+25
+Layer Index
+2
+4
+6
+8
+10
+Accuracy Loss
+Figure 2: Layerwise reasoning sensitivity analysis on Llama-3.1-8B-Instruct and DeepSeek-R1-
+Distill-Qwen-1.5B. For each model, the top panel shows the squared score G2
+ℓof each layer, which
+orders layers identically to Gℓ, and the bottom panel shows the relative GSM8K accuracy loss when
+only that layer is preserved in FP16 and all remaining layers are quantized to INT4. Layers are
+indexed from 0.
+LLMGD achieves the lowest perplexity in every configuration (Table 6). On OPT-1.3B, pruning 4
+layers yields 25.45 against 125.85 and 421.95 for cosine similarity and KL divergence, a factor of 5
+to 17. Under 8-layer pruning on OPT-2.7B every criterion degrades substantially from the unpruned
+10.67, but LLMGD reaches 97.76 while both baselines exceed 650. This experiment covers a single
+model family at two sizes and is therefore a considerably narrower result than Section 6.
+A small blockwise score identifies a block that acts on the sample geometry close to an isometry, not
+one that can simply be bypassed: a block that rotates or reflects its input leaves the score unchanged
+while changing the hidden states later layers consume. An approximately distance-preserving block
+is one that a small trained module can plausibly reproduce, which is why the replacement is part of
+the protocol; it is held fixed across criteria, so the comparison isolates the selection.
+8
+Limitations
+Reach of the analysis.
+Beyond Remark 10, two gaps are worth naming. At N=20,000 the factor
+in dT ≤G ≤
+√
+NdT is about 141, so the relation places no constraint on how the two statistics order
+layers; their rank correlation would, and we have not measured it. Nor have we compared their
+across-seed variance, which Remark 8 argues for on statistical grounds.
+13
+
+
+Table 6: Post-pruning perplexity on WikiText-2 for OPT models. Lower is better. All configurations
+use the same replacement module and the same training data.
+Model (FP16 PPL)
+Layers pruned
+LLMGD
+Cosine
+KL divergence
+OPT-1.3B (12.65)
+2 (8.3%)
+15.24
+20.16
+20.77
+4 (16.7%)
+25.45
+125.85
+421.95
+OPT-2.7B (10.67)
+4 (12.5%)
+18.31
+30.41
+29.74
+8 (25.0%)
+97.76
+774.90
+657.98
+Properties of the score itself.
+LLMGD is symmetric, since log2 λ = log2(1/λ), so it does not
+distinguish expansion from contraction. With inverse-square weights it is also not scale-invariant:
+the k-NN topology is unchanged by a rescaling, but the weights scale with the data, so a layer
+that only rescales its representation by c receives a score of up to 2|logc|√N −1, which the ridge
+dampens by an amount that depends on σ2. Hidden-state norms change sharply in the early layers
+of many models [40]. The Gaussian weighting of Section 3 removes this sensitivity, since its
+bandwidth is set from the data, so rescaling a layer’s hidden states leaves the graph, the weights
+and G unchanged; it gives nearly the same restore results, which indicates that uniform changes
+of scale do not drive the rankings. Non-uniform changes, such as a few channels growing much
+larger than the rest, are not covered by this argument.
+Approximations in the pipeline.
+The estimator is a Laplacian-plus-identity surrogate motivated by
+(2) rather than its maximizer. Mean pooling discards token-level geometry, the granularity at which
+perplexity is defined; the k-NN construction is discontinuous in the data, and the inverse-square
+weights grow without bound for near-duplicate sequences, which a calibration corpus with boilerplate
+can produce. With N > D the estimator is well posed only because of the Laplacian-plus-identity
+structure. We checked the insensitivity to k on three models only, and have not characterized the
+dependence on the sparsification ratio, σ2 and the corpus.
+Evaluation scope.
+The mixed-precision evaluation covers 24 models and ten families but a single
+quantizer, HQQ, at a single primary bit-width, and restores to FP16 rather than allocating true mixed
+bit-widths under a bit budget. That the scores can be reused across quantization configurations
+without recomputation is a computational property; we have not shown that their quality transfers
+to other quantizers or bit-widths. The pruning evaluation covers one model family at two sizes, and
+we have not run a replacement-free ablation that would separate interval selection from recovery
+training. The per-layer correlation study covers a single model, because it requires one full evaluation
+pass per layer, and the reasoning evaluation covers one model on mathematical benchmarks only,
+without a matched-budget control for alternative selections. The Hessian-based criteria were run
+with an untuned Hutchinson estimator and could not be run on the largest model, so Table 3 should
+not be read as an optimized assessment of HAWQ-V2.
+9
+Conclusion
+We proposed LLMGD, a geodesic-distance criterion for layer importance in large language models,
+and characterized it as the ℓ2 member of a log-spectrum whose ℓ∞member is the Thompson metric.
+Across 24 models and ten families it reaches a given perplexity target under 3-bit quantization with
+as few high-precision layers as the strongest Hessian- and gradient-based criteria, and clearly fewer
+than cosine similarity, using only forward passes through the unquantized model. The HAWQ-V2
+criteria win more individual models, with second-order information that LLMGD does not need.
+Evaluated blockwise, the same quantity selects prunable intervals that outperform cosine similarity
+and KL divergence on the OPT family.
+14
+
+
+Broader Impact Statement
+This work studies criteria for allocating numerical precision within existing language models. It does
+not introduce new model capabilities, and its foreseeable effect is to reduce the memory and energy
+cost of deploying models that already exist. We do not identify specific ethical concerns arising from
+the method itself beyond those already associated with the underlying models.
+References
+[1] Ali Aghdaei and Zhuo Feng. HyperEF: Spectral hypergraph coarsening by effective-resistance
+clustering. In Proceedings of the 41st IEEE/ACM International Conference on Computer-Aided
+Design, pages 1–9, 2022.
+[2] Vincent Arsigny, Pierre Fillard, Xavier Pennec, and Nicholas Ayache. Geometric means in a
+novel vector space structure on symmetric positive-definite matrices. SIAM Journal on Matrix
+Analysis and Applications, 29(1):328–347, 2007.
+[3] Hicham Badri and Appu Shaji. Half-quadratic quantization of large machine learning models,
+2023. URL https://mobiusml.github.io/hqq_blog/. Mobius Labs Blog.
+[4] Rajendra Bhatia. Positive Definite Matrices. Princeton Series in Applied Mathematics. Princeton
+University Press, 2007.
+[5] Silvere Bonnabel and Rodolphe Sepulchre. Riemannian metric and geometric mean for positive
+semidefinite matrices of fixed rank. SIAM Journal on Matrix Analysis and Applications, 31(3):
+1055–1070, 2010.
+[6] Xiaodong Chen, Yuxuan Hu, Jing Zhang, Yanling Wang, Cuiping Li, and Hong Chen. Stream-
+lining redundant layers to compress large language models. In Proceedings of the International
+Conference on Learning Representations (ICLR), 2025.
+[7] Wenhua Cheng, Weiwei Zhang, Heng Guo, Haihao Shen, and Zaner Ma. SignRoundV2: Toward
+closing the performance gap in extremely low-bit post-training quantization for LLMs. arXiv
+preprint arXiv:2512.04746, 2025.
+[8] Wuxinlin Cheng, Chenhui Deng, Ali Aghdaei, Zhiru Zhang, and Zhuo Feng. SAGMAN:
+Stability analysis of graph neural networks on the manifolds. arXiv preprint arXiv:2402.08653,
+2024.
+[9] Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. QLoRA: Efficient fine-
+tuning of quantized LLMs. In Advances in Neural Information Processing Systems (NeurIPS),
+2023.
+[10] Xiaowen Dong, Dorina Thanou, Pascal Frossard, and Pierre Vandergheynst. Learning Laplacian
+matrix in smooth graph signal representations. IEEE Transactions on Signal Processing, 64
+(23):6160–6173, 2016.
+[11] Xiaowen Dong, Dorina Thanou, Michael Rabbat, and Pascal Frossard. Learning graphs from
+data: A signal representation perspective. IEEE Signal Processing Magazine, 36(3):44–63,
+2019.
+[12] Zhen Dong, Zhewei Yao, Amir Gholami, Michael W Mahoney, and Kurt Keutzer. HAWQ:
+Hessian AWare quantization of neural networks with mixed-precision. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision, pages 293–302, 2019.
+[13] Zhen Dong, Zhewei Yao, Daiyaan Arfeen, Amir Gholami, Michael W Mahoney, and Kurt
+Keutzer. HAWQ-V2: Hessian aware trace-weighted quantization of neural networks. Advances
+in Neural Information Processing Systems, 33:18518–18529, 2020.
+15
+
+
+[14] Wendy Ellens, Floske M Spieksma, Piet Van Mieghem, Almerima Jamakovic, and Robert E
+Kooij. Effective graph resistance. Linear Algebra and its Applications, 435(10):2491–2506,
+2011.
+[15] Elias Frantar and Dan Alistarh. SparseGPT: Massive language models can be accurately pruned
+in one-shot. In International Conference on Machine Learning, pages 10323–10337. PMLR,
+2023.
+[16] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. GPTQ: Accurate post-training
+quantization for generative pre-trained transformers. In International Conference on Learning
+Representations (ICLR), 2023.
+[17] Jerome Friedman, Trevor Hastie, and Robert Tibshirani. Sparse inverse covariance estimation
+with the graphical Lasso. Biostatistics, 9(3):432–441, 2008.
+[18] Mor Geva, Roei Schuster, Jonathan Berant, and Omer Levy. Transformer feed-forward layers
+are key-value memories. In Marie-Francine Moens, Xuanjing Huang, Lucia Specia, and
+Scott Wen-tau Yih, editors, Proceedings of the 2021 Conference on Empirical Methods in
+Natural Language Processing, Online and Punta Cana, Dominican Republic, November 2021.
+Association for Computational Linguistics.
+[19] Andrey Gromov, Kushal Tirumala, Hassan Shapourian, Paolo Glorioso, and Daniel A Roberts.
+The unreasonable ineffectiveness of the deeper layers. In Proceedings of the International
+Conference on Learning Representations (ICLR), 2025.
+[20] John R Hershey and Peder A Olsen. Approximating the Kullback-Leibler divergence between
+Gaussian mixture models. In 2007 IEEE International Conference on Acoustics, Speech and
+Signal Processing-ICASSP’07, volume 4, pages IV–317. IEEE, 2007.
+[21] Vassilis Kalofolias. How to learn a graph from smooth signals. In International Conference on
+Artificial Intelligence and Statistics (AISTATS), pages 920–929, 2016.
+[22] Bo-Kyeong Kim, Geonmin Kim, Tae-Ho Kim, Thibault Castells, Shinkook Choi, Junho Shin,
+and Hyoung-Kyu Song. Shortened LLaMA: A simple depth pruning for large language models.
+In ICLR Workshop on Understanding of Foundation Models (ME-FoMo), 2024.
+[23] Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W.
+Mahoney, and Kurt Keutzer. SqueezeLLM: Dense-and-sparse quantization. In International
+Conference on Machine Learning (ICML), 2024.
+[24] Daphne Koller and Nir Friedman. Probabilistic Graphical Models: Principles and Techniques.
+MIT Press, 2009.
+[25] Simon Kornblith, Mohammad Norouzi, Honglak Lee, and Geoffrey Hinton. Similarity of neural
+network representations revisited. In International Conference on Machine Learning (ICML),
+pages 3519–3529, 2019.
+[26] Bas Lemmens and Roger Nussbaum. Nonlinear Perron–Frobenius Theory, volume 189 of
+Cambridge Tracts in Mathematics. Cambridge University Press, 2012.
+[27] Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang, Wei-Ming Chen, Wei-Chen Wang, Guangxuan
+Xiao, Xingyu Dang, Chuang Gan, and Song Han. AWQ: Activation-aware weight quantization
+for on-device LLM compression and acceleration. In Proceedings of Machine Learning and
+Systems (MLSys), 2024.
+[28] Yu A Malkov and Dmitry A Yashunin. Efficient and robust approximate nearest neighbor search
+using hierarchical navigable small world graphs. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 42(4):824–836, 2018.
+16
+
+
+[29] J. Scott McCarley, Rishav Chakravarti, and Avirup Sil. Structured pruning of a BERT-based
+question answering model. arXiv preprint arXiv:1910.06360, 2019.
+[30] Xin Men, Mingyu Xu, Qingyu Zhang, Bingning Wang, Hongyu Lin, Yaojie Lu, Xianpei Han,
+and Weipeng Chen. ShortGPT: Layers in large language models are more redundant than you
+expect. arXiv preprint arXiv:2403.03853, 2024.
+[31] Paul Michel, Omer Levy, and Graham Neubig. Are sixteen heads really better than one?
+Advances in Neural Information Processing Systems, 32, 2019.
+[32] NVIDIA. NVIDIA TensorRT Model Optimizer: Post-training quantization and AutoQuantize.
+https://github.com/NVIDIA/TensorRT-Model-Optimizer, 2024.
+[33] Xavier Pennec, Pierre Fillard, and Nicholas Ayache. A Riemannian framework for tensor
+computing. International Journal of Computer Vision, 66(1):41–66, 2006.
+[34] Patrick Rubin-Delanchy.
+Manifold structure in graph embeddings.
+Advances in Neural
+Information Processing Systems, 33:11687–11699, 2020.
+[35] Martin Slawski and Matthias Hein. Estimation of positive definite M-matrices and structure
+learning for attractive Gaussian Markov random fields. Linear Algebra and its Applications,
+473:145–179, 2015.
+[36] Daria Soboleva, Faisal Al-Khateeb, Robert Myers, Jacob R. Steeves, Joel Hestness, and Nolan
+Dey. SlimPajama: A 627B token cleaned and deduplicated version of RedPajama. Cerebras
+blog, 2023. URL https://cerebras.ai/blog/slimpajama-a-627b-token-c
+leaned-and-deduplicated-version-of-redpajama.
+[37] Jiwon Song, Kyungseok Oh, Taesu Kim, Hyungjun Kim, Yulhwa Kim, and Jae-Joon Kim.
+SLEB: Streamlining LLMs through redundancy verification and elimination of transformer
+blocks. In Proceedings of the 41st International Conference on Machine Learning, ICML’24.
+JMLR.org, 2024.
+[38] Daniel A. Spielman and Nikhil Srivastava. Graph sparsification by effective resistances. SIAM
+Journal on Computing, 40(6):1913–1926, 2011.
+[39] Daniel A Spielman and Shang-Hua Teng. Spectral sparsification of graphs. SIAM Journal on
+Computing, 40(4):981–1025, 2011.
+[40] Mingjie Sun, Xinlei Chen, J. Zico Kolter, and Zhuang Liu. Massive activations in large language
+models. In Conference on Language Modeling (COLM), 2024.
+[41] Mingjie Sun, Zhuang Liu, Anna Bair, and J Zico Kolter. A simple and effective pruning
+approach for large language models. In International Conference on Learning Representations
+(ICLR), 2024.
+[42] Anthony C. Thompson. On certain contraction mappings in a partially ordered vector space.
+Proceedings of the American Mathematical Society, 14(3):438–443, 1963.
+[43] Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timo-
+thée Lacroix, Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal Azhar, et al. LLaMA: Open
+and efficient foundation language models. arXiv preprint arXiv:2302.13971, 2023.
+[44] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez,
+Łukasz Kaiser, and Illia Polosukhin. Attention is all you need. Advances in Neural Information
+Processing Systems, 30, 2017.
+[45] Elena Voita, Rico Sennrich, and Ivan Titov. The bottom-up evolution of representations in the
+transformer: A study with machine translation and language modeling objectives. In Conference
+on Empirical Methods in Natural Language Processing, 2019.
+17
+
+
+[46] Maurice Weber, Dan Fu, Quentin Anthony, Yonatan Oren, Shane Adams, Anton Alexandrov,
+Xiaozhong Lyu, Huu Nguyen, Xiaozhe Yao, Virginia Adams, et al. RedPajama: An open dataset
+for training large language models. Advances in Neural Information Processing Systems, 37:
+116462–116492, 2024.
+[47] Mengzhou Xia, Tianyu Gao, Zhiyuan Zeng, and Danqi Chen. Sheared LLaMA: Accelerating
+language model pre-training via structured pruning. In International Conference on Learning
+Representations (ICLR), 2024.
+[48] Yifei Yang, Zouying Cao, and Hai Zhao. LaCo: Large language model pruning via layer
+collapse. In Findings of the Association for Computational Linguistics: EMNLP 2024, 2024.
+[49] Jiaxi Ying, José Vinícius de M. Cardoso, and Daniel P. Palomar. Does the ℓ1-norm learn a
+sparse graph under Laplacian constrained graphical models? In Advances in Neural Information
+Processing Systems (NeurIPS), 2020.
+[50] Feng Zhang, Yanbin Liu, Weihua Li, Jie Lv, Xiaodan Wang, and Quan Bai. Towards superior
+quantization accuracy: A layer-sensitive approach. arXiv preprint arXiv:2503.06518, 2025.
+[51] Susan Zhang, Stephen Roller, Naman Goyal, Mikel Artetxe, Moya Chen, Shuohui Chen,
+Christopher Dewan, Mona Diab, Xian Li, Xi Victoria Lin, et al. OPT: Open pre-trained
+transformer language models. arXiv preprint arXiv:2205.01068, 2022.
+A
+Proofs
+Throughout, ΘX,ΘY ∈SN
+++, the values λ1 ≤··· ≤λN are the eigenvalues of Θ−1
+X ΘY, equivalently
+the generalized eigenvalues of the pencil (ΘY,ΘX), and v = (logλ1,...,logλN). All λi > 0 because
+Θ−1
+X ΘY is similar to the positive definite matrix Θ−1/2
+X
+ΘYΘ−1/2
+X
+.
+A.1
+Proof of Lemma 3
+By definition of a combinatorial Laplacian, L (ℓ)1 = 0, so Θ(ℓ)1 = (L (ℓ) + σ−2I)1 = σ−21 for
+every ℓ, using the common σ2 of Assumption 1(iii). Hence for the pencil (Θ(ℓ),Θ(ℓ′)) we have
+Θ(ℓ)1 = 1·Θ(ℓ′)1, so λ = 1 is a generalized eigenvalue with eigenvector 1, contributing log2 1 = 0
+to (5) and |log1| = 0 to dT.
+Since Θ(ℓ) is symmetric and 1 is an eigenvector, Θ(ℓ) preserves 1⊥, and so does its inverse. Both
+quadratic forms u 7→u⊤(Θ(ℓ))−1u therefore block-diagonalize with respect to RN = span(1)⊕1⊥,
+with the span-1 block contributing the single eigenvalue λ = 1. Consequently
+dT = max
+
+|log1|, dT
+
+1⊥
+	
+= dT
+
+1⊥,
+G2 = 0+G2
+1⊥,
+(12)
+so restricting to 1⊥, the subspace in which every difference vector epq lies, changes neither quantity. □
+A.2
+Proof of Proposition 5
+Write qX(u) = u⊤Θ−1
+X u and qY(u) = u⊤Θ−1
+Y u, both positive definite. The range of the Rayleigh
+quotient qY(u)/qX(u) over u̸ = 0 is [µmin,µmax], where the µi are the eigenvalues of (Θ−1
+X )−1Θ−1
+Y
+=
+ΘXΘ−1
+Y . Since ΘXΘ−1
+Y
+and Θ−1
+Y ΘX share their spectrum, and Θ−1
+Y ΘX = (Θ−1
+X ΘY)−1, we obtain
+µi = 1/λi.
+The smallest c ≥1 satisfying c−1qX ≤qY ≤cqX for all u is therefore
+˜κ = max
+
+µmax, µ−1
+min
+	
+= max
+
+λ −1
+min, λmax
+	
+= exp
+
+max
+i
+logλi
+
+
+= exp
+ ∥v∥∞
+
+,
+(13)
+so log ˜κ = ∥v∥∞= dT(ΘX,ΘY), which is an identity.
+□
+18
+
+
+A.3
+Proof of Proposition 6
+By Assumption 1(ii), dℓ(p,q)2 = qℓ(epq). Hence for any pair p̸ = q,
+dℓ(p,q)2
+dℓ−1(p,q)2 =
+qℓ(epq)
+qℓ−1(epq) ∈[µmin,µmax] = [λ −1
+max,λ −1
+min],
+(14)
+because epq is one particular vector and the Rayleigh quotient over all vectors has that range. The
+step from 1⊥to RN is lossless by Lemma 3; the step from {epq} to 1⊥is a relaxation and is in general
+strict, which is the source of the slack in this proposition. Squaring (9),
+κ2
+ℓ= max
+p̸=q max
+ qℓ(epq)
+qℓ−1(epq), qℓ−1(epq)
+qℓ(epq)
+
+≤max
+
+λ −1
+min,λmax
+	
+= exp
+ dT
+
+,
+(15)
+and taking logarithms gives 2logκℓ≤dT.
+If Θ(ℓ)x = λΘ(ℓ−1)x, then u = Θ(ℓ−1)x gives
+qℓ(u)/qℓ−1(u) = λ −1, so the set on which the ratio, or its reciprocal, attains edT is Θ(ℓ−1)Eλ ⋆for
+an extreme λ ⋆with |logλ ⋆| = dT. The maximum over difference vectors equals edT, and hence
+2logκℓ= dT, if and only if some epq lies in that set.
+□
+A.4
+Proof of Proposition 7
+This follows from the elementary norm inequalities ∥v∥∞≤∥v∥2 ≤
+√
+N∥v∥∞for v ∈RN. The left
+inequality is attained when exactly one λi̸ = 1 and the right when all |logλi| are equal. Under the
+construction of Section 3 the second case cannot occur, since Lemma 3 forces λ = 1 along 1, so at
+most N −1 entries of v are nonzero and ∥v∥2 ≤√N −1∥v∥∞. This constant is attained within the class.
+Given ΘX = LX +σ−2I and c > 1, set LY = cLX +(c−1)σ−2LKN/N, where LKN = NI −11⊤is
+the Laplacian of the complete graph, so LY is a valid Laplacian. Since LKN/N acts as the identity
+on 1⊥, ΘY = LY + σ−2I equals cΘX on 1⊥, so every generalized eigenvalue on 1⊥equals c and
+G = √N −1logc = √N −1dT. Chaining with Proposition 6 gives 2logκℓ≤dT ≤Gℓ.
+□
+A.5
+Proof of Proposition 9
+By Assumption 1(ii), dℓ(p,q)2 = e⊤
+pq(Θ(ℓ))−1epq and ˜dℓ(p,q)2 = e⊤
+pq( ˜Θ(ℓ))−1epq. Applying Propo-
+sition 5 to the pair (Θ(ℓ), ˜Θ(ℓ)), the ratio of the two quadratic forms lies in [e−dT,edT] with
+dT = dT(Θ(ℓ), ˜Θ(ℓ)) for every u ∈RN, and in particular for u = epq. Taking logarithms and halving,
+since the metrics are square roots of those forms, gives |log( ˜dℓ/dℓ)| ≤1
+2dT. The second inequality is
+Proposition 7.
+□
+B
+Edge Importance and Spectral Sparsification
+Here we derive the pruning score ρpq of (4).
+Write the Laplacian in edge form, L =
+∑(p,q)∈E wpq epqe⊤
+pq, and split the objective (2) as F(Θ) = F1(Θ) −1
+DF2(Θ) with F1 = logdetΘ
+and F2 = Tr(X⊤ΘX).
+Edge weights.
+We adopt the inverse-square-distance weighting wpq := ∥xp −xq∥−2
+2
+= ddat(p,q)−1
+as a modeling choice. We state it here rather than derive it, since the derivation below treats
+wpq as a free variable.
+Derivative of the log-determinant.
+Using ∂logdetΘ/∂Θ = Θ−1 and ∂Θ/∂wpq = epqe⊤
+pq,
+∂F1
+∂wpq
+= Tr
+
+Θ−1epqe⊤
+pq
+
+= e⊤
+pqΘ−1epq = Rσ(p,q).
+(16)
+This is an identity rather than an approximation, and it is exactly the regularized effective resistance
+produced by the estimator of (2). Replacing Rσ by the unregularized e⊤
+pqL †epq would introduce
+an approximation and would additionally require the graph to be connected.
+19
+
+
+Derivative of the trace term.
+F2(Θ) = Tr(X⊤X)
+σ2
++ ∑
+(p,q)∈E
+wpq ∥X⊤epq∥2
+2,
+∂F2
+∂wpq
+= ∥X⊤epq∥2
+2 = ddat(p,q),
+(17)
+using ∥X⊤epq∥2
+2 = ∥xp −xq∥2
+2.
+Stationarity and the edge score.
+Setting ∂F/∂wpq = 0 gives Rσ(p,q) = ddat(p,q)/D, so at
+a stationary point DRσ(p,q)/ddat(p,q) = 1, and departure from stationarity is measured by the
+dimensionless ratio, whose stationary value is 1/D,
+ρpq = Rσ(p,q)
+ddat(p,q) = wpq Rσ(p,q),
+(18)
+where the last equality uses the weighting choice above. A ρpq above 1/D marks an edge whose
+contribution to logdetΘ outweighs its trace penalty and which should be retained, while a ρpq below
+1/D marks an edge whose weight can be reduced while locally increasing F. Since D is common to all
+edges, the ranking by ρpq is unaffected. The quantity wpqRσ(p,q) is the regularized analogue of the
+leverage score wpqReff(p,q) that Spielman and Srivastava [38] sample by. We prune deterministically
+and without reweighting, so this procedure inherits the motivation of spectral sparsification but not
+its approximation guarantee, which requires random sampling with reweighting. We approximate
+the resistances using low-resistance-diameter decomposition [1, 8].
+C
+Baseline Criteria for Pruning
+Cosine similarity.
+Treating a decoder layer as a residual update p(ℓ+1) = p(ℓ) + f(p(ℓ);θ (ℓ)), a
+layer whose output closely matches its input contributes little and may be considered redundant.
+Redundancy is therefore scored by the mean token-level cosine similarity between p(ℓ) and p(ℓ+n)
+over randomly sampled sequences, and the interval maximizing it is selected for pruning. Block
+Influence [30] equals 1−cos and is an affine reparameterization of this criterion. Cosine similarity
+captures only angular relationships, and being symmetric and scale-invariant it cannot distinguish
+a layer that expands distances from one that contracts them.
+KL divergence.
+We assess functional redundancy by adding Gaussian noise ε ∼N (0,σ2
+KLI) with
+σKL = 10−2 to the hidden states at layer ℓ, propagating the perturbed states through the remaining lay-
+ers, normalizing both clean and perturbed states at layer ℓ+n into token-wise distributions with a soft-
+max, and averaging the KL divergence over tokens and samples [20]. A lower value indicates greater
+invariance of the downstream layer to perturbations introduced at layer ℓ, suggesting redundancy.
+20
+
+
+D
+Additional Figures
+Figure 3: Generalized eigenvalues of input versus output representations across OPT-1.3B and OPT-
+2.7B layers. The vertical axis, labelled “Generalized Eigenvalues”, shows their logarithms logλi, and
+layers are indexed from 0. Black: extreme 2 percentiles; green: outer quartiles (1st and 4th); blue:
+interquartile range (2nd and 3rd); red dot: median. The bulk of each spectrum sits near logλ = 0
+while the extremes do not, which is the empirical content of Remark 8. The green envelopes of the
+two models are nearly identical, which suggests that comparable LLMs apply similar geometric
+transformations to their mean-pooled sequence embeddings from layer to layer.
+21
+
+
+1
+4
+8
+12
+6.60
+6.65
+6.70
+6.75
+6.80
+6.85
+Qwen2.5-7B-Instruct
+1
+4
+8
+12
+8.675
+8.700
+8.725
+8.750
+8.775
+8.800
+8.825
+8.850
+Qwen3-8B
+1
+4
+8
+12
+6.30
+6.35
+6.40
+6.45
+6.50
+6.55
+6.60
+6.65
+Qwen3-8B-Base
+1
+4
+8
+12
+8.6
+8.8
+9.0
+9.2
+9.4
+Qwen3.5-4B
+1
+4
+8
+12
+6.30
+6.35
+6.40
+6.45
+Qwen3.5-9B-Base
+1
+4
+8
+12
+5.525
+5.550
+5.575
+5.600
+5.625
+5.650
+5.675
+5.700
+OLMo-2-1124-7B
+1
+4
+8
+12
+11.4
+11.5
+11.6
+11.7
+11.8
+11.9
+12.0
+DeepSeek-R1-Distill-Llama-8B
+1
+4
+8
+12
+34
+35
+36
+37
+38
+DeepSeek-R1-Distill-Qwen-1.5B
+1
+4
+8
+12
+21.2
+21.4
+21.6
+21.8
+22.0
+DeepSeek-R1-Distill-Qwen-7B
+1
+4
+8
+12
+15.0
+15.1
+15.2
+15.3
+15.4
+deepseek-math-7b-rl
+1
+4
+8
+12
+7.5
+8.0
+8.5
+9.0
+9.5
+10.0
+10.5
+11.0
+gemma-2-2b
+1
+4
+8
+12
+12
+14
+16
+18
+20
+22
+24
+26
+28
+opt-1.3b
+1
+4
+8
+12
+10
+15
+20
+25
+30
+opt-2.7b
+1
+4
+8
+12
+4.30
+4.35
+4.40
+4.45
+4.50
+granite-3.3-8b-base
+1
+4
+8
+12
+4.90
+4.92
+4.94
+4.96
+4.98
+5.00
+5.02
+5.04
+Llama-2-7b-hf
+1
+4
+8
+12
+5.60
+5.65
+5.70
+5.75
+5.80
+5.85
+5.90
+5.95
+Llama-3.1-8B
+1
+4
+8
+12
+6.50
+6.55
+6.60
+6.65
+6.70
+6.75
+6.80
+6.85
+Llama-3.1-8B-Instruct
+1
+4
+8
+12
+5.40
+5.45
+5.50
+5.55
+5.60
+5.65
+5.70
+5.75
+Phi-3-mini-4k-instruct
+1
+4
+8
+12
+4.94
+4.96
+4.98
+5.00
+5.02
+Mistral-7B-Instruct-v0.3
+1
+4
+8
+12
+5.44
+5.46
+5.48
+5.50
+5.52
+5.54
+5.56
+5.58
+Falcon3-7B-Base
+1
+4
+8
+12
+7.70
+7.75
+7.80
+7.85
+7.90
+Qwen3-14B
+1
+4
+8
+12
+7.70
+7.75
+7.80
+7.85
+7.90
+7.95
+8.00
+DeepSeek-R1-Distill-Qwen-14B
+1
+4
+8
+12
+6.80
+6.85
+6.90
+6.95
+7.00
+7.05
+Qwen3-32B
+1
+4
+8
+12
+2.5
+2.6
+2.7
+2.8
+2.9
+Llama-3.1-70B
+INT4
+FP16
+LLMGD
+Cos_Sim
+Random
+Figure 4: WikiText-2 perplexity under mixed-precision INT4 across 24 models, with the top k ∈
+{1,4,8,12} layers preserved in FP16 as selected by LLMGD, by cosine similarity, and at random.
+Dashed lines mark the uniform INT4 and full FP16 references; random selection is shown as
+individual draws. Lower is better. This model set overlaps with but is not identical to that of Table 3;
+it also includes Llama-3.1-70B, which is not in that table.
+22
+
+
+E
+Prefill Latency
+Latency was measured as the time to run one 2048-token window through the model at batch size
+one, which is the forward pass used for perplexity evaluation, and is reported relative to the FP16
+model on the same hardware. Measurements were taken on Tesla V100S GPUs, which have no
+fast low-bit matrix kernels, on a machine shared with other jobs. We therefore report medians over
+models and do not interpret individual model values; this is also why we draw no conclusion from
+the small differences between the two selection criteria.
+Table 7: Prefill latency relative to FP16, median over the models evaluated on a single GPU. Lower
+is faster. The last two rows use LLMGD to choose which layers remain in FP16, from an earlier
+ranking run (see text); cosine selection is within 0.02× of both and is not distinguishable from them
+at this precision.
+Configuration
+Prefill vs. FP16
+Range
+FP16
+1.00×
+–
+GPTQ 4-bit
+1.02×
+0.96–1.06
+GPTQ 3-bit
+1.07×
+1.01–1.14
+HQQ 4-bit
+1.18×
+1.14–1.29
+Uniform HQQ 3-bit
+1.28×
+1.22–1.46
+HQQ 3-bit, LLMGD FP16 layers, ≤1.10× PPL
+1.12×
+–
+HQQ 3-bit, LLMGD FP16 layers, ≤1.05× PPL
+1.08×
+–
+Three observations follow. First, no configuration is faster than FP16 on this hardware. The V100
+generation has no fast 3-bit or 4-bit kernels, and the HQQ backend reconstructs FP16 weights on every
+forward pass, so low-bit storage buys memory rather than speed here. Second, and more usefully, a
+mixed-precision model is faster than the uniform 3-bit model it replaces, 1.08× against 1.28× at the
+1.05× perplexity target, because every layer retained in FP16 also avoids that dequantization. Within
+the HQQ 3-bit family the relationship is close to linear in the fraction f of layers kept in FP16,
+latency ≈1.27−0.28 f,
+(19)
+with a maximum residual of 0.023 across the five configurations measured, so a selection criterion
+affects latency only through how many layers it retains and not through which ones. The mixed-
+precision rows of Table 7 were measured on selections from an earlier ranking run, in which 45% and
+66% of layers remained in FP16 at the two targets, rather than the 42.2% and 65.2% of Table 4. By the
+fit above, the Table 4 selections correspond to about 1.15× and 1.09×, still well below uniform 3-bit.
+Third, the penalty is a property of the quantization backend rather than of mixed precision. GPTQ
+4-bit runs at 1.02× FP16, and for an int4 backend the latency is flat in the number of FP16 layers,
+varying by 0.01× between one and twelve retained layers. On a format with fast low-bit kernels
+the memory saving reported in Table 4 could therefore come at close to FP16 speed. We have not
+measured that combination, and decode latency was not measured at all.
+F
+Hyperparameters and Experimental Details
+Three things are worth noting in Table 8. First, the absolute cost is modest. A layer pair at N = 20,000,
+the size used for the quantization scores, takes 32 seconds, so scoring every layer of a model, even
+computing each pair independently, takes about 13 minutes for the 24-layer OPT-1.3B and about
+34 for the 64-layer Qwen3-32B on a single device. These timings exclude the forward passes that
+extract the hidden states, which every criterion we compare requires.
+Second, the cost structure changes with N, in the way the complexity analysis predicts. Building the k-
+NN graph takes approximately O(N logN) with approximate nearest neighbors [28] and sparsification
+O(Ndm) for average degree d and Krylov order m [8], while the generalized eigendecomposition is
+23
+
+
+Table 8: Wall-clock time in seconds for one LLMGD evaluation between two layers, mean ±
+standard deviation over repeated runs, with k = 20, one low-resistance-diameter decomposition
+level, a weighted graph, and the generalized eigendecomposition on a Tesla V100S GPU. Manifold
+formation is the sum of k-NN graph construction, sparsification and conversion to the SPD matrix
+Θ = L +σ−2I; geodesic is the solution of the matrix pencil and the evaluation of (5); the last column
+is their sum. Timings start from extracted hidden states.
+Manifold formation
+N
+k-NN graph
+Sparsification
+SPD conversion
+Total
+Geodesic
+LLMGD
+1,000
+0.041±0.003
+0.134±0.036
+0.001±0.000
+0.177±0.037
+0.019±0.001
+0.195±0.037
+2,000
+0.079±0.003
+0.186±0.014
+0.006±0.000
+0.270±0.015
+0.065±0.003
+0.336±0.015
+5,000
+0.221±0.014
+0.581±0.036
+0.057±0.010
+0.859±0.040
+0.593±0.012
+1.451±0.041
+10,000
+0.542±0.007
+1.150±0.078
+0.276±0.012
+1.968±0.090
+3.605±0.149
+5.572±0.174
+15,000
+1.009±0.016
+1.983±0.085
+0.701±0.020
+3.693±0.095
+11.071±0.484
+14.764±0.494
+20,000
+1.584±0.025
+3.122±0.223
+1.402±0.250
+6.107±0.417
+25.952±0.616
+32.060±0.744
+O(N3). Manifold formation grows slowly: doubling N from 10,000 to 20,000 multiplies it by 3.1.
+The generalized eigendecomposition, the only cubic step, grows by a factor of 7.2 over the same
+range, close to the factor of 8 that O(N3) predicts. It accounts for 10% of the time at N = 1,000, 41%
+at 5,000, 65% at 10,000 and 81% at 20,000, so it is the dominant cost from about N = 10,000 onward.
+Third, even where it dominates, it remains affordable on GPU: at N = 20,000, the size we use,
+a layer pair still takes 32 seconds.
+Table 9: Pipeline hyperparameters for the LLMGD estimator.
+Symbol
+Meaning
+Value
+k
+nearest neighbors in the initial graph
+20
+ℓLRD
+low-resistance-diameter decomposition levels
+1
+weighting
+edge weights wpq
+∥xp −xq∥−2
+2
+N
+calibration samples per layer
+20,000 (10,000 for pruning)
+σ−2
+ridge in Θ = L +σ−2I
+10−4 (σ2 = 104)
+D
+hidden width
+model-dependent
+pooling
+token aggregation
+mean over sequence
+corpus
+calibration corpus
+SlimPajama-6B
+Calibration data.
+Layer scores for quantization are computed from 20,000 sequences, and pruning
+intervals from 10,000, sampled from SlimPajama-6B [36], drawn with RedPajama domain proportions
+[46] following the data pipeline of LLM-Streamline [6]. Replacement modules for the pruning
+experiments are trained on a disjoint sample of 50,000 sequences drawn the same way, a domain-
+distribution sampling strategy in the spirit of Xia et al. [47]. The calibration size of 20,000 is a
+requirement of the method rather than a tuning advantage: LLMGD scores a layer by how it distorts
+the geometry of the whole sample cloud, and the sample-level graph needs enough samples to resolve
+the global connectivity between them (Section 6). The baselines score layers from per-layer statistics,
+gradients or quantization error and do not build such a graph. Hidden states are the per-layer outputs
+returned by the model, with index 0 the embedding output, so G1 measures the first transformer
+layer. The figures index layers from 0, so layer ℓin Figures 3 and 2 corresponds to Gℓ+1 in the
+text. In standard implementations the last returned hidden state follows the final normalization
+layer, so GL also reflects that normalization. Neighbor search uses HNSW [28] on multiple threads,
+which is not deterministic: with the same seed, repeated runs return slightly different neighbor sets,
+which can swap the order of layers with low scores.
+Evaluation.
+Perplexity is measured on WikiText-2. Reasoning benchmarks are GSM8K, MATH500
+and AIME 2024, evaluated with chain-of-thought prompting using each model’s chat template.
+24
+
+
+Quantization.
+We use HQQ [3] at 3-bit precision with group size 64 for the progressive restore
+and memory experiments, and INT4 for the fixed-budget and reasoning experiments, using the NF4
+format of Dettmers et al. [9] as implemented in bitsandbytes. All criteria are evaluated against the
+same quantized checkpoints, so differences in the reported layer counts are attributable to the ranking
+alone. Weight memory is the analytic size of the packed weights, the per-group scales and zero
+points, the retained FP16 layers and the embeddings, which is the quantity usually reported for
+post-training quantization. All latency, perplexity and runtime measurements, including Table 8,
+were made on Tesla V100S GPUs on a shared machine.
+Baseline implementations.
+KurtBoost and SensiBoost follow Zhang et al. [50]: KurtBoost is the
+Pearson kurtosis of a layer’s weights, and SensiBoost is the mean squared difference between the
+layer’s outputs under its original and its quantized weights on calibration inputs, which makes it
+quantization-dependent. Fisher uses an empirical diagonal Fisher proxy accumulated from parameter
+gradients. HAWQ-V2 uses a Hutchinson estimator of the Hessian trace, and HAWQ Ωweights
+that trace by the weight quantization perturbation [13]. AutoQuantize follows the gradient-based
+format scoring of NVIDIA [32]. DeltaLoss follows the first-order score of Cheng et al. [7], the
+sum of ∥ga ⊙(Aq −Af )∥1 and ∥gw ⊙(Wq −Wf )∥1 averaged over calibration samples, adapted to
+transformer-block granularity; it therefore needs both a quantized model and gradients through it.
+Weight quantization error is ∥W −Q(W)∥2 summed over a layer’s weight matrices. Every criterion
+produces a layer ranking that is consumed by the same restore procedure.
+G
+Symbol Table
+N, D, L
+calibration samples; hidden width; number of layers
+X(ℓ) ∈RN×D
+pooled hidden states at layer ℓ, rows are samples
+L (ℓ)
+Laplacian of the sample graph at layer ℓ(N ×N)
+Θ(ℓ) = L (ℓ) +σ−2I
+SPD precision matrix at layer ℓ
+λi, v
+generalized eigenvalues of the pencil; vi = logλi
+Gℓ, G[a:b]
+layerwise and blockwise LLMGD; G = ∥v∥2
+dT
+Thompson metric, ∥v∥∞
+κℓ, ˜κ
+node-restricted and unrestricted bi-Lipschitz constants
+dℓ(p,q), Rσ(p,q)
+regularized resistance metric and its square
+25

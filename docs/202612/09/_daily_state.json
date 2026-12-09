@@ -1,0 +1,281 @@
+{
+  "date": "20261209",
+  "date_label": "",
+  "generated_at": "2026-12-09 04:53:32 UTC",
+  "recommend_exists": true,
+  "run_count": 1,
+  "papers": [
+    {
+      "paper_id": "2612.11281v1",
+      "route": "202612/09/2612.11281v1-where-the-weights-are-embedding-aware-pruning-distillation-and-quantization-of-bilstm-sentiment-classifiers-for-cpu-deployment",
+      "title": "Where the Weights Are: Embedding-Aware Pruning, Distillation, and Quantization of BiLSTM Sentiment Classifiers for CPU Deployment",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 10.0,
+      "evidence": "结合剪枝、蒸馏与量化的压缩流水线",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.22128v1",
+      "route": "202612/09/2611.22128v1-tempquant-learning-adaptive-temperatures-for-quantized-language-models",
+      "title": "TempQuant: Learning Adaptive Temperatures for Quantized Language Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "量化降低大模型性能，研究低精度部署与解码",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.22334v1",
+      "route": "202612/09/2611.22334v1-bq-lora-binary-quantized-low-rank-adapters-as-implicit-regularizers-for-parameter-efficient-fine-tuning",
+      "title": "BQ-LoRA: Binary-Quantized Low-Rank Adapters as Implicit Regularizers for Parameter-Efficient Fine-Tuning",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "以二值量化压缩适配器存储",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.24166v1",
+      "route": "202612/09/2611.24166v1-sou-rhs-bayesian-structured-sparsity-for-compact-architecture-recovery-in-cnns",
+      "title": "SoU-RHS: Bayesian Structured Sparsity for Compact Architecture Recovery in CNNs",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "贝叶斯结构化稀疏剪枝恢复紧凑CNN架构",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.26657v1",
+      "route": "202612/09/2611.26657v1-bitprefill-w158a4-tensor-core-acceleration-for-compute-bound-llm-prefill",
+      "title": "BitPrefill: W1.58A4 Tensor-Core Acceleration for Compute-Bound LLM Prefill",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "低比特量化加速计算受限的预填充",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.27561v1",
+      "route": "202612/09/2611.27561v1-exploring-the-potential-of-ultra-low-bit-inference-on-llm-accelerators",
+      "title": "Exploring the Potential of Ultra-Low-Bit Inference on LLM Accelerators",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向加速器的超低位LLM向量量化推理",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.28603v1",
+      "route": "202612/09/2611.28603v1-bridging-teacher-student-capability-gaps-with-recurrent-computation",
+      "title": "Bridging Teacher-Student Capability Gaps with Recurrent Computation",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "通过循环计算实现从大教师到小学生的知识蒸馏",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.28964v1",
+      "route": "202612/09/2611.28964v1-prunenas-constraint-aware-neural-architecture-search-based-pruning",
+      "title": "PruneNAS: Constraint Aware Neural Architecture Search based Pruning",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "对预训练网络做结构化剪枝以高效搜索架构",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.30587v1",
+      "route": "202612/09/2611.30587v1-quantizing-diffusion-llms-under-parallel-decoding-commitment-risk-and-the-parallelism-tax",
+      "title": "Quantizing Diffusion LLMs under Parallel Decoding: Commitment Risk and the Parallelism Tax",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "在并行解码部署下对扩散大模型进行W4A4训练后量化",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2611.40797v1",
+      "route": "202612/09/2611.40797v1-exceeding-structural-pruning-for-diffusion-transformers-without-training",
+      "title": "Exceeding Structural Pruning for Diffusion Transformers without Training",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "无需训练的结构化剪枝压缩扩散Transformer",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.09079v1",
+      "route": "202612/09/2612.09079v1-llmgd-compressing-llms-with-layerwise-geodesic-distances",
+      "title": "LLMGD: Compressing LLMs with Layerwise Geodesic Distances",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "用于LLM剪枝与降精度的层敏感度度量",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.10603v1",
+      "route": "202612/09/2612.10603v1-compression-of-constant-matrix-multiplication-with-column-paired-common-subexpression-based-quantization",
+      "title": "Compression of Constant Matrix Multiplication with Column-Paired Common Subexpression-based Quantization",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "采用码本式公共子表达式消除的训后量化",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.03406v1",
+      "route": "202612/09/2612.03406v1-mab-sparse-accelerating-mllm-prefill-via-modality-aware-balanced-nm-activation-sparsity",
+      "title": "MAB-Sparse: Accelerating MLLM Prefill via Modality-Aware Balanced N:M Activation Sparsity",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "N:M激活稀疏加速多模态大模型预填充推理",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.10638v1",
+      "route": "202612/09/2612.10638v1-student-aware-distillation-for-retrieval-augmented-generation-via-joint-fine-tuning",
+      "title": "Student-Aware Distillation for Retrieval-Augmented Generation via Joint Fine-Tuning",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "大模型教师到小模型学生的知识蒸馏",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.00550v1",
+      "route": "202612/09/2612.00550v1-native-compressed-attention-trainable-attention-with-non-uniform-kv-compression",
+      "title": "Native Compressed Attention: Trainable Attention with Non-Uniform KV Compression",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "可训练KV缓存压缩缓解长上下文服务内存瓶颈",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.05351v2",
+      "route": "202612/09/2612.05351v2-ptmo-enable-neural-network-for-elastic-matryoshka-inference-at-low-cost",
+      "title": "PTMO: Enable Neural Network for Elastic Matryoshka Inference at Low-Cost",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "免训练重参数化实现弹性高效推理",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    },
+    {
+      "paper_id": "2612.10105v1",
+      "route": "202612/09/2612.10105v1-gala-global-amortized-latent-attention-for-kv-cache-compression",
+      "title": "GALA: Global Amortized Latent Attention for KV Cache Compression",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "结合FP8量化的KV缓存压缩以降低推理内存",
+      "first_seen_at": "2026-12-09 04:53:32 UTC",
+      "updated_at": "2026-12-09 04:53:32 UTC"
+    }
+  ]
+}

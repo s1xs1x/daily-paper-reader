@@ -1,0 +1,1896 @@
+Bridging Teacher–Student Capability Gaps
+with Recurrent Computation
+Zeyi Huang1,2
+Jiuxiang Gu1
+Eli Shechtman1
+Yong Jae Lee1,2
+Zongze Wu1
+1Adobe
+2University of Wisconsin–Madison
+Abstract
+Knowledge distillation transfers capabilities
+from large language models to smaller stu-
+dents, yet stronger teachers do not always yield
+better students. Recent studies report dimin-
+ishing or even negative returns from teacher
+scaling. We hypothesize that these limitations
+arise in part from insufficient student capac-
+ity to absorb the teacher’s knowledge.
+We
+therefore investigate loop and recurrent com-
+putation as a way to expand the student’s ef-
+fective capacity by modifying its computation
+graph while keeping the backbone parameter
+count fixed. Under teacher-forced KD during
+pretraining, weight-shared looping improves
+performance but retains teacher-size saturation,
+whereas cross-token recurrence avoids the ob-
+served reversal with larger teachers. In mathe-
+matical post-training under both teacher-forced
+KD and on-policy distillation (OPD), recurrent
+students scale better with increasing teacher
+size than looped and vanilla LLMs do. Cru-
+cially, we show that a pretrained LLM can be
+readily fine-tuned into a looped or recurrent
+architecture jointly with OPD, without repeat-
+ing pretraining. Our recurrent Qwen model
+improves with larger teachers and consistently
+outperforms looped and vanilla LLMs. This
+suggests a new post-training paradigm that inte-
+grates architectural conversion into distillation,
+avoiding a separate conversion stage while sub-
+stantially improving student performance and
+maintaining near-vanilla inference latency.
+1
+Introduction
+Knowledge distillation (KD) transfers learned ca-
+pabilities from a teacher model to a student through
+teacher supervision (Bucilu˘a et al., 2006; Ba and
+Caruana, 2014; Hinton et al., 2015). KD is widely
+used for model compression, reducing memory
+requirements and inference costs for efficient de-
+ployment (Romero et al., 2015; Mirzadeh et al.,
+2020; Gou et al., 2021; Kim and Rush, 2016; Sanh
+et al., 2019; Jiao et al., 2020; Wang et al., 2020).
+Its applications also include transferring capabili-
+ties across architectures (Wang et al., 2024), con-
+solidating ensembles into single models (Hinton
+et al., 2015), and accelerating diffusion generation
+through one- or few-step sampling (Salimans and
+Ho, 2022; Song et al., 2023). In language models,
+KD provides soft supervision during pretraining
+(Lu and Liu, 2026) and transfers reasoning, coding,
+and instruction-following capabilities during post-
+training (Qwen Team, 2025). It can also reduce
+training compute by reusing capabilities learned
+by an existing teacher (Qwen Team, 2025). These
+applications make KD useful for both efficient de-
+ployment and model development, without requir-
+ing a smaller student.
+For autoregressive language models, teacher-
+forced knowledge distillation (TF-KD) matches
+student and teacher next-token distributions con-
+ditioned on prefixes from the training data. In the
+pretraining formulation studied here, this distilla-
+tion objective is combined with cross-entropy on
+the observed next token, equivalent to its negative
+log-likelihood under the student (Lu and Liu, 2026;
+Zhang et al., 2025; Busbridge et al., 2025). On-
+policy distillation (OPD) instead provides teacher
+supervision on student-generated histories, align-
+ing training with the student’s own generation be-
+havior (Agarwal et al., 2024; Gu et al., 2023; Li
+et al., 2026).
+A common expectation is that a more capable
+teacher will produce a more capable student. How-
+ever, two recent studies challenge this expectation
+in distinct distillation settings. In teacher-forced
+pretraining, Lu and Liu (2026) find that increasing
+teacher parameters or training tokens can saturate
+or reverse distillation gains. In on-policy mathe-
+matical post-training, Li et al. (2026) likewise find
+that stronger teachers do not guarantee better stu-
+dents, highlighting thinking-pattern compatibility
+and genuinely new transferable capabilities. These
+observations challenge the assumption that improv-
+1
+arXiv:2611.28603v1  [cs.LG]  21 Nov 2026
+
+
+ing the teacher alone is sufficient to improve knowl-
+edge transfer.
+We investigate how student computation affects
+the ability to benefit from stronger teachers. We
+hypothesize that these limitations arise in part
+from insufficient student capacity to absorb the
+teacher’s knowledge.
+Rather than treating the
+teacher–student capability gap only as a supervi-
+sion problem, we investigate whether changing
+the student’s computation can help it benefit from
+stronger teachers. Our central question is: can
+recurrent computation expand the student’s effec-
+tive capacity at fixed backbone parameter count,
+and thereby mitigate teacher-size saturation? Here,
+effective capacity refers to the computational flexi-
+bility afforded by the student’s computation graph,
+not an increase in independently parameterized lay-
+ers. We test this hypothesis empirically through the
+student’s response to teacher scaling.
+We compare weight-shared looping (Geiping
+et al., 2025; Zhu et al., 2025) and cross-token re-
+currence (Huang et al., 2026a) as distinct ways to
+expand computation at approximately fixed back-
+bone parameter count. Looping repeatedly applies
+the backbone to increase effective depth, whereas
+cross-token recurrence carries the previous token’s
+high-level representation into subsequent compu-
+tation while retaining a single backbone forward
+pass per generated token without additional think-
+ing tokens.
+For pretraining, we follow the distillation frame-
+work of Lu and Liu (2026) and compare vanilla,
+looped, and recurrent students trained from scratch
+with teachers ranging from 0.8B to 3.9B. Figure 1
+reproduces their qualitative finding for vanilla stu-
+dents: BPB initially decreases but rises beyond
+intermediate teacher sizes. Looping lowers BPB
+but retains this reversal, whereas recurrent BPB im-
+proves overall without increasing as teachers grow
+larger.
+For post-training, we evaluate both TF-KD
+and OPD on GSM8K (Cobbe et al., 2021) and
+MATH500 (Hendrycks et al., 2021; Lightman et al.,
+2023) from our pretraining checkpoints (Figure 2).
+In both settings, vanilla gains little from larger
+teachers, while looping improves overall; recurrent
+accuracy increases overall on GSM8K and mono-
+tonically on MATH500. Recurrence outperforms
+Loop 3 across all teacher sizes on GSM8K and
+with intermediate and larger teachers on MATH500,
+while requiring substantially lower decoding la-
+tency and a smaller KV cache at matched sequence
+length. These results suggest that recurrence helps
+students leverage larger teachers in the pretraining
+and post-training settings studied here.
+Crucially, our approach applies to pretrained
+Qwen LLMs (Figure 3):
+straightforward fine-
+tuning jointly converts the backbone into looped or
+recurrent architectures and applies OPD, without
+repeating pretraining. Both conversions outperform
+vanilla OPD on both benchmarks, with recurrence
+best across all teacher sizes; these are higher fi-
+nal accuracies, not uniformly larger incremental
+OPD gains. Where a common workflow strength-
+ens a large teacher through RL before distilling
+into an unchanged smaller student, we propose
+adapting the student’s computation to recurrence
+during OPD. This route reuses pretrained weights
+and offers markedly better student performance
+with modest inference overhead: in our measured
+from-scratch configuration, recurrence adds about
+3% parameters, preserves vanilla KV-cache size at
+matched sequence length, and requires one back-
+bone pass per token at 1.1× vanilla decoding la-
+tency.
+2
+Related Work
+Teacher strength is not sufficient.
+Lu and Liu
+(2026) show that increasing teacher parameters
+or training tokens can saturate or reverse gains in
+teacher-forced LLM pretraining distillation. In a
+different setting, mathematical post-training OPD,
+Li et al. (2026) find that stronger teachers need not
+yield better students; success depends on compat-
+ible thinking patterns and genuinely new transfer-
+able capabilities. These studies motivate our inves-
+tigation of whether changing student computation
+improves the ability to use stronger teachers across
+distinct distillation settings. Larger, more accurate
+teachers can yield worse students when capacities
+are mismatched (Cho and Hariharan, 2019). For
+language models, Zhang et al. (2025) report that
+optimal teacher size scales approximately linearly
+with student size in their studied settings. Teacher
+assistants bridge this gap through intermediate net-
+works (Mirzadeh et al., 2020). Rather than select-
+ing smaller teachers or introducing assistants, we
+vary student computation at fixed backbone scale.
+On-policy distillation.
+GKD supervises student-
+generated sequences with teacher feedback, mit-
+igating the training–inference prefix mismatch
+and allowing alternative distribution discrepancies
+(Agarwal et al., 2024). MiniLLM uses reverse KL
+2
+
+
+and on-policy optimization to avoid overestimating
+low-probability regions of the teacher distribution
+(Gu et al., 2023). These methods change the su-
+pervision histories or distribution discrepancy; we
+study the complementary axis of student compu-
+tation under teacher-forced and on-policy supervi-
+sion.
+Recurrent and latent computation.
+Looped
+computation reuses shared transformations within
+a token’s computation, decoupling effective depth
+from parameter count (Dehghani et al., 2019; Lan
+et al., 2019; Giannou et al., 2023). Recent work
+scales this principle through latent iteration, adap-
+tive depth, and pretrained-model conversion (Geip-
+ing et al., 2025; Zhu et al., 2025; Bae et al., 2025b;
+Park et al., 2026; Bae et al., 2025a). Parameter shar-
+ing does not remove the cost of repeated computa-
+tion; we detail the compute and cache implications
+in Section 3.
+Cross-token recurrence instead carries already-
+computed states into subsequent positions. Upper-
+to-lower-layer temporal feedback appears in gated-
+feedback RNNs and Feedback Transformers, and
+motivates lightweight latent feedback in LRT
+(Chung et al., 2015; Fan et al., 2020; Huang et al.,
+2026a,b). Related segment-memory and feedback-
+attention approaches reuse temporal context (Dai
+et al., 2019; Hwang et al., 2024), but need not im-
+plement the same token-level high-layer-to-early-
+layer pathway. Additional continuous thought steps
+offer a separate axis of computation (Hao et al.,
+2025). We study looping and cross-token feedback
+as interventions on distillation compatibility, rather
+than claiming new recurrent architectures.
+3
+Preliminaries
+We define the student computation patterns and
+distillation settings used to study how recurrent
+computation affects teacher-supervision benefits.
+3.1
+Student Computation Patterns
+Looped students.
+A vanilla student processes
+each token with one backbone pass. Looped stu-
+dents instead reuse the same backbone across suc-
+cessive passes, feeding each pass’s output into the
+next to increase effective depth without adding
+backbone parameters (Geiping et al., 2025; Zhu
+et al., 2025). With K loops, both training and de-
+coding require K backbone applications per token.
+Although weights are shared, each loop produces
+distinct KV states; retaining separate caches there-
+fore increases KV-cache storage approximately K-
+fold. Sharing KV caches across loops can reduce
+this overhead (Geiping et al., 2025; Zhu et al.,
+2025), but may reduce performance compared with
+separate caches (Zhu et al., 2025). Our imple-
+mentation uses independent KV caches for each
+loop, without cross-loop cache sharing. Specif-
+ically, we apply the full 12-layer stack K times
+with all weights shared, pass the residual stream
+directly between loops, and apply the output head
+only after the final loop.
+Cross-token recurrence.
+The recurrent student
+feeds the previous token’s final-layer state into the
+current token’s computation (Huang et al., 2026a).
+Unlike looping, it reuses an already-computed state
+across tokens, preserving one backbone pass per
+token and approximately vanilla decoding FLOPs,
+apart from small feedback overhead. At matched
+sequence length and backbone configuration, KV-
+cache tensor size is unchanged; a small recurrent
+state is stored separately. Parallel initialization-
+and-refinement training adds computation because
+previous-token high-level states are unavailable in
+an ordinary parallel forward pass (Huang et al.,
+2026a). Thus, extra training work need not increase
+decoding passes; this comparison does not establish
+equal prefill cost or wall-clock latency.
+The fed-back state enters every layer through
+two lightweight paths: it is added to the residual
+stream with a learnable scale, and per-layer lin-
+ear maps project it into attention key and value
+space, where learned per-head gates mix it with
+the local keys and values. The state is zero at the
+first position of each sequence. Training approxi-
+mates the sequential recurrence with three parallel
+teacher-forced passes that share weights: the first
+pass receives zero feedback, and each later pass re-
+ceives the previous pass’s final states shifted right
+by one position, with gradients flowing through all
+passes. Cross-entropy is applied on every pass and
+the KD term on the last pass only. Decoding uses a
+single stream with one forward pass per token and
+an ordinary KV cache.
+An additional thinking step.
+As an auxiliary
+pretraining variant, we insert one non-emitting la-
+tent position after each vocabulary token and pre-
+dict from its final state (Hao et al., 2025). This
+uses two backbone passes per output token and
+increases KV-cache length and FLOPs through ad-
+ditional positions.
+A latent position has no token embedding; its
+3
+
+
+input is the fed-back final state of its paired vocab-
+ulary token, and the next-token prediction and both
+losses are read there. Latent positions do not count
+toward the training token budget.
+3.2
+Distillation Settings
+Teacher-forced supervision.
+For a real-data to-
+ken y with history c, let pS(· | c) denote the stu-
+dent’s next-token distribution. Cross-entropy (CE)
+trains the student to predict the observed next token
+by minimizing its negative log probability:
+LCE = E(c,y)∼data[−log pS(y | c)].
+Knowledge distillation (KD) instead supervises the
+student’s full next-token distribution using a fixed
+teacher. Let pT (· | c) denote the teacher’s distribu-
+tion. We use forward KL (teacher to student):
+LKD = Ec∼data
+"X
+v∈V
+pT (v | c) log pT (v | c)
+pS(v | c)
+#
+.
+Here, V is the full vocabulary, and expectations
+average over real-data token positions. Both losses
+use real-data histories, and both distributions use
+temperature 1. Following the pretraining frame-
+work of Lu and Liu (2026), we combine them with
+equal weights:
+LTF = 0.5LCE + 0.5LKD.
+(1)
+The teacher remains fixed throughout student train-
+ing.
+On-policy supervision.
+For a prompt u, the cur-
+rent student samples a continuation ˆy. The fixed
+teacher evaluates each student-generated history
+ct = (u, ˆy<t). Unlike TF-KD, the on-policy KD
+term uses reverse KL (student to teacher) on these
+histories:
+LKD
+OPD = Ec∼rollout
+"X
+v∈V
+pS(v | c)
+× log pS(v | c)
+pT (v | c)
+#
+.
+(2)
+The expectation averages over supervised token
+positions in student rollouts. For post-training on-
+policy updates, we combine this term with the real-
+data CE defined above, using equal weights. CE
+supervises reference solutions, not sampled tokens.
+Prompts are mathematical questions, and sampled
+continuations are solutions. Post-training alternates
+these on-policy updates with TF-KD updates in
+equal numbers.
+Both distributions use temperature 1. Rollouts
+are sampled from the current student at tempera-
+ture 1 without top-k truncation, used for a single
+update, and discarded, so the policy age is zero.
+Sampled histories are treated as constants: only the
+per-position divergence is differentiated, with no
+gradient through sampling. In post-training, the re-
+verse KL is averaged over sampled answer tokens
+up to and including the first end-of-answer token;
+rollouts that reach the 512-token limit are kept and
+supervised on all sampled tokens.
+4
+Experiments
+We organize the experiments around three ques-
+tions: teacher-forced pretraining distillation (Fig-
+ure 1), mathematical reasoning (Figure 2), and
+adaptation of existing pretrained LLMs (Figure 3).
+Each experiment presents its setting before its re-
+sults.
+4.1
+Teacher-Forced KD from Scratch
+Experimental goal.
+We ask whether changing
+the student’s computation graph, while keeping
+its backbone parameter count fixed, enables it to
+learn more effectively from stronger teachers. We
+follow the pretraining distillation framework of
+Lu and Liu (2026), Strong Teacher Not Needed?
+On Distillation in LLM Pretraining. Students are
+trained from scratch, not initialized from pretrained
+checkpoints, using both next-token cross-entropy
+(CE) on real text and a knowledge-distillation (KD)
+loss against a frozen teacher. We compare vanilla,
+looped, and recurrent computation graphs across
+a teacher sweep, measuring both absolute held-
+out BPB and improvement over each architecture’s
+own CE-only control to separate architectural gains
+from teacher-associated benefits.
+Setting.
+We first pretrain vanilla autoregressive
+teachers from scratch on FineWeb-Edu (Penedo
+et al., 2024) using next-token CE. The teacher
+sweep covers approximately 0.8B, 1.3B, 2.0B,
+2.8B, and 3.9B parameters.
+We then train stu-
+dents from scratch with these teachers frozen. All
+students use a 12-layer, approximately 0.4B back-
+bone; we vary the computation graph across vanilla,
+looped, and recurrent architectures. Each student
+trains for 2,520 steps using equally weighted CE
+and forward-KL KD (Equation 1, τ = 1), both
+on real-text histories. This budget corresponds to
+4
+
+
+0.8 1.3 2.0 2.8 3.9
+Teacher parameters (B)
+0.84
+0.86
+0.88
+0.90
+BPB ↓
+0.8 1.3 2.0 2.8 3.9
+Teacher parameters (B)
+0.0%
+1.0%
+2.0%
+3.0%
+BPB gain (%)
+0
+1
+2
+3
+4
+Relative latency ↓
+Vanilla 12
+Loop 2
+Loop 3
+Loop 4
+Recurrent
+Recur. + thought
+1.0x
+1.9x
+2.9x
+3.9x
+1.1x
+2.3x
+Vanilla 12
+Loop 2
+Loop 3
+Loop 4
+Recurrent
+Recurrent + thought
+Figure 1: TF-KD from scratch on FineWeb-Edu: validation BPB (left) and relative improvement (center), referenced
+to each student’s separate CE-only control (unlabeled leftmost point). Right: relative student latency, normalized to
+Vanilla 12 (1.0×; lower is better). Teacher sizes are categorical. See Appendix Table 1 and Equation 3.
+1.32B tokens and follows scaling-law-guided to-
+ken budgeting (Hoffmann et al., 2022). Looped
+students add no parameters; recurrent students add
+3.2% feedback-projection overhead, so we fix back-
+bone parameters rather than total parameters. Ap-
+pendix C provides full training and evaluation de-
+tails and differences from Lu and Liu (2026).
+Controls and evaluation.
+For each architecture,
+a separate CE-only control matches the distilled
+student’s initialization seed, data ordering, and
+training budget. Comparing these controls reveals
+performance differences without distillation; BPB
+reductions from each architecture’s own control
+measure distillation gains. Comparing these re-
+ductions under the same teacher indicates whether
+an architecture gains more from distillation than
+vanilla.
+We evaluate BPB on the first 10.5M tokens of
+the held-out FineWeb-Edu shard; lower BPB is
+better. Figure 1(b) reports the percentage BPB
+reduction relative to each architecture’s own CE-
+only baseline, not the vanilla baseline. We divide
+each BPB reduction by that architecture’s baseline
+BPB and express the result as a percentage.
+Results: teacher scaling across student compu-
+tation graphs.
+Figure 1 shows BPB, improve-
+ment over each student’s own CE-only control,
+and decoding latency; Table 1 gives the full re-
+sults. Vanilla reproduces the qualitative finding of
+Lu and Liu (2026): a stronger teacher need not
+produce a better student.
+Its CE-only baseline
+BPB is 0.896. Although teacher BPB improves
+from 0.837 to 0.702, vanilla reaches its best dis-
+tilled BPB of 0.871 with the 1.3B and 2.0B teach-
+ers, then worsens to 0.873 with the 3.9B teacher.
+Thus, distillation remains helpful, but increasing
+teacher strength eventually reverses gains relative
+to smaller teachers.
+Looped models (Geiping et al., 2025; Zhu et al.,
+2025) improve the baseline and distilled BPB, but
+at substantial decoding cost. Applying the same
+Transformer K times per token requires K sepa-
+rate per-loop KV caches (Section 3), increasing
+cache storage approximately K-fold. Measured
+latency is 1.9×, 2.9×, and 3.9× the vanilla latency
+for Loop 2, Loop 3, and Loop 4, respectively. Their
+CE-only BPB improves to 0.885, 0.879, and 0.873.
+With the largest teacher, Loop 3 and Loop 4 also
+achieve larger relative distillation improvements
+than vanilla: 3.07% and 2.75% versus 2.57%. How-
+ever, their best distilled BPB occurs with the 2.0B
+teacher (0.851 and 0.848), then worsens to 0.852
+and 0.849. Extra looping therefore improves stu-
+dent performance without removing the reversal as
+teachers become stronger.
+Cross-token recurrence (Huang et al., 2026a)
+provides a different trade-off. Feedback projections
+add only 3.2% parameter overhead, and decoding
+latency is 1.1× the vanilla latency, with unchanged
+KV-cache tensor size at matched sequence length.
+Its CE-only BPB is 0.877, better than vanilla. With
+the largest teacher, distillation improves BPB by
+2.96%, also exceeding vanilla’s 2.57%, and reaches
+0.851, between Loop 3’s 0.852 and Loop 4’s 0.849.
+Importantly, recurrent BPB decreases from 0.860 to
+0.851 across the teacher sweep, plateauing for the
+two largest teachers without the reversal observed
+in vanilla and the looped models.
+The recurrent model also supports an extra
+thinking-token mode: we insert one non-emitting
+latent position per vocabulary token (Hao et al.,
+2025). This doubles KV-cache length and requires
+two backbone passes per output token, increasing
+the decoding latency to 2.3× the vanilla latency.
+This variant has the best CE-only baseline BPB
+(0.865) and, with the largest teacher, the largest rel-
+ative distillation improvement (3.35%) and lowest
+5
+
+
+0.8 1.3 2.0 2.8 3.9
+(a) TF-KD
+32
+36
+40
+44
+48
+GSM8K (%)
+34.4
+41.8
+44.5
+0.8 1.3 2.0 2.8 3.9
+(b) OPD
+32
+36
+40
+44
+48
+36.5
+43.1
+47.2
+0.8 1.3 2.0 2.8 3.9
+(c) TF-KD
+24
+28
+32
+36
+MATH500 (%)
+26.4
+29.4
+31.4
+0.8 1.3 2.0 2.8 3.9
+(d) OPD
+24
+28
+32
+36
+28.2
+31.4
+34.2
+Teacher parameters (B)
+Vanilla
+Loop 3
+Recurrent
+Figure 2: Post-training accuracy (%, ↑) from our own pretraining weights: (a) GSM8K TF-KD, (b) GSM8K OPD,
+(c) MATH500 TF-KD, and (d) MATH500 OPD. Each unlabeled leftmost point is the student’s no-teacher fine-tuning
+baseline. Teacher sizes are categorical; lines connect the baseline and distillation results for comparison. Full results
+are in Appendix Table 2.
+final BPB (0.836). Across increasing teacher sizes,
+its distilled BPB decreases from 0.846 to 0.836,
+with a plateau at 0.837 but no reversal. In this
+sweep, recurrence with or without extra thinking
+exhibits non-increasing BPB as teachers become
+stronger; these observed trends do not establish
+statistically significant differences between archi-
+tectures.
+4.2
+Distillation on Mathematical Reasoning
+Tasks
+Setting.
+For Figure 2, we initialize post-training
+distillation from our own pretraining checkpoints,
+using the 12-layer, 0.4B student and 16–32-layer,
+0.8B–3.9B teacher architectures of Section 4.1, pre-
+trained again with twice the token budget to give
+post-training a stronger starting point (Appendix C).
+This keeps the investigation within one model fam-
+ily across stages. We compare vanilla, Loop 3,
+and recurrent students using final-answer accuracy
+on GSM8K (Cobbe et al., 2021) and MATH500
+(Hendrycks et al., 2021; Lightman et al., 2023).
+MATH500 is the 500-problem MATH test subset
+introduced by Lightman et al. (2023). Figure 2
+shows both TF-KD and OPD; the main discussion
+focuses on OPD, and Appendix Table 2 provides all
+numerical results. This sweep evaluates recurrence
+without an additional thinking step, which is evalu-
+ated only in pretraining. The reported teacher accu-
+racies come from the experimental model family,
+rather than a separate pretrained-model benchmark
+table. Checkpoints. Post-training students come
+from separate pretraining runs that are longer than
+those in Figure 1. All three are pretrained without a
+teacher, using cross-entropy for 5,040 steps (2.64B
+tokens). Every post-training run starts directly from
+these base checkpoints, with no intervening SFT,
+and all teacher conditions of an architecture share
+the same student initialization. Teachers are vanilla
+models pretrained with cross-entropy and then fine-
+tuned without a teacher using the same recipe as
+the students. We always use the final checkpoint.
+Training.
+All
+models
+are
+fine-tuned
+for one epoch on the train_5M split of
+OpenMathInstruct-2 (Toshniwal et al., 2024):
+4,746 steps of 524,288 tokens, about 2.49B tokens.
+There is one joint fine-tuning run per condition,
+and GSM8K test and MATH500 are used only
+for evaluation. Steps, data, and data order are
+identical across student architectures, teacher
+sizes, TF-KD, OPD, and no-teacher references.
+No-teacher controls use the same fine-tuning from
+the same student checkpoint, with the teacher terms
+removed. TF-KD uses 0.5 CE + 0.5 KL(pT ∥pS)
+on the reference solutions. OPD alternates two
+kinds of steps in equal numbers: a teacher-forced
+step with the TF-KD loss above, and an on-policy
+step with 0.5 CE + 0.5 KL(pS∥pT ), where the
+cross-entropy is on the reference solutions and the
+reverse KL is computed on 512 solutions sampled
+from the current student.
+Evaluation. Teachers and students share one
+zero-shot protocol with greedy decoding. GSM8K
+uses the 1,319 test questions with numeric ex-
+act match.
+MATH500 uses the 500 problems
+of the public HuggingFaceH4/MATH-500 test
+file with Math-Verify equivalence grading. The
+recurrent student is decoded recurrently, with one
+pass per token. Optimization, rollout, and answer-
+extraction details are in Appendix C.
+Results: recurrence benefits from larger teach-
+ers.
+The results in Figure 2 show a clearer differ-
+ence in teacher scaling. Teacher accuracy increases
+6
+
+
+from 40.1% to 51.8% on GSM8K and from 25.0%
+to 34.8% on MATH500. On GSM8K, vanilla stays
+between 35.7% and 36.7% for all five teachers,
+whereas recurrence rises from 44.0% to 47.2%,
+with a tie at 46.2% for the 2.0B and 2.8B teach-
+ers. On MATH500, vanilla improves from 24.4%
+to 28.2% but is unchanged between the 2.8B and
+3.9B teachers, while recurrence rises monotoni-
+cally from 25.8% to 34.2%. Loop 3 lies between
+vanilla and recurrence on GSM8K at every teacher
+size and on MATH500 from the 2.0B teacher on-
+ward; with the two smallest teachers on MATH500,
+it slightly outperforms recurrence. With the 3.9B
+teacher, OPD exceeds TF-KD for all three students
+on both benchmarks (Appendix Table 2).
+Crucially, this result concerns the response to
+teacher scaling, not only higher student accuracy.
+From 2.0B to 3.9B, vanilla gains 0.1 pp on GSM8K
+and 0.8 pp on MATH500, while recurrence gains
+1.0 and 2.0 pp.
+The recurrent advantage over
+vanilla rises from 9.8 to 10.7 pp on GSM8K and
+from 4.8 to 6.0 pp on MATH500 over that range.
+The GSM8K gains from 2.0B to 3.9B are about
+one point, so MATH500 and the contrast with the
+vanilla plateau provide the clearer evidence that
+cross-token recurrence lets the small student make
+better use of larger teachers during mathematical
+distillation.
+Separating architecture and distillation gains.
+In post-training OPD, the teacher-associated advan-
+tage generally grows with teacher size. Without
+a teacher, recurrence leads vanilla by 8.7 pp on
+GSM8K and 3.0 pp on MATH500. With the 3.9B
+teacher, its leads are 10.7 and 6.0 pp, giving interac-
+tions of +2.0 and +3.0 pp. Equivalently, vanilla im-
+proves by 4.7 pp (GSM8K) and 4.6 pp (MATH500)
+relative to its reference, while recurrence improves
+by 6.7 and 7.6 pp. With the 0.8B teacher, the in-
+teractions are -0.6 and -1.6 pp. The MATH500
+advantage increases monotonically (1.4, 1.6, 4.8,
+5.2, and 6.0 pp), whereas the GSM8K advantage
+does not (8.1, 9.5, 9.8, 9.5, and 10.7 pp), and most
+of the GSM8K lead is already present without a
+teacher. The positive interactions at the largest
+teachers indicate that the recurrent advantage is not
+merely a constant baseline offset. The no-teacher
+references are matched fine-tuning controls: they
+start from the same checkpoint and use the same
+data, steps, and data order, with only the teacher
+terms removed. The interactions therefore compare
+runs that differ only in teacher supervision; they
+come from single runs and remain descriptive.
+4.3
+Adapting Pretrained LLMs to Looping
+and Recurrence
+Setting.
+Rather than training the backbone from
+scratch, we next start from pretrained Qwen2.5-
+0.5B and fine-tune it into Loop 3 or Recurrent
+architectures (Figure 3; full results in Appendix
+Table 3). This tests whether recurrent computation
+can also be introduced into an existing pretrained
+LLM. All runs start from pretrained Qwen2.5-0.5B
+and fine-tune the model on OpenMathInstruct-2
+train_5M for one epoch (4,384 steps, about
+2.3B tokens).
+The No teacher column reports
+cross-entropy fine-tuning without a teacher: Vanilla
+keeps the original architecture, Loop 3 applies the
+24-layer stack three times with shared weights, and
+Recurrent adds zero-initialized feedback projec-
+tions, so that it matches the pretrained model at
+initialization, and trains with three parallel passes.
+Each OPD run also starts from pretrained Qwen2.5-
+0.5B and uses the same data and schedule with a
+vanilla Qwen2.5 teacher fine-tuned on the same
+data; the architecture conversion and distillation
+therefore happen in the same run.
+OPD alter-
+nates two kinds of steps in equal numbers: a
+teacher-forced step with 0.5 CE + 0.5 KL(pT ∥pS)
+on reference solutions, and an on-policy step with
+0.5 CE + 0.5 KL(pS∥pT ), where the reverse KL
+is on 512 sampled student solutions. Unlike the
+preceding reasoning experiment, the students are
+not pretrained in their target architecture, and opti-
+mization uses AdamW.
+Converting a pretrained model.
+For the recur-
+rent student, the fed-back final state is normalized
+to unit RMS before injection, because its scale is
+far larger than that of the input embeddings, and the
+new feedback parameters use a larger learning rate
+than the pretrained weights (10−4 versus 2×10−5).
+Loop 3 feeds the output of the stack back as its in-
+put without new parameters. On 8 H100 GPUs, a
+training step takes about 1.7× (Loop 3) and 2.3×
+(Recurrent) the time of a Vanilla step. Details are
+in Appendix C.
+Fine-tuning instead of repeated pretraining.
+The conversion reuses the pretrained backbone
+and introduces looping or recurrence through fine-
+tuning rather than training a new LLM from scratch.
+This avoids the cost of repeating full pretraining
+and makes architectural adaptation a practical post-
+training route. Avoiding pretraining does not imply
+7
+
+
+1.5
+3
+7
+(a) GSM8K
+Teacher parameters (B)
+48
+51
+54
+57
+Accuracy (%) ↑
+1.5
+3
+7
+(b) MATH500
+Teacher parameters (B)
+35
+37
+39
+41
+43
+Accuracy (%) ↑
+Vanilla
+Loop 3
+Recurrent
+Figure 3: Architecture adaptation and OPD from pretrained Qwen2.5-0.5B: accuracy (%, ↑) on (a) GSM8K and
+(b) MATH500. Unlabeled leftmost points are no-teacher fine-tuning baselines. Teacher sizes are categorical. Full
+results: Appendix Table 3.
+negligible fine-tuning cost or equal inference cost
+across architectures.
+Results: joint architecture adaptation and OPD.
+Without a teacher, Vanilla, Loop 3, and Recurrent
+score 49.3/36.2, 51.0/36.2, and 53.7/39.6, respec-
+tively, on GSM8K/MATH500. The converted stu-
+dents match or exceed vanilla fine-tuning under the
+same budget. Recurrent already exceeds Vanilla on
+both benchmarks without distillation; Loop 3 im-
+proves GSM8K and matches Vanilla on MATH500.
+Adding OPD to the same fine-tuning run pro-
+vides further gains.
+With the 3B teacher, the
+scores reach 52.2/38.6, 54.0/39.2, and 56.5/41.2 for
+Vanilla, Loop 3, and Recurrent, respectively. With
+the 7B teacher, they reach 53.7/37.6, 55.2/39.4, and
+57.5/41.6. Recurrent achieves the highest student
+accuracy on both benchmarks with every teacher.
+Both Loop 3 and Recurrent outperform Vanilla
+with the 3B and 7B teachers, suggesting that the
+adapted computation graphs help students better
+leverage teacher information. This advantage re-
+flects architectural adaptation and teacher supervi-
+sion together, rather than OPD alone.
+Increasing teacher size from 1.5B to 3B im-
+proves recurrent accuracy by 1.1 pp on GSM8K
+and 0.8 pp on MATH500; Vanilla changes by -0.3
+and +1.8 pp, respectively. From 3B to 7B, Recur-
+rent changes by +1.0 and +0.4 pp, Loop 3 by +1.2
+and +0.2 pp, and Vanilla by +1.5 and -1.0 pp. Rel-
+ative to their own no-teacher runs, the 3B teacher
+yields gains of 2.9/2.4 pp for Vanilla, 3.0/3.0 pp
+for Loop 3, and 2.8/1.6 pp for Recurrent. Thus,
+the recurrent accuracy advantage also appears with
+pretrained Qwen2.5 initialization, but these results
+do not establish uniformly larger OPD gains or
+stronger teacher scaling across both benchmarks.
+Implications for post-training.
+These results
+suggest a promising new post-training paradigm:
+convert a pretrained LLM into a looped or recur-
+rent architecture and distill it with OPD from a
+strong teacher in one fine-tuning run. Architectural
+adaptation offers a way to improve the student’s
+use of teacher knowledge while reusing its pre-
+trained backbone. The workflow avoids restarting
+pretraining and achieves better final performance
+than vanilla OPD in our reported experiments.
+5
+Conclusion
+Teacher quality and student computation should
+be considered jointly.
+Looping and recurrence
+strengthen small pretrained students, and recur-
+rence with a thinking step partially mitigates pre-
+training teacher saturation. When distillation is
+applied directly to our pretrained models for mathe-
+matical post-training, recurrent students show non-
+decreasing accuracy with larger teachers. Vanilla
+plateaus on GSM8K across the teacher sweep,
+while its MATH500 accuracy improves overall but
+plateaus between the two largest teachers. With the
+3.9B teacher, recurrence reaches 47.2% GSM8K
+and 34.2% MATH500 accuracy versus 36.5% and
+28.2% for vanilla. These results motivate student
+computation as a practical axis for improving dis-
+tillation compatibility. The clearest continued ben-
+efits from larger teachers appear with cross-token
+recurrence in post-training, suggesting that compu-
+tational connectivity matters alongside the amount
+of computation. Our experiments do not isolate
+this interpretation from optimization, calibration,
+or training-compute effects.
+8
+
+
+Limitations
+Our experiments use one model family, approx-
+imately 0.4B-parameter student backbones, and
+teachers ranging from 0.8B to 3.9B parameters.
+The findings may not generalize to larger stu-
+dents, other architectures, or other teacher families.
+Teacher size and pretraining budget vary jointly, so
+the sweep does not isolate parameter count alone.
+Evaluation covers held-out language modeling and
+two mathematical benchmarks, not general down-
+stream capability. All accuracy differences are re-
+ported in percentage points (pp).
+All results are single runs, with one seed per con-
+figuration and deterministic greedy evaluation; we
+report no confidence intervals. The reported tables
+do not quantify training-seed or evaluation uncer-
+tainty. Small BPB differences and larger-teacher
+accuracy gains should therefore be interpreted de-
+scriptively rather than as established statistically
+significant effects. The no-teacher references are
+matched fine-tuning controls, but with single runs
+the teacher-associated gains remain descriptive.
+Most of the recurrent advantage on GSM8K already
+appears in the reported no-teacher references.
+Fixed backbone size does not imply matched
+training computation. Looping and recurrent re-
+finement add training work, and recurrence can
+introduce lightweight feedback parameters. Our
+efficiency comparison is limited to decoding la-
+tency; we do not claim matched training compute.
+Our decoding pass counts do not establish equal
+prefill cost, latency, or memory use. Finally, we
+do not directly measure effective capacity or iso-
+late it from optimization, calibration, and training-
+compute effects; the capacity explanation remains
+a hypothesis, not a demonstrated mechanism.
+Ethical Considerations
+Distillation can transfer undesirable behavior along-
+side useful capabilities.
+Improved language-
+modeling or mathematical scores do not establish
+safety, fairness, or reduced harmful outputs. Re-
+current computation is an architectural interven-
+tion, not a safety mechanism. Any release of data,
+models, or code should respect the applicable li-
+censes and usage restrictions. All experiments ran
+on nodes with 8 H100 GPUs; a 2,520-step student
+run takes roughly 15–70 minutes depending on ar-
+chitecture and teacher, and a post-training OPD run
+takes 3–7 hours.
+References
+Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Pi-
+otr Stanczyk, Sabela Ramos Garea, Matthieu Geist,
+and Olivier Bachem. 2024. On-policy distillation
+of language models: Learning from self-generated
+mistakes. In International Conference on Learning
+Representations.
+Lei Jimmy Ba and Rich Caruana. 2014. Do deep nets
+really need to be deep? In Advances in Neural Infor-
+mation Processing Systems, volume 27.
+Sangmin Bae, Adam Fisch, Hrayr Harutyunyan, Ziwei
+Ji, Seungyeon Kim, and Tal Schuster. 2025a. Relaxed
+recursive transformers: Effective parameter sharing
+with layer-wise LoRA. In International Conference
+on Learning Representations.
+Sangmin Bae, Yujin Kim, Reza Bayat, Sungnyun Kim,
+Jiyoun Ha, Tal Schuster, Adam Fisch, Hrayr Haru-
+tyunyan, Ziwei Ji, Aaron Courville, and Se-Young
+Yun. 2025b. Mixture-of-recursions: Learning dy-
+namic recursive depths for adaptive token-level com-
+putation. arXiv preprint arXiv:2507.10524.
+Cristian Bucilu˘a,
+Rich Caruana,
+and Alexandru
+Niculescu-Mizil. 2006. Model compression. In Pro-
+ceedings of the 12th ACM SIGKDD International
+Conference on Knowledge Discovery and Data Min-
+ing.
+Dan Busbridge, Amitis Shidani, Floris Weers, Ja-
+son Ramapuram, Etai Littwin, and Russ Webb.
+2025.
+Distillation scaling laws.
+arXiv preprint
+arXiv:2502.08606.
+Jang Hyun Cho and Bharath Hariharan. 2019. On the
+efficacy of knowledge distillation. In Proceedings
+of the IEEE/CVF International Conference on Com-
+puter Vision, pages 4794–4802.
+Junyoung Chung, Caglar Gulcehre, Kyunghyun Cho,
+and Yoshua Bengio. 2015. Gated feedback recurrent
+neural networks. In Proceedings of the 32nd Interna-
+tional Conference on Machine Learning, volume 37,
+pages 2067–2075.
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian,
+Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias
+Plappert, Jerry Tworek, Jacob Hilton, Reiichiro
+Nakano, Christopher Hesse, and John Schulman.
+2021. Training verifiers to solve math word prob-
+lems. arXiv preprint arXiv:2110.14168.
+Zihang Dai, Zhilin Yang, Yiming Yang, Jaime Car-
+bonell, Quoc V. Le, and Ruslan Salakhutdinov. 2019.
+Transformer-XL: Attentive language models beyond
+a fixed-length context. In Proceedings of the 57th
+Annual Meeting of the Association for Computational
+Linguistics.
+Mostafa Dehghani, Stephan Gouws, Oriol Vinyals,
+Jakob Uszkoreit, and Łukasz Kaiser. 2019. Universal
+transformers. In International Conference on Learn-
+ing Representations.
+9
+
+
+Angela Fan, Thibaut Lavril, Edouard Grave, Armand
+Joulin, and Sainbayar Sukhbaatar. 2020. Address-
+ing some limitations of transformers with feedback
+memory. arXiv preprint arXiv:2002.09402.
+Jonas Geiping, Sean McLeish, Neel Jain, John Kirchen-
+bauer, Siddharth Singh, Brian R. Bartoldson, Bhavya
+Kailkhura, Abhinav Bhatele, and Tom Goldstein.
+2025. Scaling up test-time compute with latent rea-
+soning: A recurrent depth approach. In Advances in
+Neural Information Processing Systems.
+Angeliki Giannou, Shashank Rajput, Jy-yong Sohn,
+Kangwook Lee,
+Jason D. Lee,
+and Dimitris
+Papailiopoulos.
+2023.
+Looped
+transformers
+as programmable computers.
+arXiv preprint
+arXiv:2301.13196.
+Jianping Gou, Baosheng Yu, Stephen John Maybank,
+and Dacheng Tao. 2021. Knowledge distillation: A
+survey. International Journal of Computer Vision.
+Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. 2023.
+MiniLLM: On-policy distillation of large language
+models. arXiv preprint arXiv:2306.08543.
+Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li,
+Zhiting Hu, Jason Weston, and Yuandong Tian. 2025.
+Training large language models to reason in a con-
+tinuous latent space. In Conference on Language
+Modeling.
+Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul
+Arora, Steven Basart, Eric Tang, Dawn Song, and Ja-
+cob Steinhardt. 2021. Measuring mathematical prob-
+lem solving with the MATH dataset. arXiv preprint
+arXiv:2103.03874.
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. 2015.
+Distilling the knowledge in a neural network. arXiv
+preprint arXiv:1503.02531.
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch,
+Elena Buchatskaya, Trevor Cai, Eliza Rutherford,
+Diego de Las Casas, Lisa Anne Hendricks, Johannes
+Welbl, Aidan Clark, et al. 2022. Training compute-
+optimal large language models. In Advances in Neu-
+ral Information Processing Systems.
+Zeyi Huang,
+Xuehai He,
+LiLiang Ren,
+Yiping
+Wang, Baolin Peng, Hao Cheng, Shuohang Wang,
+Pengcheng He, Jianfeng Gao, Yong Jae Lee, and
+Yelong Shen. 2026a. Latent recurrent transformer:
+Architecture exploration, training strategies, and scal-
+ing behavior. arXiv preprint arXiv:2605.26797.
+Zeyi Huang, Xuehai He, Yelong Shen, and Yong Jae
+Lee. 2026b. Trading depth for time in recurrent trans-
+formers. arXiv preprint arXiv:2609.21605.
+Dongseong Hwang, Weiran Wang, Zhuoyuan Huo,
+Khe Chai Sim, and Pedro Moreno Mengibar. 2024.
+TransformerFAM: Feedback attention is working
+memory. arXiv preprint arXiv:2404.09173.
+Xiaoqi Jiao, Yichun Yin, Lifeng Shang, Xin Jiang, Xiao
+Chen, Linlin Li, Fang Wang, and Qun Liu. 2020.
+TinyBERT: Distilling BERT for natural language un-
+derstanding. In Findings of the Association for Com-
+putational Linguistics: EMNLP 2020, pages 4163–
+4174.
+Yoon Kim and Alexander M. Rush. 2016. Sequence-
+level knowledge distillation. In Proceedings of the
+2016 Conference on Empirical Methods in Natural
+Language Processing, pages 1317–1327.
+Zhenzhong Lan, Mingda Chen, Sebastian Goodman,
+Kevin Gimpel, Piyush Sharma, and Radu Soricut.
+2019. ALBERT: A lite BERT for self-supervised
+learning of language representations. arXiv preprint
+arXiv:1909.11942.
+Yaxuan Li, Yuxin Zuo, Bingxiang He, Jinqian Zhang,
+Chaojun Xiao, Cheng Qian, Tianyu Yu, Huan-ang
+Gao, Wenkai Yang, Zhiyuan Liu, and Ning Ding.
+2026. Rethinking on-policy distillation of large lan-
+guage models: Phenomenology, mechanism, and
+recipe. arXiv preprint arXiv:2604.13016.
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri
+Edwards, Bowen Baker, Teddy Lee, Jan Leike,
+John Schulman, Ilya Sutskever, and Karl Cobbe.
+2023.
+Let’s verify step by step.
+arXiv preprint
+arXiv:2305.20050.
+Taiming Lu and Zhuang Liu. 2026. Strong teacher not
+needed? on distillation in LLM pretraining. arXiv
+preprint arXiv:2605.23857.
+Seyed Iman Mirzadeh, Mehrdad Farajtabar, Ang
+Li, Nir Levine, Akihiro Matsukawa, and Hassan
+Ghasemzadeh. 2020. Improved knowledge distilla-
+tion via teacher assistant. In Proceedings of the AAAI
+Conference on Artificial Intelligence, volume 34,
+pages 5191–5198.
+Taekhyun Park, Yongjae Lee, Dohee Kim, and Hyerim
+Bae. 2026. LoopUS: Recasting pretrained LLMs
+into looped latent refinement models. arXiv preprint
+arXiv:2605.11011.
+Guilherme Penedo, Hynek Kydlíˇcek, Loubna Ben Al-
+lal, Anton Lozhkov, Margaret Mitchell, Colin Raffel,
+Leandro von Werra, and Thomas Wolf. 2024. The
+FineWeb datasets: Decanting the web for the finest
+text data at scale. arXiv preprint arXiv:2406.17557.
+Qwen Team. 2024. Qwen2.5 technical report. arXiv
+preprint arXiv:2412.15115.
+Qwen Team. 2025. Qwen3 technical report. arXiv
+preprint arXiv:2505.09388.
+Adriana Romero, Nicolas Ballas, Samira Ebrahimi Ka-
+hou, Antoine Chassang, Carlo Gatta, and Yoshua
+Bengio. 2015. FitNets: Hints for thin deep nets. In
+International Conference on Learning Representa-
+tions.
+10
+
+
+Tim Salimans and Jonathan Ho. 2022. Progressive dis-
+tillation for fast sampling of diffusion models. In
+International Conference on Learning Representa-
+tions.
+Victor Sanh, Lysandre Debut, Julien Chaumond, and
+Thomas Wolf. 2019. DistilBERT, a distilled version
+of BERT: Smaller, faster, cheaper and lighter. arXiv
+preprint arXiv:1910.01108.
+Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya
+Sutskever. 2023. Consistency models. In Proceed-
+ings of the 40th International Conference on Machine
+Learning.
+Shubham Toshniwal, Wei Du, Ivan Moshkov, Branislav
+Kisacanin, Alexan Ayrapetyan, and Igor Gitman.
+2024.
+OpenMathInstruct-2: Accelerating AI for
+math with massive open-source instruction data.
+arXiv preprint arXiv:2410.01560.
+Junxiong Wang, Daniele Paliotta, Avner May, Alexan-
+der M. Rush, and Tri Dao. 2024. The Mamba in the
+Llama: Distilling and accelerating hybrid models. In
+Advances in Neural Information Processing Systems.
+Wenhui Wang, Furu Wei, Li Dong, Hangbo Bao, Nan
+Yang, and Ming Zhou. 2020. MiniLM: Deep self-
+attention distillation for task-agnostic compression
+of pre-trained transformers. In Advances in Neural
+Information Processing Systems, volume 33, pages
+5776–5788.
+Chen Zhang, Qiuchi Li, Dawei Song, Zheyu Ye, Yan
+Gao, and Yan Hu. 2025. Towards the law of capacity
+gap in distilling language models. In Proceedings
+of the 63rd Annual Meeting of the Association for
+Computational Linguistics.
+Rui-Jie Zhu, Zixuan Wang, Kai Hua, Tianyu Zhang,
+Ziniu Li, Haoran Que, Boyi Wei, Zixin Wen, Fan
+Yin, et al. 2025. Scaling latent reasoning via looped
+language models. arXiv preprint arXiv:2510.25741.
+11
+
+
+A
+Full Numerical Results
+Tables 1 and 2 provide the full numerical results
+underlying Figures 1 and 2, including reference
+results and teacher scores. In Table 1, the TF-KD
+reference is a separate CE-only control trained from
+scratch. This reference is not treated as a zero-sized
+teacher.
+Computing BPB improvement.
+Bits per byte
+(BPB) expresses next-token negative log-likelihood
+in bits, normalized by the number of bytes in evalu-
+ation text. Let b denote a student’s validation BPB
+under TF-KD, and bref the CE-only reference in
+the same row and training-condition group of Ta-
+ble 1. In Figure 1, the unlabeled leftmost point
+represents the TF-KD CE-only control. The first
+panel shows absolute BPB; the second reports rela-
+tive reduction. Figure 1 additionally shows latency
+in its third panel. Relative BPB improvement is
+computed as:
+Improvement (%) = 100 × bref −b
+bref
+.
+(3)
+Each architecture is normalized by its own
+condition-specific reference BPB. TF-KD com-
+pares separate from-scratch runs. A positive value
+indicates improvement, zero indicates unchanged
+BPB, and a negative value indicates degradation;
+higher is better. For example, the recurrent student
+with the 3.9B teacher improves BPB from 0.877
+to 0.851, a 2.96% reduction. Percentages are com-
+puted directly from the BPB values reported in Ta-
+ble 1, without intermediate rounding. This metric is
+a relative BPB reduction, not a PPL reduction or an
+absolute BPB difference. Each reference appears
+as the first horizontal category, connected to the
+teacher-conditioned results, and has zero relative
+improvement by definition. The absolute BPB pan-
+els share one vertical scale; the improvement panels
+share another. Equally spaced horizontal categories
+do not represent numerical teacher-size distances.
+Displayed BPB values are rounded to three decimal
+places; plotted improvements and differences com-
+puted from them inherit this precision limit. The
+evaluator follows this convention. The byte count
+includes UTF-8 bytes of the target tokens; special
+tokens such as the document-start token have zero
+bytes and are excluded from both sums. Nega-
+tive log-likelihood and bytes are summed over all
+evaluated tokens before dividing (a micro-average,
+not a per-document mean). Evaluation uses the
+first 10.5M tokens of the held-out shard, in non-
+overlapping 2,048-token rows that each start at a
+document boundary, so there is no sliding window
+or stride. Reported values are from the final train-
+ing step. Recurrent students are evaluated token by
+token with sequential recurrent decoding.
+A.1
+OPD from Pretrained Qwen2.5
+Table 3 reports results starting from pretrained
+Qwen2.5-0.5B, rather than the project’s own pre-
+training weights. Both Loop 3 and Recurrent stu-
+dents are initialized from pretrained Qwen2.5-0.5B
+weights and fine-tuned in their respective architec-
+tures. No teacher denotes fine-tuning without a
+teacher for all three students. The teacher columns
+report OPD runs that start from the same pretrained
+weights and use vanilla Qwen2.5 teachers.
+B
+Implementation Details of Student
+Computation
+This section gives the implementation details of
+the student computation patterns summarized in
+Section 3.
+Looped students.
+The full 12-layer stack is ap-
+plied K times with all weights shared. The resid-
+ual stream is passed from one loop to the next
+unchanged, with no normalization, projection, or
+loop-index embedding in between. Every loop
+reuses the same rotary positions, attention windows,
+per-layer residual scalars, and token-indexed value
+embeddings, and re-adds the per-layer skip con-
+nection to the normalized token embedding. The
+final RMSNorm and output head are applied once,
+after the last loop. Each loop attends over its own
+keys and values, so decoding keeps 12K KV-cache
+layer slots.
+Feedback injection.
+The fed-back state mt−1 is
+the output of the final parameter-free RMSNorm,
+taken before the output head; no further normal-
+ization is applied when it re-enters. It is injected
+at every layer i in two ways.
+First, γimt−1 is
+added to the residual stream x before the block,
+where γi is a learnable scalar initialized to 0.1. Sec-
+ond, per-layer bias-free linear maps project it into
+attention value and key space, vfb = W v
+i mt−1
+and kfb
+=
+W k
+i mt−1, which are mixed with
+the local values and keys through per-head gates
+[gloc, gfb] = 2σ(Gi norm(x)):
+v ←glocv + gfbvfb,
+(4)
+k ←glock + gfbkfb.
+(5)
+12
+
+
+Student
+Reference
+0.8B
+1.3B
+2.0B
+2.8B
+3.9B
+Latency
+Teacher BPB
+–
+0.837
+0.791
+0.754
+0.724
+0.702
+–
+TF-KD
+Vanilla 12 (0.43B)
+0.896
+0.875
+0.871
+0.871
+0.872
+0.873
+x1.0
+Loop 2
+0.885
+0.864
+0.861
+0.861
+0.861
+0.862
+x1.9
+Loop 3
+0.879
+0.859
+0.853
+0.851
+0.852
+0.852
+x2.9
+Loop 4
+0.873
+0.856
+0.850
+0.848
+0.849
+0.849
+x3.9
+Recurrent
+0.877
+0.860
+0.853
+0.852
+0.851
+0.851
+x1.1
+Recurrent + 1 thought
+0.865
+0.846
+0.840
+0.837
+0.837
+0.836
+x2.3
+Table 1: Pretraining validation BPB (↓) under TF-KD. Students use a 12-layer, 0.43B backbone. Teacher sizes
+increase across columns. Reference denotes the separately trained CE-only control. All TF-KD runs, including the
+CE-only controls, train from scratch. Latency is the decoding latency per generated token relative to the 12-layer
+vanilla student (×1.0); it does not describe training cost. Bold marks the lowest student BPB in each column within
+each group; – denotes unreported values.
+Student
+No teacher
+0.8B
+1.3B
+2.0B
+2.8B
+3.9B
+Teacher
+–
+40.1/25.0
+43.6/31.8
+48.5/31.8
+50.2/34.2
+51.8/34.8
+TF-KD
+Vanilla
+31.8/23.6
+34.4/26.2
+34.8/26.2
+34.0/27.6
+34.4/27.8
+34.4/26.4
+Loop 3
+39.2/26.8
+39.6/28.0
+41.8/29.2
+41.2/29.0
+42.4/29.2
+41.8/29.4
+Recurrent
+40.5/26.6
+40.9/27.8
+43.1/29.2
+44.3/29.6
+44.0/30.8
+44.5/31.4
+OPD
+Vanilla
+31.8/23.6
+35.9/24.4
+35.7/27.8
+36.4/27.4
+36.7/28.2
+36.5/28.2
+Loop 3
+39.2/26.8
+40.9/28.2
+42.8/29.6
+42.4/30.6
+42.6/30.8
+43.1/31.4
+Recurrent
+40.5/26.6
+44.0/25.8
+45.2/29.4
+46.2/32.2
+46.2/33.4
+47.2/34.2
+Table 2: Post-training accuracy (%, ↑), reported as GSM8K/MATH500, starting from the project’s own pretraining
+weights. Students retain the approximately 0.4B backbone scale. The teacher row gives teacher accuracy; no-teacher
+entries are the reported reference conditions. Bold marks the best student for each metric in each column.
+Student
+No teacher
+Small teacher
+Medium teacher
+Large teacher
+(1.5B)
+(3B)
+(7B)
+Teacher
+–
+62.8/49.4
+67.4/55.4
+71.3/63.6
+Vanilla
+49.3/36.2
+52.5/36.8
+52.2/38.6
+53.7/37.6
+Loop 3
+51.0/36.2
+53.5/37.2
+54.0/39.2
+55.2/39.4
+Recurrent
+53.7/39.6
+55.4/40.4
+56.5/41.2
+57.5/41.6
+Table 3: Accuracy (%, ↑), reported as GSM8K/MATH500. In the No teacher column, each student is pretrained
+Qwen2.5-0.5B fine-tuned without a teacher in the Vanilla, Loop 3, or Recurrent architecture. The remaining three
+columns report OPD results: each student starts from pretrained Qwen2.5-0.5B, is fine-tuned on the same data, and
+is distilled using a vanilla Qwen2.5 teacher of the indicated size (1.5B, 3B, or 7B). The Teacher row reports teacher
+accuracy.
+Gi is zero-initialized, so all gates start at one. The
+state is zero at the first position of every 2,048-
+token training row and of every decoded sequence;
+it is not reset at document boundaries inside a
+packed row.
+Recurrent training and decoding.
+Training
+uses three parallel teacher-forced passes over each
+sequence with shared weights. The first pass re-
+ceives zero feedback; each later pass receives the
+previous pass’s final states shifted right by one po-
+sition. Gradients flow through all passes (no de-
+tachment). Cross-entropy is applied at every po-
+sition of every pass and combined across passes
+(weights 0.1/0.3/0.6 in the pretraining distillation
+runs for which we have records, and equal weights
+for the post-training student’s pretraining and fine-
+tuning), whereas the KD term uses only the last
+pass. Sequential decoding uses a single stream:
+one forward pass per token with an ordinary KV
+cache and the previous token’s final state as feed-
+back. In post-training rollouts and evaluation, the
+prompt is also consumed token by token in this re-
+current mode, so there is no separate parallel prefill.
+13
+
+
+Pretraining BPB for recurrent students is likewise
+evaluated token by token in this sequential recur-
+rent mode, not from the parallel multi-pass forward
+pass.
+Additional thinking step.
+Each row interleaves
+2,048 vocabulary tokens with 2,048 latent positions
+(row length 4,096). A latent position has no token
+embedding: its input is the fed-back final state of
+its paired vocabulary token. It shares that token’s
+rotary position and value-embedding index, and
+attends in the same causal softmax as vocabulary
+positions with shared attention weights but a sepa-
+rate MLP. Feedback projections are shared across
+directions, while the gates and residual scalars
+are separate for vocabulary-to-latent and latent-to-
+vocabulary feedback; latent positions additionally
+receive the previous latent position’s state as a resid-
+ual. Training runs one unsupervised vocabulary-
+only pass that seeds the latent inputs, followed
+by three interleaved passes. The next-token cross-
+entropy is read only at the latent position.
+C
+Experimental Details
+This section gives the experimental details summa-
+rized in the main text.
+Model family.
+An L-layer model has hidden size
+64L and L/2 attention heads of dimension 128
+(768 and 6 for the 12-layer student), rotary po-
+sitions, QK-normalized attention, parameter-free
+pre-RMSNorm, ReLU2 MLPs, untied input and
+output embeddings, a 2,048-token context, and a
+32,768-token BPE vocabulary. Every layer also has
+a token-indexed value embedding, which accounts
+for most parameters. Logged totals are 437.3M for
+the 12-layer student (84.9M in Transformer blocks,
+50.3M in input and output embeddings, 302.0M in
+value embeddings) and 805.3M, 1.316B, 1.988B,
+2.84B, and 3.892B for the 16-, 20-, 24-, 28-, and
+32-layer teachers. Looped students add no param-
+eters. The recurrent student has 451.6M: 14.2M
+feedback projections (3.2% overhead) plus gates.
+The 14-layer vanilla reference has hidden size 896,
+7 heads, and 604.6M parameters.
+Pretraining data and teacher budgets.
+We use
+the shuffled 100B-token FineWeb-Edu release, split
+into 1,823 shards; the last shard is held out. Text is
+tokenized with a 32,768-token byte-level BPE tok-
+enizer trained on the same corpus, and documents
+are packed into 2,048-token rows that each start at a
+document boundary. Teachers are trained on 10 to-
+kens per scaling parameter (Transformer-block and
+output-embedding parameters), which gives 2.35B,
+4.35B, 7.30B, 11.38B, and 16.78B training tokens
+(4,480, 8,300, 13,920, 21,700, and 32,000 steps)
+for the 16-, 20-, 24-, 28-, and 32-layer teachers.
+Teachers are vanilla autoregressive models pre-
+trained from scratch on FineWeb-Edu (Penedo
+et al., 2024) using next-token CE. We use a fixed
+data-to-parameter ratio in the spirit of compute-
+optimal scaling (Hoffmann et al., 2022), rather than
+replicating the size-by-token-budget sweep of Lu
+and Liu (2026). Teacher size and pretraining token
+budget vary jointly, so this sweep does not isolate
+teacher parameter count. Teacher and student runs
+sample the same data pool with different seeds,
+without repeating data within a run.
+Teacher-forced KD protocol.
+Students train
+from scratch for 2,520 steps, processing 1.32B to-
+kens, with frozen teachers and the mixed objective
+in Equation 1. The student token budget follows
+the same compute-optimal scaling motivation de-
+scribed above (Hoffmann et al., 2022) and is held
+fixed across student architectures and their CE-only
+controls. CE and KD have fixed weights of 0.5/0.5,
+rather than being swept as in Lu and Liu (2026).
+KD is token-averaged forward KL (teacher to stu-
+dent) over the full vocabulary at temperature τ = 1;
+both losses use real-text histories. The 14-layer
+vanilla reference uses the same training budget and
+objective as the 12-layer students, but lies outside
+the fixed-backbone comparison. Fixed backbone
+parameters do not imply equal total parameters
+when feedback projections are included.
+Pretraining optimization.
+Runs use 524,288 to-
+kens (256 sequences) per step in bf16 on up to
+8 H100 GPUs. Transformer matrices are trained
+with Muon (learning rate 0.02; momentum warmed
+from 0.85 to 0.95 over 300 steps; weight decay
+0.2 (12/L)2, decayed linearly to zero), and embed-
+dings, the output head, and scalars with AdamW
+((β1, β2) = (0.8, 0.95); learning rates 0.3, 0.004,
+and 0.5, scaled by (64L/768)−1/2). There is no
+warm-up and no gradient clipping. The learning
+rate is constant for the first half of training and de-
+cays linearly to zero over the second half. For TF-
+KD students, decay therefore starts at step 1,260.
+Differences from the reference framework.
+We
+follow the pretraining distillation framework of Lu
+and Liu (2026), but do not inherit their optimizer
+14
+
+
+and context settings. They use an 8,192-token con-
+text, a global batch of 256 sequences, AdamW with
+(β1, β2) = (0.9, 0.95), weight decay 0.1, gradient
+clipping 1.0, and bf16. Their peak learning rate is
+3×10−4, with 5% linear warm-up and cosine decay
+to 10% of peak. Our settings are given above.
+Post-training starting checkpoints.
+The pre-
+training experiments (Table 1) train the 12-layer
+students and all teachers with 10 training tokens
+per scaling parameter, which is 2,520 steps for the
+students. For post-training we do not reuse these
+weights. To give post-training a stronger starting
+point, every student and teacher is pretrained again
+from scratch with 20 tokens per scaling parame-
+ter, using cross-entropy only: 5,040 steps (2.64B
+tokens) for the students, and twice the token bud-
+gets listed above for the teachers. Each teacher is
+then fine-tuned on the post-training data without a
+teacher. Student fine-tuning, TF-KD, and OPD all
+start directly from the student’s pretraining check-
+point: there is no separate fine-tuning stage before
+distillation, and in OPD the teacher-forced and on-
+policy steps alternate within a single run.
+Post-training data.
+OpenMathInstruct-2 prob-
+lems and solutions are synthesized from the
+GSM8K and MATH training sets. After shuffling
+the train_5M split (seed 42), we hold out 4,096
+examples and train on the remaining 4,995,904
+problem–solution pairs. We ran no additional de-
+contamination check against the evaluation sets.
+The post-training teachers are pretrained on 4.70B,
+8.70B, 14.60B, 22.76B, and 33.56B tokens (16- to
+32-layer) before fine-tuning.
+Post-training
+optimization
+and
+objectives.
+Each run starts a fresh optimizer of the pretraining
+type, with learning rates set to 0.2 times the
+pretraining values, 3% linear warm-up, a constant
+phase, and linear decay to zero over the last half;
+weight decay is zero. Conversations are rendered in
+a chat template and packed into 2,048-token rows,
+and all losses are restricted to assistant tokens. In
+TF-KD, the forward KL is computed over the full
+vocabulary at temperature 1 and averaged over
+assistant tokens, with the fine-tuned teacher run
+on the same batch. OPD alternates two kinds of
+steps in equal numbers.
+A teacher-forced step
+uses the TF-KD loss 0.5 LCE + 0.5 KL(pT ∥pS)
+on the reference solutions. An on-policy step uses
+0.5 LCE + 0.5 KL(pS∥pT ), with the cross-entropy
+on the reference solutions and the reverse KL on
+student rollouts; it has no forward-KL term. For
+the on-policy term, 64 training questions per GPU
+(at most 1,024 prompt tokens) are sampled on
+every second step, about 1.2M rollouts per run; the
+student generates an answer of up to 512 tokens
+at temperature 1, stopping at the end-of-answer
+token, and the reverse KL is averaged over the
+sampled answer tokens. For the recurrent student,
+rollouts use recurrent decoding, and the distillation
+term of either step is applied to the last pass of the
+parallel forward pass.
+Evaluation protocol.
+Each problem is presented
+as a single user turn in the chat template. The
+model generates a response greedily without a cal-
+culator tool until the end-of-answer token. GSM8K
+allows up to 192 new tokens and uses numeric
+exact match on the first “#### N” or “answer is
+N” pattern, falling back to the last number. For
+MATH500, “Put your final answer in \boxed{}.” is
+appended to the problem and up to 512 new tokens
+are generated. Outputs that reach the token limit
+are graded as they are (about 35–40% of outputs).
+Latency measurement.
+Decoding latency in Ta-
+ble 1 and Figure 1 is the wall-clock time per gen-
+erated token with KV caching, measured on a sin-
+gle NVIDIA H100 (80 GB) at batch size 1 with
+a 1,024-token prompt and 128 greedily decoded
+tokens. Prompt prefill is timed separately and ex-
+cluded. Models run in PyTorch eager mode (no
+compilation) with bfloat16 autocast, and the GPU
+is synchronized before each timestamp. Latency
+does not depend on weight values, so models are
+randomly initialized from the training configura-
+tions. All students are loaded in one process on the
+same GPU and timed in rotating order; after one
+warm-up round we take the median over six rounds
+and report it relative to the 12-layer vanilla student.
+Qwen2.5 fine-tuning and OPD.
+Problems are
+rendered in the ChatML template and the loss is
+computed on assistant tokens only, with a 2,048-
+token context, 524,288 tokens per step, and 4,096
+held-out problems for validation.
+All runs use
+AdamW (β = (0.9, 0.95), gradient clipping at
+1.0, no weight decay) with a 3% linear warm-up
+and a linear decay to zero over the last half of
+training. The learning rate is 2 × 10−5 for pre-
+trained weights, 10−4 for the new feedback pro-
+jections, and 2 × 10−5 for the residual feedback
+scales. For the recurrent student, the fed-back state
+is normalized to unit RMS before injection, cross-
+15
+
+
+entropy is averaged over the three passes with
+equal weights, the distillation term uses the last
+pass, and rollouts use recurrent decoding. OPD
+alternates two kinds of steps in equal numbers: a
+teacher-forced step with 0.5 LCE+0.5 KL(pT ∥pS)
+on reference solutions, and an on-policy step with
+0.5 LCE + 0.5 KL(pS∥pT ), where the reverse KL
+is on student rollouts; rollouts are sampled at tem-
+perature 1 with at most 512 tokens. The 1.5B, 3B,
+and 7B teachers are vanilla Qwen2.5 models fully
+fine-tuned on the same data for one epoch with a
+learning rate 10−5. Evaluation follows the protocol
+above.
+Converting pretrained Qwen2.5.
+Recurrent.
+Let mt−1 be the final-layer hidden state of the pre-
+vious token after the final normalization, rescaled
+to unit RMS, with m0 = 0. The pretrained weights
+are kept and every layer i receives mt−1 through
+four added terms. Before the block, the residual
+stream becomes x ←x + λimt−1 + siRimt−1,
+where λi is a learned scalar, Ri a learned d × d
+matrix, and si a fixed scale equal to the typical
+magnitude of the pretrained residual stream enter-
+ing layer i. Inside attention, linear maps of mt−1
+are added to the query, key, and value projections
+before the rotary embedding: q ←q + Qimt−1,
+k ←k + Kimt−1, v ←v + Vimt−1. Training
+uses three parallel passes as in Section B: each
+pass reads the previous pass’s states shifted right
+by one position, without stopping gradients. All
+new feedback parameters (λi, Ri, Qi, Ki, Vi) are
+zero-initialized, so the converted model reproduces
+pretrained Qwen2.5-0.5B exactly before training
+(validation BPB 0.2493 for both). The final hid-
+den state of Qwen2.5-0.5B has an RMS of about 8,
+against 0.015 for the input embeddings. Without
+normalizing the fed-back state, and with a learning
+rate of 10−3 for the new parameters, the loss of the
+second and third passes diverged within two steps;
+we therefore normalize the state to unit RMS and
+use 10−4. The first training pass receives zero feed-
+back and is thus the original computation. Loop 3.
+The output of the 24-layer stack is fed back as its in-
+put twice; rotary positions are shared across loops,
+and the final normalization and the loss are applied
+once, after the last loop. This model is not equal
+to the pretrained model at initialization (validation
+BPB 3.00 at step 0) and falls below the pretrained
+model’s BPB within the first 100 steps. Cost. With-
+out a teacher, on 8 H100 GPUs, one training step
+takes about 1.65 s for Vanilla, 2.8 s for Loop 3, and
+3.85 s for Recurrent, so one epoch takes about 2.0,
+3.3, and 4.7 hours. Recurrent decoding uses one
+forward pass per token and Loop 3 uses three.
+C.1
+Evaluation and Reporting Conventions
+GSM8K evaluation uses the 1,319 test ques-
+tions (Cobbe et al., 2021).
+MATH500 eval-
+uation uses the 500 problems in the pub-
+lic
+HuggingFaceH4/MATH-500
+test
+file
+(Hendrycks et al., 2021; Lightman et al., 2023),
+with Math-Verify equivalence grading.
+Both
+benchmarks are used only for evaluation in the
+mathematical post-training experiments.
+Reported accuracy and BPB values are from sin-
+gle runs, with one seed per configuration, rather
+than averages or maxima across seeds. We re-
+port no confidence intervals or across-seed variabil-
+ity. Latency instead reports the median of six tim-
+ing rounds after one warm-up round, as described
+above.
+The mathematical post-training experiments use
+the final checkpoint, not the checkpoint with the
+highest test accuracy. The teacher-forced pretrain-
+ing KD objective fixes CE and KD weights at
+0.5/0.5 rather than sweeping them. The feedback-
+normalization and learning-rate adjustment for
+Qwen2.5 is described above; these settings should
+not be interpreted as an exhaustive hyperparameter
+search.
+Scope of reported computational costs.
+The re-
+ported Qwen2.5 no-teacher epoch times on eight
+H100 GPUs correspond to approximately 16, 26.4,
+and 37.6 GPU-hours for Vanilla, Loop 3, and Recur-
+rent, respectively. These are per-run estimates, not
+an aggregate project budget. They exclude teacher
+training, OPD teacher computation, other training
+runs, and exploratory or unsuccessful runs. The
+per-run timings and token budgets do not establish
+matched training compute.
+C.2
+Artifact Sources, Licenses, and Data
+Scope
+Data sources and coverage.
+Pretraining uses
+the 100B-token sample of FineWeb-Edu (Penedo
+et al., 2024), an English educational web-text cor-
+pus. Its official dataset card documents its source
+and educational filtering. 1 Post-training uses the
+train_5M split of OpenMathInstruct-2 (Toshni-
+wal et al., 2024), an English mathematical instruc-
+1https://huggingface.co/datasets/
+HuggingFaceFW/fineweb-edu
+16
+
+
+tion dataset with synthetic problems and solutions
+derived from GSM8K and MATH training prob-
+lems. 2 GSM8K covers grade-school mathemati-
+cal word problems; MATH500 covers competition-
+style mathematics. Both evaluation datasets are in
+English. We use the public MATH500 test subset,
+not the PRM800K process-supervision annotations.
+3 These datasets do not establish demographic
+representativeness, and our evaluations do not as-
+sess performance across demographic groups or
+languages beyond English.
+Dataset licenses and terms.
+FineWeb-Edu is
+released under Open Data Commons Attribution
+(ODC-By) v1.0 and is also subject to Common
+Crawl’s Terms of Use, as specified in its dataset
+card. OpenMathInstruct-2 is released under Cre-
+ative Commons Attribution 4.0 (CC-BY-4.0). The
+official GSM8K repository carries the MIT license.
+4 The MATH and PRM800K source repositories
+carry MIT licenses.
+5 However, the MATH500
+dataset card does not specify a separate dataset
+license. Repository licenses should not be inter-
+preted as establishing unrestricted rights to under-
+lying third-party problem text.
+Pretrained models and evaluation software.
+The adaptation experiments use base Qwen2.5 mod-
+els (Qwen Team, 2024): a 0.5B student and 1.5B,
+3B, and 7B teachers, each fine-tuned as described
+above. The official Qwen2.5-0.5B, Qwen2.5-1.5B,
+and Qwen2.5-7B model cards specify Apache-2.0.
+6 Qwen2.5-3B instead uses the Qwen Research Li-
+cense Agreement, which permits non-commercial
+research and evaluation and requires a separate li-
+cense for commercial use. Its attribution and redis-
+tribution conditions also apply to relevant deriva-
+tives and distributed models improved using its out-
+puts or results. 7 These experiments study training
+and evaluation, not production deployment. The
+official base-model cards recommend post-training
+2https://huggingface.co/datasets/
+nvidia/OpenMathInstruct-2
+3https://huggingface.co/datasets/
+HuggingFaceH4/MATH-500
+4https://github.com/openai/
+grade-school-math
+5https://github.com/hendrycks/math;
+https://github.com/openai/prm800k
+6https://huggingface.co/Qwen/Qwen2.5-0.
+5B;
+https://huggingface.co/Qwen/Qwen2.
+5-1.5B; https://huggingface.co/Qwen/Qwen2.
+5-7B
+7https://huggingface.co/Qwen/Qwen2.
+5-3B/blob/main/LICENSE
+rather than using base models directly for conver-
+sations. Math-Verify, used for MATH500 equiva-
+lence grading, is released by Hugging Face under
+Apache-2.0. 8
+Privacy
+and
+offensive-content
+limitations.
+FineWeb-Edu’s dataset card reports upstream
+URL-level filtering to reduce toxic and offensive
+content, but explicitly warns that harmful content
+and web-derived biases may remain. Educational
+filtering is not a guarantee of privacy protection or
+harmlessness. The use of public datasets does not
+establish that they contain no personally identify-
+ing information. Our reported language-modeling
+and mathematical evaluations do not constitute a
+privacy or offensive-content audit, and we make
+no claim of complete anonymization or removal of
+harmful content.
+D
+AI Assistance
+We used GPT-6.1 Sol and Opus 5.5 to assist with
+experimental coding and manuscript writing.
+8https://github.com/huggingface/
+Math-Verify
+17

@@ -1,0 +1,2189 @@
+GALA: Global Amortized Latent Attention for KV Cache Compression
+Guang Yang 1 Fengchen Liu 2
+Abstract
+Key-value (KV) cache memory dominates long-
+context LLM inference, and looped models am-
+plify this cost by caching separate states across
+recurrent passes.
+Independent per-layer com-
+pression ignores cross-visit redundancy and de-
+grades sharply under tight budgets.
+We pro-
+pose Global Amortized Latent Attention (GALA),
+encoding one shared global base at the first
+full-attention visit paired with compact, FP8
+quantization-conditioned stage residuals across all
+visits. On a 26.40B looped MoE backbone with
+all 176 quantized expert tensors frozen, GALA
+adds 0.060% bottleneck parameters (0.091% to-
+tal trained) to cut full-attention FP8 KV payload
+8.0× to 2.25 KiB/tok with zero re-quantization.
+In a matched 390M-token pilot, GALA exceeds
+a 6.0× loop-local variant by +0.81 pp at 25%
+less KV; after scaled distillation and KL-anchored
+post-training, it retains 99.1% six-benchmark
+accuracy (-0.71 pp), recovers 84.38% matched
+BFCL v3 tool calling, and matches uncompressed
+generation (80.0% GSM8K, 98.0% SecQA-Gen)
+when additionally adapting 0.027% unquantized
+BF16 MoE gates.
+1. Introduction
+Long-context reasoning and multi-turn agentic workflows
+have made key-value (KV) cache capacity the primary
+memory bottleneck of autoregressive Transformer inference
+(Kwon et al., 2023; Dao, 2024). Because cached keys and
+values scale linearly with sequence length and depth, KV
+storage reaches parity with model weights at long windows;
+on Inkling-2-Mini (Thinking Machines Lab, 2026), a 1M-
+token (220) context demands 18.0 GiB of uncompressed FP8
+KV cache, matching its 18.21 GiB weight footprint. This
+pressure intensifies in looped language models (Dehghani
+et al., 2019; Geiping et al., 2025), where shared decoder
+blocks execute multiple passes per token and materialize
+1 University of California, Los Angeles, Los Angeles, CA,
+USA.
+2 University of California, Berkeley, Berkeley, CA, USA.
+Preprint. December 8, 2026.
+separate KV states at every visit.
+Prior methods reduce KV memory along separate axes. Pre-
+training designs such as grouped-query attention (Ainslie
+et al., 2023), multi-head latent attention (MLA) (DeepSeek-
+AI, 2024a), and cross-layer sharing (Brandon et al.,
+2024; Sun et al., 2024) require training new checkpoints
+from scratch. Post-training retrofitting schemes such as
+MHA2MLA (Ji et al., 2025), TransMLA (Meng et al., 2025),
+and Palu (Chang et al., 2024) convert existing models into
+low-rank latents, but compress each layer independently.
+Recent looped-model schemes exploit recurrence redun-
+dancy via per-layer codecs, mixed-bit quantization, or vec-
+tor quantization (O’Neill & Reid, 2026; Yang & Liu, 2026;
+Zhou et al., 2026; Cheong & Yoo, 2026), yet do not unify
+cross-layer and cross-loop amortization inside one linearly
+absorbable FP8 factorization.
+We ask whether a single cross-visit factorization can achieve
+8.0× FP8 KV compression on a quantized mixture-of-
+experts (MoE) model without re-quantizing any expert ten-
+sor. Probing Inkling-2-Mini (26.40B total / 3.4B active
+(Thinking Machines Lab, 2026)) reveals strong cross-visit
+coherence: one 512-dimensional global base from the initial
+full-attention visit (v0) explains an average of 79.8% (range
+74.9%–83.3%) of variance across all seven downstream vis-
+its spanning distinct physical layers and 3 recurrent passes.
+Leveraging this structure, we propose Global Amortized
+Latent Attention (GALA), illustrated in Figure 1. GALA
+writes one shared global base b ∈Rdb once per token, amor-
+tizing its cost as db/V , and adds a compact stage residual
+sv ∈Rds per visit.
+Crucially, GALA employs quantization-conditioned resid-
+ual encoding. Rather than encoding residuals against full-
+precision reconstructions, GALA quantizes the global base
+via an FP8-E4M3 straight-through estimator (Bengio et al.,
+2013; Micikevicius et al., 2022) and computes each residual
+against the quantized base prediction, coupling the residual
+branch to both semantic drift and low-bit base quantiza-
+tion error. To upgrade quantized MoE models without re-
+quantization drift, we freeze all 176 quantized MoE expert
+tensors bit-exact and train only 15.73M bottleneck weights
+(0.060%) and 8.26M mergeable attention adapters (0.091%).
+We evaluate GALA against the uncompressed official re-
+lease and peer 4.0×, 5.3×, and 6.0× latent baselines under
+1
+arXiv:2612.10105v1  [cs.LG]  6 Dec 2026
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+MOTIVATION
+1
+Cross-Visit KV Redundancy
+One v0 base explains 75%–83% downstream R2
+(97% at v0) across 8 visits (4 layers, 3 loops).
+L5 (v0)
+97%
+L11 (×3)
+77%
+L17 (×3)
+82%
+L23 (v7)
+81%
+Shared v0 base (R2)
+Visit-specific residual
+2
+Cross-Visit Base Amortization
+Sharing one global base frees 7× duplicated
+base slots while widening per-visit residuals.
+Per-visit MLA (4×)
+v0
+v1
+v7
+8 isolated 512 B slots
+GALA plan (8×)
+v0
+v1
+v7
+freed base
+freed base
+1 shared 512 B + 8×192 B
+GALA: GLOBAL AMORTIZED LATENT ATTENTION
+
+Frozen Quantized MoE (176/176 Bit-Exact)
+3
+FP8 Quantization-Conditioned Residual Coding & Linear Absorption
+One FP8 global base bq written at v0 feeds every visit residual via STE; attention absorbs decoders directly.
+Write Once at Visit v0
+z0
+2,048 B
+QFP8(Wb,↓z0)
+bq (FP8 Shared Base)
+512 B total (db/V =64 B/visit)
+Conditioned Residual at Visit v ∈{0..7}
+zv
+W (v)
+b,↑
+¯zv
+−
+rv
+sv,q (FP8)
+QFP8(W (v)
+s,↓rv)
+192 B/visit
+Couples visit drift + base FP8 error
+Absorbed Attention
+˜qb,tbq,j + ˜qs,tsv,q,j
+512 B base
+192 B res.
+Zero KV materialization
++ 256 B aux ⇒2.25 KiB/tok
+4
+Zero-Requantization Retrofitting Pipeline & Memory Footprint
+0.060% GALA BN (0.091% total) trained | All 176/176 quantized MoE tensors frozen
+1
+SVD Init
+16K-tok closed-form
+SVD.
+0-step KL 0.01964
+(< 5.3× MLA).
+2
+Pre-Distill
+390M-tok 8K/32K KL
+distill.
+Pilot 80.21% (+0.81
+vs. 6×).
+3
+FP8-QAT
+650M-tok native
+FP8-E4M3 STE.
+Distilled 80.63%
+(end KL 0.0397).
+4
+KL-PT
+Forward-KL SFT;
+merge LoRA.
+99.1% 6-LP, 3/3
+NIAH, 84.38% BFCL.
+FP8 KV Payload (KiB/tok)
+18.0
+Base
+1.0×
+4.50
+MLA
+4.0×
+3.00
+Loop
+6.0×
+2.25
+GALA
+8.0×
+8.0× smaller
+Figure 1. Overview of Global Amortized Latent Attention (GALA). (1) A single global base from v0 explains 75%–83% downstream
+variance (97% at v0) across all eight full-attention visits. (2) Sharing one 512 B base frees 7× duplicated base slots relative to per-visit
+MLA. (3) Every downstream residual encoder observes the FP8-quantized base bq via STE, and attention absorbs decoders directly
+without KV materialization. (4) Four-stage frozen-MoE retrofitting keeps all 176 quantized MoE tensors bit-exact while compressing FP8
+KV payload 8.0× to 2.25 KiB/tok.
+native FP8 KV evaluation across knowledge, reasoning,
+mathematics, tool calling, root-cause mapping, and 32K
+retrieval, establishing three findings:
+• Before training, 8.0× GALA (2.25 KiB/tok) achieves
+lower zero-step KL (0.01964) and worst-visit RMSE
+(0.2804) than 5.3× per-layer MLA (0.02020, 0.2949)
+at 33% less KV memory.
+• Under a matched 390M-token pilot budget in true FP8
+evaluation, single-run 8.0× GALA reaches 80.21% six-
+benchmark average, outperforming an adapted 6.0×
+loop-local variant (79.40%) by +0.81 pp overall and by
++2.46 pp on GPQA-Main at 25% less KV memory.
+• Scaling GALA to 1.04B distillation tokens (650M FP8-
+QAT) plus forward-KL-anchored post-training retains
+99.1% six-benchmark accuracy (-0.71 pp), preserves
+3/3 32K recall, and recovers 84.38% matched BFCL v3
+(vs. 80.63% pretrained base). Optionally co-adapting
+the 24 BF16 MoE gates (7.08M, 0.027%) with all 176
+quantized experts frozen matches uncompressed gen-
+eration (80.0% GSM8K, 98.0% SecQA-Gen, 18.8%
+CTI-ATE F1).
+2. Related Work
+We position GALA across four lines of research on KV
+cache reduction and parameter-efficient retrofitting.
+Intra-Layer Attention Sharing and MLA Retrofitting.
+Multi-query attention (Shazeer, 2019) and grouped-query
+attention (Ainslie et al., 2023) share KV heads within each
+layer, while DeepSeek-V2 and DeepSeek-V3 (DeepSeek-
+AI, 2024a;b) introduce Multi-Head Latent Attention (MLA)
+to compress per-layer keys and values into linearly ab-
+sorbable low-rank latents. Post-training retrofitting methods
+convert pretrained checkpoints without pretraining from
+scratch: Palu (Chang et al., 2024) and Eigen Attention
+(Saxena et al., 2024) apply per-layer SVD projections,
+MHA2MLA (Ji et al., 2025) decouples low-sensitivity RoPE
+channels before distillation, and TransMLA (Meng et al.,
+2025) uses balanced key-value PCA. Unlike intra-layer
+schemes, GALA amortizes one global base across all full-
+attention visits with compact per-visit residuals.
+Cross-Layer and Cross-Loop KV Compression.
+Cross-
+Layer Attention (Brandon et al., 2024) and YOCO (Sun
+et al., 2024) share KV caches across depth during pretrain-
+ing, while MiniCache (Liu et al., 2024a) and xKV (Chang
+et al., 2026) merge adjacent layers or align grouped singular
+vectors post-training. For looped Transformers (Dehghani
+et al., 2019; Geiping et al., 2025), Looped Latent Atten-
+tion (LLA) (O’Neill & Reid, 2026) applies shared-latent
+per-head codecs across recurrence steps, and Hybrid Latent
+Attention (HLA) (Chen et al., 2026) combines exact sliding-
+window caches with compressed distant latents. Along the
+loop axis, FlashLoop (Yang & Liu, 2026) uses training-free
+lazy updates with closed-loop KV-residual quantization,
+LoopKV (Zhou et al., 2026) profiles per-(loop, layer) sensi-
+tivity for mixed-bit serving and cache reuse, and LoopVQ
+(Cheong & Yoo, 2026) applies sub-1-bit cross-loop vector
+quantization. GALA complements loop-only quantization
+by coupling one global base across physical layers and re-
+current passes with absorbable FP8-conditioned residuals.
+KV Quantization, Eviction, and Sliding Windows.
+KIVI (Liu et al., 2024b) and KVQuant (Hooper et al.,
+2
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+2024) quantize caches to 2–4 bits asymmetrically, whereas
+FP8 (Micikevicius et al., 2022) and microscaling formats
+(Rouhani et al., 2023) provide hardware-native precision.
+Token-eviction methods such as H2O (Zhang et al., 2023)
+and attention-sink windows (Xiao et al., 2024; Jiang et al.,
+2023) discard older tokens, risking exact recall failures on
+long-context needle tasks (Hsieh et al., 2024). GALA retains
+every token and integrates FP8 straight-through quantization
+(Bengio et al., 2013) inside its cross-visit factorization.
+Parameter-Efficient
+Retrofitting
+and
+Distillation.
+Adapting quantized sparse MoE models (Jiang et al., 2024;
+DeepSeek-AI, 2024b) without re-quantization loss requires
+freezing expert weights.
+GALA combines mergeable
+low-rank adaptation (Hu et al., 2022), full-vocabulary
+knowledge distillation (Hinton et al., 2015), and weight-
+space merging (Wortsman et al., 2022) into a frozen-MoE
+retrofitting pipeline.
+3. Preliminaries and Structural Motivation
+3.1. KV Cache Anatomy in Hybrid Looped Models
+An autoregressive Transformer with hybrid local sliding-
+window attention (SWA, O(W) memory) and full attention
+(O(T) memory) concentrates its long-context KV footprint
+inside full-attention visits. Our backbone, Inkling-2-Mini
+(Thinking Machines Lab, 2026) (26.40B total / 3.4B active,
+128 experts with top-8 routing, 1M-token context), expands
+24 physical layers into 48 effective layers via a 3-pass loop
+over layers 6–17. Twenty layers use SWA (W=1024) and
+4 physical layers {5, 11, 17, 23} use full attention (Hq=24,
+Hkv=8, D=128). Because layers 11 and 17 sit inside the
+3-pass loop, each token traverses V =8 full-attention visits:
+V =
+ L(0)
+5 , L(0)
+11, L(0)
+17, L(1)
+11, L(1)
+17, L(2)
+11, L(2)
+17, L(0)
+23
+
+,
+(1)
+indexed by v ∈{0, . . . , V −1}. At each visit, the backbone
+applies a short depthwise convolution and RMSNorm to
+projected keys and values before attention, yielding zv,t =
+[kv,t; vv,t] ∈Rdkv with dkv = 2HkvD = 2048. Across
+all V =8 visits plus one auxiliary multi-token prediction
+(MTP) full-attention head, uncompressed storage consumes
+36.00 KiB/tok in BF16 and 18.00 KiB/tok in native FP8-
+E4M3 (Table 1), reaching 18.0 GiB at 220 (1M) tokens. The
+model stores 176 quantized MoE expert tensors (20 NVFP4
+layers ×8 weight/scale tensors plus 4 MXFP8 layers ×4),
+while attention projections remain in BF16.
+3.2. Cross-Visit Spectral Redundancy
+Before training any weights, we collect full-attention KV
+activations over 16 calibration sequences (16,384 tokens),
+fit closed-form truncated SVD projections for four candidate
+factorizations, and evaluate zero-step forward KL on 4 held-
+out sequences (4,096 tokens): independent per-layer MLA
+Table 1. KV compression architectures and zero-step SVD
+probe. All candidates use SVD initialization on 16K calibration
+tokens and 4K held-out validation tokens (zero training). Payload
+ratios are relative to native FP8 (18.00 KiB/tok).
+Method
+KV
+Ratio Param 0-Step
+Max
+(KiB/t) (FP8)
+(M)
+KL ↓
+RMSE ↓
+Base (BF16)
+36.00 0.5×
+0.00
+0.0000
+0.000
+Base (FP8)
+18.00 1.0×
+0.00
+0.0000
+0.000
+MLA (dc=512)
+4.50
+4.0× 16.78 0.01369 0.2392
+MLA (dc=384)
+3.38
+5.3× 12.58 0.02020 0.2949
+Loop (512+128)
+3.00
+6.0× 15.73 0.01736 0.2996
+GALA (512+192)
+2.25
+8.0× 15.73 0.01964 0.2804
+at 4.0× (dc=512) and 5.3× (dc=384), an adapted 6.0×
+loop-local variant (512-dim bases per physical layer plus
+128-dim loop deltas), and GALA at 8.0× (one 512-dim
+global base from v0 plus 192-dim stage residuals).
+Figure 2 and Table 1 reveal two structural insights. First,
+full-attention KV states exhibit strong cross-visit cou-
+pling: the single global base b ∈R512 from layer 5 (v0,
+97.21% R2) explains an average of 79.8% (range 74.9%–
+83.3%) of KV energy across all seven downstream visits
+v1–v7, including post-loop layer 23 (v7, 80.95%). Second,
+shrinking independent per-layer MLA from dc=512 (4.0×)
+to dc=384 (5.3×) raises zero-step KL from 0.01369 to
+0.02020 and drives worst-visit RMSE to 0.2949. Although
+5.3× MLA keeps slightly lower downstream v1–v7 mean
+RMSE (0.2336 vs. 0.2476, Appendix Table 6), GALA’s
+strong v0 fidelity (0.1141) and bounded worst-visit error
+(0.2804) yield lower zero-step KL (0.01964) at 33% less
+KV memory, using 15.73M projection parameters (below
+4.0× MLA’s 16.78M, above 5.3× MLA’s 12.58M).
+4. GALA: Global Amortized Latent Attention
+We now formalize Global Amortized Latent Attention
+(GALA), its FP8 quantization-conditioned residual cod-
+ing, its linear absorption equivalence, and our zero-
+requantization frozen-MoE training procedure. Formal error
+bounds, decoding complexity analysis, and proofs appear in
+Appendix A.
+4.1. Global Base Amortization and Residual
+Factorization
+For each token t, let zv,t = [kv,t; vv,t] ∈Rdkv denote
+the concatenated key-value representation at full-attention
+visit v ∈{0, . . . , V −1}. GALA parameterizes the en-
+tire V -visit KV trajectory using 25 lightweight linear pro-
+jections: one shared global encoder Wb,↓∈Rdb×dkv, V
+visit-specific base decoders {W (v)
+b,↑∈Rdkv×db}V −1
+v=0 , and
+V pairs of compact stage residual encoders and decoders
+{W (v)
+s,↓∈Rds×dkv, W (v)
+s,↑∈Rdkv×ds}V −1
+v=0 .
+At the initial full-attention visit v = 0, GALA projects
+3
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+v0
+(L5)
+v1
+(L11)
+v2
+(L17)
+v3
+(L11)
+v4
+(L17)
+v5
+(L11)
+v6
+(L17)
+v7
+(L23)
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+Zero-Step Rel. RMSE ( ↓)
+(a)
+Per-Visit Reconstruction & Global Base Variance
+Per-Layer MLA (5.3×)
+Loop-Local (6.0×)
+Per-Layer MLA (4.0×)
+GALA (8.0×)
+GALA Base R2 (right)
+4.5
+4.0
+3.5
+3.0
+2.5
+2.0
+FP8 KV Footprint (KiB/tok, smaller →)
+0.012
+0.014
+0.016
+0.018
+0.020
+0.022
+Zero-Step KL vs. Base ( ↓)
+Per-Layer MLA
+(4.0×, 4.50 KiB)
+Per-Layer MLA
+(5.3×, 3.38 KiB)
+Loop-Local
+(6.0×, 3.00 KiB)
+GALA (Ours)
+(8.0×, 2.25 KiB)
+(b)
+Zero-Step Compression Frontier
+70
+75
+80
+85
+90
+95
+100
+Global Base R2 (%)
+Figure 2. Zero-step cross-visit variance and compression probe (no training). (a) Per-visit relative RMSE across all 8 visits (left)
+and variance explained (R2, right) by GALA’s single 512-dim global base from v0 (97.21% at v0, 74.9%–83.3%, mean 79.8% across
+downstream v1–v7). (b) Zero-step forward KL vs. FP8 KV payload: before training, 8.0× GALA (2.25 KiB/tok, KL 0.01964) beats
+5.3× per-layer MLA (3.38 KiB/tok, KL 0.02020).
+z0,t into a single shared global latent base and immediately
+quantizes it to native FP8-E4M3:
+bt = Wb,↓z0,t ∈Rdb,
+bq,t = QFP8(bt),
+(2)
+where
+QFP8(·)
+denotes
+per-token
+symmetric
+FP8-E4M3
+quantization
+with
+dynamic
+scale
+αt
+=
+max(∥xt∥∞, 10−6)/448 and straight-through
+gradient estimation (Bengio et al., 2013):
+QFP8(x) = x + sg
+ ˜x −x
+
+,
+˜x = α castE4M3(clip(x/α, −448, 448)) ,
+(3)
+with sg(·) denoting the stop-gradient operator.
+At every visit v ∈{0, . . . , V −1}, GALA decodes a visit-
+specific base prediction ¯zv,t = W (v)
+b,↑bq,t directly from the
+quantized global base, computes the discrepancy against the
+exact KV state, and compresses that residual into a compact
+quantized stage latent:
+rv,t = zv,t −W (v)
+b,↑bq,t,
+(4)
+sv,q,t = QFP8
+
+W (v)
+s,↓rv,t
+
+∈Rds,
+(5)
+ˆzv,t = W (v)
+b,↑bq,t + W (v)
+s,↑sv,q,t.
+(6)
+Splitting ˆzv,t = [ˆkv,t; ˆvv,t] recovers the reconstructed keys
+and values for visit v.
+Quantization-Conditioned Residual Formulation.
+De-
+composing bq,t = bt −δb,t, where δb,t is the FP8 quan-
+tization noise of the shared base, Equation (4) expands to
+rv,t = (zv,t −W (v)
+b,↑bt) + W (v)
+b,↑δb,t. Because W (v)
+s,↓ob-
+serves this exact post-quantization discrepancy during both
+QAT training and inference, the stage latent sv,q,t is coupled
+to both visit-specific semantic refinement and the compo-
+nent of base quantization noise lying in col(W (v)
+s,↑) (Propo-
+sition A.2 in Appendix A).
+Memory Amortization and Subspace Structure.
+Stor-
+ing bq,t once and {sv,q,t}V −1
+v=0 per visit yields a main-model
+FP8 payload of db + V ds bytes/token (db/V + ds amor-
+tized/visit); an independent 256-dim FP8 projection com-
+presses the auxiliary MTP head. With db=512, ds=192,
+and V =8, GALA stores 512+8×192+256 = 2,304 B/tok
+= 2.25 KiB/tok (8.0× nominal reduction vs. FP8 at
+18.00 KiB/tok and 16.0× vs. BF16; FP16 per-token dy-
+namic scales add ≈18 B/tok, < 0.8%). Each visit recon-
+structs within col(W (v)
+b,↑) + col(W (v)
+s,↑) (up to db + ds = 704
+dims), where the 512-dim base is fixed at v0 and the 192-
+dim residual carries visit-specific innovation at 256 B/visit
+amortized.
+Exact Linear Absorption.
+Let W (v)
+b,↑= [W (v)
+b,K; W (v)
+b,V ]
+and W (v)
+s,↑= [W (v)
+s,K; W (v)
+s,V ] denote the key and value blocks
+of the visit-v decoders. For architectures with position-
+independent key-value projections (such as learned relative-
+bias attention or decoupled RoPE), the attention logit be-
+tween query qv,t and cached token j factorizes exactly with-
+out materializing ˆkv,j:
+q⊤
+v,tˆkv,j =
+ q⊤
+v,tW (v)
+b,K
+
+|
+{z
+}
+˜qb,t
+bq,j +
+ q⊤
+v,tW (v)
+s,K
+
+|
+{z
+}
+˜qs,t
+sv,q,j,
+(7)
+and value aggregation similarly absorbs [W (v)
+b,V , W (v)
+s,V ] after
+softmax weighting (Proposition A.3, including compute-vs-
+bandwidth complexity analysis in Appendix A).
+4.2. Zero-Requantization Frozen-MoE Retrofitting
+Production MoE models are routinely distributed in low-
+bit formats such as NVFP4 and MXFP8 (Rouhani et al.,
+2023). Updating MoE expert weights during KV compres-
+sion forces full dequantization and re-quantization across
+4
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+Algorithm 1 GALA Forward and Checkpoint-Safe Training
+Require: KV
+states
+{zv}V −1
+v=0 ,
+projections
+(Wb,↓, {W (v)
+b,↑, W (v)
+s,↓, W (v)
+s,↑}),
+quantization
+opera-
+tor Q (QFP8 if QAT, else identity).
+1: Reset buffers zbuf
+0
+←∅, bbuf
+q
+←∅.
+2: for v = 0, . . . , V −1 do
+3:
+if v = 0 then
+4:
+zbuf
+0
+←sg(z0)
+5:
+bq ←Q(Wb,↓z0);
+bbuf
+q
+←sg(bq)
+6:
+else
+7:
+bq ←Q(Wb,↓zbuf
+0
+) if training else bbuf
+q
+8:
+end if
+9:
+¯zv ←W (v)
+b,↑bq;
+rv ←zv −¯zv
+10:
+sv,q ←Q(W (v)
+s,↓rv);
+ˆzv ←¯zv + W (v)
+s,↑sv,q
+11: end for
+12: return Reconstructed states {ˆzv}V −1
+v=0 and (bq, {sv,q}).
+billions of parameters, risking compounding quantization
+drift. GALA avoids re-quantization by construction:
+1. Frozen
+Quantized
+Experts
+with
+Mergeable
+Adapters.
+All 176 quantized MoE expert tensors
+remain strictly frozen throughout training. Only the
+25 BF16 GALA projections (15.73M parameters,
+0.060%) and rank-32 LoRA adapters (8.26M) on the
+48 unquantized BF16 attention projections are trained
+(23.99M, 0.091%) (Hu et al., 2022); optionally, the
+24 unquantized BF16 MoE routing gates (7.08M,
+0.027%) can also be co-adapted during post-training
+without touching any quantized expert weight. At
+export, LoRA deltas fold losslessly into BF16 attention
+weights, keeping all 176 MoE tensors bit-exact
+(verified by checksum).
+2. Checkpoint-Safe Cross-Visit Backpropagation. Un-
+der activation checkpointing across decoder blocks,
+passing bq directly from layer 5 to later visits breaks
+checkpoint boundaries or detaches gradients from
+Wb,↓. As shown in Algorithm 1, GALA caches the
+detached layer-5 KV input zbuf
+0
+= sg(z0) and recom-
+putes QFP8(Wb,↓zbuf
+0
+) inside each downstream check-
+pointed visit. Thus Wb,↓receives exact aggregated
+gradients from all V visits at negligible cost (O(dbdkv)
+per token).
+3. Multi-Stage
+Distillation
+and
+Forward-KL-
+Anchored Post-Training.
+Starting from SVD
+initialization, we train progressively: (i) 390M-token
+BF16 pre-distillation (150M KV-MSE warmup, 200M
+8K and 40M 32K chunked full-vocabulary forward
+KL, FP8-STE off); (ii) 650M-token native FP8-E4M3
+STE distillation at 8K (500M) and 32K (150M) (1.04B
+total); and (iii) multi-domain post-training combining
+cross-entropy with a forward KL anchor to the base
+Table 2. Evaluation benchmark inventory. Matched splits com-
+pare all architectures identically; extended splits evaluate final
+GALA (8.0×) at larger scale (BFCL n=400 spans 4 categories
+×100 items).
+Benchmark
+Protocol
+Match
+Full
+MMLU (Hendrycks et al., 2021)
+General MCQ (LP)
+500
+500
+GPQA-Main (Rein et al., 2023)
+Grad. Science (LP)
+448
+448
+GSM8K (Cobbe et al., 2021)
+Math (Gen)
+50
+50
+BFCL v3 (Patil et al., 2025)
+Tool Call (AST)
+160
+400
+NIAH-32K (Hsieh et al., 2024)
+32K Recall (3 depths)
+3
+3
+CyberMetric (Tihanyi et al., 2024) Tech. QA (LP)
+500
+500
+CTI-RCM (Alam et al., 2024)
+Root Cause (Gen)
+200
+200
+CTI-ATE (Alam et al., 2024)
+Tech. Extract (F1)
+60
+60
+SecQA v2 (Liu, 2023)
+Tech. QA (LP / Gen)
+110 / 50 110 / 110
+SecBench-EN (Jing et al., 2024)
+Tech. MCQ (LP)
+500
+607
+SecBench-ZH (Jing et al., 2024)
+Multiling. (LP)
+500
+2,393
+model, optionally followed by weight-space merging
+(Wortsman et al., 2022).
+5. Experiments
+We evaluate GALA across general knowledge, graduate rea-
+soning, mathematics, tool calling, specialist technical QA,
+generative root-cause mapping, and 32K needle retrieval,
+comparing directly against the uncompressed official release
+and peer latent compression architectures under native FP8
+KV evaluation.
+5.1. Experimental Setup
+Backbone and Baselines.
+All experiments use Inkling-2-
+Mini (Thinking Machines Lab, 2026) (26.40B total / 3.4B
+active parameters, 24 physical / 48 effective layers via a
+3-pass loop, 128 experts with top-8 routing, and V =8 full-
+attention visits). Every compressed variant freezes all 176
+quantized MoE tensors and trains only bottleneck projec-
+tions plus mergeable rank-32 LoRA adapters on the 48
+unquantized BF16 attention projections. Under matched
+native FP8-E4M3 KV evaluation, we compare: (i) Base
+(1.0×), the official uncompressed release (18.00 KiB/tok
+FP8, 36.00 KiB/tok BF16); (ii) Per-Layer MLA (4.0×,
+dc=512), independent per-visit SVD-initialized MLA bot-
+tlenecks (4.50 KiB/tok, 16.78M params) (DeepSeek-AI,
+2024a; Ji et al., 2025; Meng et al., 2025), alongside MLA
+(5.3×, dc=384) in the zero-step probe; (iii) Loop-Local
+(6.0×, 512+128), an adapted cross-loop residual variant
+inspired by LLA (O’Neill & Reid, 2026) with separate
+512-dim bases per physical layer plus 128-dim loop deltas
+(3.00 KiB/tok, 15.73M params); and (iv) GALA (8.0×,
+512+192), one shared 512-dim global base plus 192-dim
+FP8-conditioned stage residuals (2.25 KiB/tok, 15.73M
+params).
+Training Budgets and Evaluation Protocol.
+In our con-
+trolled pilot comparison, Per-Layer MLA (4.0×), Loop-
+Local (6.0×), and GALA (8.0×) receive the exact same
+390M-token single-run curriculum (FP8-STE off during pi-
+5
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+18
+9
+4.5
+3.0
+2.25
+FP8 KV Cache Footprint (KiB/tok, log2 scale)
+79
+80
+81
+82
+6-Benchmark Log-Prob Avg (%)
+Base 1×
+(81.69%)
+Per-Layer MLA 4×
+(80.69%)
+Loop-Local 6×
+(79.40%)
+GALA 8× (+PT)
+(80.98%)
+GALA Pilot (80.21%)
++0.81 pp vs. Loop 6×
+(a)
+Compression-Accuracy Pareto (True FP8 KV)
+0
+100
+200
+300
+400
+500
+600
+700
+Distillation Tokens Seen (Millions, 8K Seq)
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+0.16
+Full-Vocab Forward KL ( ↓)
+FP8-QAT Scale-Up
+(end KL 0.0397)
+(b)
+Distillation & FP8-QAT KL Convergence
+Per-Layer MLA 4× (Pilot)
+Loop-Local 6× (Pilot)
+GALA 8× (Pilot KL)
+GALA 8× (FP8-QAT Scale)
+Figure 3. Compression-accuracy Pareto frontier and distillation convergence (True FP8 KV). (a) Six-benchmark log-probability
+average vs. FP8 KV payload (log2 scale). Under an identical 390M-token pilot (single run), GALA (8.0×, 2.25 KiB/tok) reaches
+80.21% vs. 79.40% for Loop-Local (6.0×, +0.81 pp at 25% less KV). Scaling to 1.04B distillation (650M FP8-QAT) and KL-anchored
+post-training lifts GALA to 80.98% (-0.71 pp vs. Base). (b) Full-vocabulary forward KL across 200M pilot and 500M 8K FP8-QAT
+scale-up (end KL 0.0397).
+lot training) across diverse multi-domain corpora spanning
+general web text, mathematics, software code, technical doc-
+umentation, and structured dialogue: 150.4M tokens of 8K
+KV-MSE warmup, 200.5M tokens of 8K full-vocabulary for-
+ward KL distillation, and 40.1M tokens of 32K long-context
+adaptation. We then scale GALA with 500.2M 8K and
+150.2M 32K native FP8-STE QAT distillation tokens (1.04B
+cumulative tokens), followed by lightweight forward-KL-
+anchored post-training on decontaminated multi-domain in-
+struction, reasoning, and tool-use trajectories (strict 13-gram
+and exact-ID filtering removes any overlap with all eval-
+uation sets). Complete hyperparameters and loss weights
+appear in Appendix C. Table 2 summarizes all eleven evalua-
+tion benchmarks. Every compressed checkpoint is evaluated
+with native per-token FP8-E4M3 quantization active on all
+cached latents.
+5.2. Main Comparison
+Figure 3 and Table 3 report our main compression-accuracy
+results under true FP8 KV evaluation.
+Matched-Compute 390M Pilot Comparison.
+Under
+the identical 390M-token pilot curriculum (single run),
+4.0× Per-Layer MLA (4.50 KiB/tok) attains 80.69% six-
+benchmark average (-1.00 pp vs. Base 81.69%), whereas
+6.0× Loop-Local (3.00 KiB/tok) drops to 79.40% (-2.29 pp,
+including a −4.91 pp drop on GPQA-Main). At 8.0× com-
+pression (2.25 KiB/tok, 25% less KV than Loop-Local and
+equal 15.73M projection parameters), GALA Pilot reaches
+80.21% (-1.47 pp vs. Base), outperforming Loop-Local by
++0.81 pp on six-benchmark average and by +2.46 pp on
+GPQA-Main (42.19% vs. 39.73%). Interestingly, Loop-
+Local achieves slightly lower zero-step KL (0.01736 vs.
+0.01964) and lower full-precision pilot training KL (Fig-
+ure 3b), yet trails GALA under true FP8 downstream eval-
+uation. While single-run finite-sample noise (≈0.6 pp SE
+on 6-LP) prevents ruling out run variance without multi-
+seed repeats, a plausible hypothesis is that amortizing one
+global base frees 50% wider stage residuals (ds=192 vs.
+128) that preserve higher dynamic range under per-token
+FP8 quantization.
+Scaling FP8-QAT Distillation and Post-Training.
+Con-
+tinuing GALA through 650M additional 8K and 32K FP8-
+QAT distillation tokens (1.04B cumulative, ending 8K KL
+0.0397, Figure 3b) improves six-benchmark average from
+80.21% to 80.63% (-1.06 pp vs. Base) and lifts GPQA-Main
+to 43.30%. Adding lightweight forward-KL-anchored post-
+training brings GALA Final to 80.98% (-0.71 pp vs. Base,
+99.1% relative retention across all six LP tasks; Figure 4a),
+with CyberMetric (93.40%) and SecBench-ZH (93.20%)
+slightly exceeding Base. On extended full splits, GALA Fi-
+nal attains 96.36% strict generative accuracy on full SecQA
+v2 (n=110) and 81.38% on full SecBench-EN (n=607).
+On the 50-item generative GSM8K probe (±2 pp/item),
+all compressed pilot models score 66.0%–68.0% vs. Base
+78.0%, while post-trained GALA Final scores 66.0% and
+weight-space merging reaches 84.0% (Section 5.3).
+Long-Context Recall and Post-Training Plasticity.
+Ev-
+ery GALA checkpoint achieves 3/3 exact retrieval on NIAH-
+32K across 10%, 50%, and 90% context depths under native
+FP8 latents (matching all baselines on this 3-probe sanity
+check). Table 4 and Figure 4b examine structured genera-
+tion and tool calling. Pure next-token KL distillation no-
+ticeably degrades strict function-calling formatting (BFCL
+v3 59.38%). However, GALA’s 8.0× compressed latent
+space retains strong post-training plasticity: lightweight KL-
+anchored post-training recovers BFCL v3 to 84.38% on the
+6
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+Table 3. Main benchmark comparison under native FP8 KV evaluation. All models use identical matched splits (Table 2; SecQA-Gen
+n=50, GSM8K n=50). “6-LP Avg” averages the six deterministic LP benchmarks; ∆is change vs. Base (1.0×). Bold marks best
+6×–8× score(s) (including ties); underlined entries exceed 4.0× MLA (Distilled/Final use additional compute beyond the 390M pilot).
+Method
+KV
+Ratio 6-LP
+∆
+MMLU GPQA Cyber SecQA SecB SecB SecQA GSM8K NIAH
+(KiB/t) (FP8)
+Avg
+(pp)
+(LP)
+Main
+Metric
+(LP)
+EN
+ZH
+(Gen)
+(n=50)
+32K
+Base (Uncompressed)
+18.00
+1.0× 81.69 +0.00
+79.60
+44.64
+93.00
+99.09
+81.00 92.80
+96.0
+78.0
+3/3
+Matched 390M-Token Pilot Comparison (True FP8 KV Evaluation, Single Run)
+Per-Layer MLA (dc=512)
+4.50
+4.0× 80.69 -1.00
+78.40
+42.63
+93.20
+99.09
+79.00 91.80
+96.0
+68.0
+3/3
+Loop-Local (512+128)
+3.00
+6.0× 79.40 -2.29
+77.20
+39.73
+91.60
+99.09
+76.80 92.00
+94.0
+66.0
+3/3
+GALA Pilot (512+192)
+2.25
+8.0× 80.21 -1.47
+77.40
+42.19
+92.20
+99.09
+78.00 92.40
+96.0
+66.0
+3/3
+Scaled Distillation (1.04B Tokens, 650M FP8-QAT) and KL-Anchored Post-Training (True FP8 KV Evaluation)
+GALA Distilled (512+192)
+2.25
+8.0× 80.63 -1.06
+77.00
+43.30
+92.80
+99.09
+78.80 92.80
+94.0
+68.0
+3/3
+GALA Final (512+192)
+2.25
+8.0× 80.98 -0.71
+77.60
+43.30
+93.40
+98.18
+80.20 93.20
+96.0
+66.0
+3/3
+GALA + BF16 Router
+2.25
+8.0× 80.53 -1.16
+77.80
+42.19
+93.00
+98.18
+80.40 91.60
+98.0
+80.0
+3/3
+MMLU
+GPQA
+CyberMetric
+SecQA-LP
+SecQA-Gen
+SecBench-EN
+SecBench-ZH
+NIAH-32K
+70%
+85%
+100%
+(a)
+Capability Retention vs. Base (%)
+Base 1× (100%)
+MLA 4×
+Loop 6×
+GALA 8×
+70
+75
+80
+85
+90
+95
+BFCL v3 Accuracy (%)
+Simple
+Multiple
+Parallel
+Irrelevance
+Overall
++7.5 pp
++12.5 pp
+-5.0 pp
++0.0 pp
++3.75 pp
+(b)
+BFCL v3 Tool-Calling Breakdown
+Base 1× (n = 160)
+GALA+PT (n = 400)
+GALA+PT (n = 160)
+Figure 4. Capability retention and BFCL v3 tool-calling breakdown. (a) Relative retention (% of Base 1.0×) across all eight non-math
+tasks in Table 3 (six LP benchmarks, SecQA-Gen, and NIAH-32K; GSM8K is reported in Table 3) on a radial range of 60%–106% (GALA
+retains 97.0%–100.4%). (b) BFCL v3 comparing pretrained Base (n=160) vs. post-trained GALA (n=160 and n=400): post-training
+recovers 84.38% matched (83.00% on 4 × 100), gaining on Simple/Multiple with −5.0 pp on Parallel.
+matched n=160 split (vs. 80.63% for the pretrained base
+model, +7.5 pp on Simple, +12.5 pp on Multiple, 0.0 pp
+on Irrelevance, and −5.0 pp on Parallel) and 83.00% across
+the extended 4 × 100 split, while lifting generative CTI
+root-cause mapping (n=200) from 39.0% to 56.0%. Be-
+cause the pretrained base model did not undergo the same
+post-training trajectories, these gains above Base reflect pre-
+served fine-tuning plasticity under 8.0× compression rather
+than an intrinsic accuracy gain from compression itself.
+5.3. Design Ablations and Frozen-MoE Integrity
+Figure 5 (full per-benchmark breakdown in Appendix D)
+compares post-training recipes starting from the identical
+1.04B distilled checkpoint.
+Bottleneck Plasticity and Forward KL Anchoring.
+Holding the post-training recipe fixed while freezing
+GALA’s 25 projections (“Frozen GALA BN”) degrades
+Table 4. BFCL v3 tool-calling and generative evaluation (True
+FP8 KV). Matched BFCL uses n=160 (40/cat); extended uses
+n=400 (100/cat).
+CTI-RCM (n=200) and CTI-ATE (n=60,
+F1%) evaluate open-ended generation. Pretrained Base did not
+receive post-training.
+Model
+Simp. Mult. Para. Irrel. BFCL RCM ATE
+(%)
+(%)
+(%)
+(%)
+Avg
+(%)
+(F1)
+Base 1× (160)
+80.0
+70.0
+82.5 90.0 80.63
+39.0 18.7
+GALA Dist.
+57.5
+30.0
+60.0 90.0 59.38
+–
+–
+GALA Final (160) 87.5
+82.5
+77.5 90.0 84.38
+56.0 12.9
+GALA Final (400) 87.0
+78.0
+77.0 90.0 83.00
+56.0 12.9
+GALA+Router†
+75.0
+75.0
+75.0 87.5 78.12
+54.5 18.8
+†Matched n=160; paired Base run scores 35.5% RCM and 18.9% ATE F1.
+GPQA-Main from 43.30% to 40.62% (−2.68 pp), low-
+ers 6-LP average to 80.40%, and reaches 70.00% BFCL
+v3. Unfreezing GALA projections under a strong forward
+KL anchor (“KL-Anchored PT”) restores GPQA-Main to
+43.30%, peaks 6-LP average at 81.05%, and raises BFCL
+v3 to 73.75% (+3.75 pp over Frozen BN). Weakening the
+KL anchor (“Low KL Anchor”) or lowering LR (“Gen-
+7
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+MMLU
+(LP)
+GPQA
+(Main)
+GSM8K
+(Gen)
+BFCL v3
+(Tools)
+6-Bench
+Avg
+Distilled Base (1.04B)
+Frozen GALA BN
+Low KL Anchor
+Gentle LR + KL
+KL-Anchored PT
+Weight-Space Soup
+GALA Final (8×)
+GALA + BF16 Router
+77.00
+43.30
+68.0
+59.38
+80.63
+77.00
+40.62
+78.0
+70.00
+80.40
+77.20
+41.29
+78.0
+70.63
+80.48
+76.80
+42.41
+80.0
+73.75
+80.70
+76.40
+43.30
+72.0
+73.75
+81.05
+77.00
+41.74
+84.0
+75.00
+80.65
+77.60
+43.30
+66.0
+84.38
+80.98
+77.80
+42.19
+80.0
+78.12
+80.53
+Post-Training Ablation (True FP8 KV, %)
+Figure 5. Post-training ablation matrix (True FP8 KV). All
+rows start from the identical 1.04B distilled GALA checkpoint.
+Shading normalizes each metric column independently (darker
+blue is higher; bold marks column best).
+tle LR + KL”) raises GSM8K to 78.0%–80.0% at a 0.89–
+2.01 pp GPQA-Main cost. Weight-space merging (“Weight-
+Space Soup”, 0.6/0.4 blend (Wortsman et al., 2022)) peaks
+GSM8K at 84.0%, while a 45-step forward-KL-anchored
+refinement from “KL-Anchored PT” (“GALA Final”) raises
+BFCL v3 from 73.75% to 84.38%, retaining 80.98% 6-
+LP average (77.60% MMLU, 43.30% GPQA-Main; 3-item
+GSM8K shift 72.0%→66.0%).
+Co-Adapting BF16 MoE Routers for Generative Par-
+ity.
+Attention-only post-training (“GALA Final”) excels
+on BFCL v3 (84.38%) and 6-LP average (80.98%), but trails
+Base on generative math (66.0% vs. 78.0% GSM8K) and
+technique extraction (12.9% vs. 18.7% CTI-ATE F1). Be-
+cause the 24 MoE routing gates (7.08M, 0.027%) live in un-
+quantized BF16 outside the 176 quantized expert tensors, co-
+adapting them alongside attention LoRA (“GALA + BF16
+Router”, Tables 3 and 4) preserves bit-exact MoE freezing
+while achieving generative parity: GSM8K rises to 80.0%
+(+2.0 pp over Base), SecQA-Gen hits 98.0% (+2.0 pp),
+CTI-ATE F1 reaches 18.8% (paired Base 18.9%), CTI-RCM
+holds 54.5% (paired Base 35.5%), MMLU (77.80%) and
+SecBench-EN (80.40%) lead all 6×–8× models in Table 3,
+and BFCL v3 stays at 78.12% (96.9% of Base). Thus 8.0×
+GALA latents impose no structural bottleneck on generation,
+offering complementary tool-calling and generative-parity
+operating points with zero expert re-quantization.
+Export
+Integrity
+Check.
+By
+freezing
+all
+176
+NVFP4/MXFP8
+MoE
+tensors
+during
+training,
+the
+exported 18.21 GiB checkpoint (1269 total tensors)
+preserves every MoE expert tensor bit-exact (verified by
+checksum), updating only BF16 attention projections (48
+layers, plus 24 BF16 gates in the router-adapted variant) and
+appending 25 BF16 GALA matrices (15.73M, 0.060%).
+6. Limitations and Conclusion
+Limitations and Future Work.
+First, we evaluate a sin-
+gle 26.40B hybrid looped MoE backbone with single-seed
+training runs, and post-training recipe selection was per-
+formed on the matched evaluation suite; multi-seed repeats,
+held-out validation selection, full 1,319-item GSM8K eval-
+uation, and dense backbones remain future work. Second,
+our controlled pilot compares 8.0× GALA against 4.0×
+MLA and 6.0× loop-local compression rather than equal-
+memory 8.0× MLA (dc=256), and isolating quantization
+conditioning (conditioned vs. unconditioned, STE on vs. off,
+and Base + matched LoRA post-training) requires dedicated
+component ablations. Third, our long-context check uses
+3 NIAH-32K probes; 128K–1M multi-needle benchmarks
+and wall-clock latency profiling of absorbed versus materi-
+alized decoding (Appendix A) remain important next steps.
+Finally, applying exact linear absorption (Equation (7)) to
+non-decoupled RoPE models requires a decoupled rotary
+channel (DeepSeek-AI, 2024a; Ji et al., 2025).
+Conclusion.
+We introduced Global Amortized Latent
+Attention (GALA), combining one shared global base
+with compact, FP8 quantization-conditioned stage residuals
+across full-attention visits. Keeping all 176 quantized MoE
+expert tensors strictly frozen, GALA cuts full-attention FP8
+KV payload 8.0× to 2.25 KiB/tok (16.0× vs. BF16) with
+0.060% bottleneck parameters (0.091% trained) and zero
+re-quantization. In a matched 390M-token pilot, GALA
+outperforms a 6.0× loop-local variant at 25% less KV; af-
+ter 1.04B distillation and KL-anchored post-training, it re-
+tains 99.1% six-benchmark accuracy (-0.71 pp) and 84.38%
+matched BFCL v3, while co-adapting 0.027% BF16 MoE
+gates matches uncompressed generation (80.0% GSM8K,
+98.0% SecQA-Gen, 18.8% CTI-ATE F1).
+8
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+Impact Statement
+This paper presents a method for compressing key-value
+caches in large language models to reduce inference memory
+footprint and energy consumption during long-context pro-
+cessing. Lowering memory requirements broadens access
+to long-context reasoning models on more modest hardware
+and reduces datacenter resource overhead. Because KV
+cache compression is a general efficiency technique appli-
+cable to arbitrary pretrained language models, its societal
+impact largely inherits the dual-use considerations of the
+underlying base models; we do not introduce new data col-
+lection, unsafe generation objectives, or deployment risks
+beyond standard language modeling practice.
+References
+Ainslie, J., Lee-Thorp, J., de Jong, M., Zemlyanskiy, Y.,
+Lebr´on, F., and Sanghai, S. GQA: Training General-
+ized Multi-Query Transformer Models from Multi-Head
+Checkpoints. Conference on Empirical Methods in Natu-
+ral Language Processing, 2023.
+Alam, M. T., Bhusal, D., Nguyen, L., and Rastogi, N.
+CTIBench: A Benchmark for Evaluating LLMs in Cy-
+ber Threat Intelligence. Advances in Neural Information
+Processing Systems, 2024.
+Bengio, Y., L´eonard, N., and Courville, A. Estimating or
+Propagating Gradients Through Stochastic Neurons for
+Conditional Computation, 2013. arXiv:1308.3432.
+Brandon, W., Mishra, M., Nrusimha, A., Panda, R., and
+Kelly, J. R. Reducing Transformer Key-Value Cache Size
+with Cross-Layer Attention, 2024. arXiv:2405.12981.
+Chang, C.-C., Lin, W.-C., Lin, C.-Y., Chen, C.-Y., Hu, Y.-F.,
+Wang, P.-S., Huang, N.-C., Ceze, L., Abdelfattah, M. S.,
+and Wu, K.-C. Palu: Compressing KV-Cache with Low-
+Rank Projection, 2024. arXiv:2407.21118.
+Chang, C.-C., Lin, W.-C., Lin, C.-Y., Chiang, H.-Y.,
+Akhauri, Y., Dai, X., Jiang, H., Li, Y., Ceze, L., Wu, K.-
+C., and Abdelfattah, M. S. xKV: Cross-Layer KV-Cache
+Compression via Aligned Singular Vector Extraction. In-
+ternational Conference on Machine Learning, 2026.
+Chen, Y., Zhang, S., Wang, N., Kang, F., and Jia, R. Hybrid
+Latent Attention for Looped Language Models, 2026.
+arXiv:2610.07940.
+Cheong, M. and Yoo, S.
+LoopVQ: Sub 1-bit KV
+Cache Quantization for Looped Transformers, 2026.
+arXiv:2611.05304.
+Cobbe, K., Kosaraju, V., Bavarian, M., Chen, M., Jun, H.,
+Kaiser, L., Plappert, M., Tworek, J., Hilton, J., Nakano,
+R., Hesse, C., and Schulman, J. Training Verifiers to
+Solve Math Word Problems, 2021. arXiv:2110.14168.
+Dao, T. FlashAttention-2: Faster Attention with Better Par-
+allelism and Work Partitioning. International Conference
+on Learning Representations, 2024.
+DeepSeek-AI. DeepSeek-V2: A Strong, Economical, and
+Efficient Mixture-of-Experts Language Model, 2024a.
+arXiv:2405.04434.
+DeepSeek-AI.
+DeepSeek-V3 Technical Report, 2024b.
+arXiv:2412.19437.
+Dehghani, M., Gouws, S., Vinyals, O., Uszkoreit, J., and
+Kaiser, Ł. Universal Transformers. International Confer-
+ence on Learning Representations, 2019.
+Geiping, J., McLeish, S., Jain, N., Kirchenbauer, J., Singh,
+S., Bartoldson, B. R., Kailkhura, B., Bhatele, A., and
+Goldstein, T. Scaling up Test-Time Compute with Latent
+Reasoning: A Recurrent Depth Approach. Advances in
+Neural Information Processing Systems, 2025.
+Hendrycks, D., Burns, C., Basart, S., Zou, A., Mazeika, M.,
+Song, D., and Steinhardt, J. Measuring Massive Multitask
+Language Understanding. International Conference on
+Learning Representations, 2021.
+Hinton, G., Vinyals, O., and Dean, J. Distilling the Knowl-
+edge in a Neural Network, 2015. arXiv:1503.02531.
+Hooper, C., Kim, S., Mohammadzadeh, H., Mahoney,
+M. W., Shao, Y. S., Keutzer, K., and Gholami, A.
+KVQuant: Towards 10 Million Context Length LLM
+Inference with KV Cache Quantization. Advances in
+Neural Information Processing Systems, 2024.
+Hsieh, C.-P., Sun, S., Kriman, S., Acharya, S., Rekesh, D.,
+Jia, F., Zhang, Y., and Ginsburg, B. RULER: What’s
+the Real Context Size of Your Long-Context Language
+Models? Conference on Language Modeling, 2024.
+Hu, E. J., Shen, Y., Wallis, P., Allen-Zhu, Z., Li, Y., Wang,
+S., Wang, L., and Chen, W. LoRA: Low-Rank Adaptation
+of Large Language Models. International Conference on
+Learning Representations, 2022.
+Ji, T., Guo, B., Wu, Y., Guo, Q., Shen, L., Chen, Z., Qiu, X.,
+Zhang, Q., and Gui, T. Towards Economical Inference:
+Enabling DeepSeek’s Multi-Head Latent Attention in
+Any Transformer-based LLMs. Annual Meeting of the
+Association for Computational Linguistics, 2025.
+Jiang, A. Q., Sablayrolles, A., Mensch, A., Bamford, C.,
+Chaplot, D. S., de las Casas, D., Bressand, F., Lengyel,
+G., Lample, G., Saulnier, L., Lavaud, L. R., Lachaux, M.-
+A., Stock, P., Scao, T. L., Lavril, T., Wang, T., Lacroix, T.,
+and Sayed, W. E. Mistral 7B, 2023. arXiv:2310.06825.
+9
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+Jiang, A. Q., Sablayrolles, A., Roux, A., Mensch, A., Savary,
+B., Bamford, C., Chaplot, D. S., de las Casas, D., Hanna,
+E. B., Bressand, F., Lengyel, G., Bour, G., Lample, G.,
+Lavaud, L. R., Saulnier, L., Lachaux, M.-A., Stock, P.,
+Subramanian, S., Yang, S., Antoniak, S., Scao, T. L.,
+Gervet, T., Lavril, T., Wang, T., Lacroix, T., and Sayed,
+W. E. Mixtral of Experts, 2024. arXiv:2401.04088.
+Jing, P., Tang, M., Shi, X., Zheng, X., Nie, S., Wu, S.,
+Yang, Y., and Luo, X. SecBench: A Comprehensive
+Multi-Dimensional Benchmarking Dataset for LLMs in
+Cybersecurity, 2024. arXiv:2412.20787.
+Kwon, W., Li, Z., Zhuang, S., Sheng, Y., Zheng, L., Yu,
+C. H., Gonzalez, J. E., Zhang, H., and Stoica, I. Efficient
+Memory Management for Large Language Model Serv-
+ing with PagedAttention. ACM Symposium on Operating
+Systems Principles, 2023.
+Liu, A., Liu, J., Pan, Z., He, Y., Haffari, G., and Zhuang,
+B. MiniCache: KV Cache Compression in Depth Dimen-
+sion for Large Language Models. Advances in Neural
+Information Processing Systems, 2024a.
+Liu, Z. SecQA: A Concise Question-Answering Dataset for
+Evaluating Large Language Models in Computer Security,
+2023. arXiv:2312.15838.
+Liu, Z., Yuan, J., Jin, H., Zhong, S., Xu, Z., Braverman,
+V., Chen, B., and Hu, X. KIVI: A Tuning-Free Asym-
+metric 2bit Quantization for KV Cache. International
+Conference on Machine Learning, 2024b.
+Meng, F., Tang, P., Tang, X., Yao, Z., Sun, X., and Zhang,
+M. TransMLA: Multi-Head Latent Attention Is All You
+Need, 2025. arXiv:2502.07864.
+Micikevicius, P., Stosic, D., Burgess, N., Cornea, M., Dubey,
+P., Grisenthwaite, R., Ha, S., Heinecke, A., Judd, P.,
+Kamalu, J., Mellempudi, N., Oberman, S., Shoeybi, M.,
+Siu, M., and Wu, H. FP8 Formats for Deep Learning,
+2022. arXiv:2209.05433.
+O’Neill, J. and Reid, F. Looped Latent Attention: Cross-
+Loop KV Compression for Looped Transformers, 2026.
+arXiv:2607.15456.
+Patil, S. G., Mao, H., Yan, F., Ji, C. C.-J., Suresh, V., Sto-
+ica, I. G., and Gonzalez, J. E. The Berkeley Function
+Calling Leaderboard (BFCL): From Tool Use to Agentic
+Evaluation of Large Language Models. International
+Conference on Machine Learning, 2025.
+Rein, D., Hou, B. L., Stickland, A. C., Petty, J., Pang, R. Y.,
+Dirani, J., Michael, J., and Bowman, S. R. GPQA: A
+Graduate-Level Google-Proof Q&A Benchmark, 2023.
+arXiv:2311.12022.
+Rouhani, B. D., Zhao, R., More, A., Hall, M., Khodamoradi,
+A., Deng, S., Choudhary, D., Cornea, M., Dellinger, E.,
+Denolf, K., Dusan, S., Elango, V., Golub, M., Heinecke,
+A., James-Roxby, P., Jani, D., Kolhe, G., Langhammer,
+M., Li, A., Melnick, L., Mesmakhosroshahi, M., Ro-
+driguez, A., Schulte, M., Shafipour, R., Shao, L., Siu,
+M., Dubey, P., Micikevicius, P., Naumov, M., Verrilli, C.,
+Wittig, R., Burger, D., and Chung, E. Microscaling Data
+Formats for Deep Learning, 2023. arXiv:2310.10537.
+Saxena, U., Saha, G., Choudhary, S., and Roy, K. Eigen
+Attention: Attention in Low-Rank Space for KV Cache
+Compression, 2024. arXiv:2408.05646.
+Shazeer, N. Fast Transformer Decoding: One Write-Head
+is All You Need, 2019. arXiv:1911.02150.
+Sun, Y., Dong, L., Zhu, Y., Huang, S., Wang, W., Ma, S.,
+Zhang, Q., Wang, J., and Wei, F. You Only Cache Once:
+Decoder-Decoder Architectures for Language Models.
+Advances in Neural Information Processing Systems,
+2024.
+Thinking Machines Lab.
+Inkling 2 Mini,
+2026.
+https://thinkingmachines.ai/news/
+inkling-2-mini/.
+Tihanyi, N., Ferrag, M. A., Jain, R., Bisztray, T., and Deb-
+bah, M. CyberMetric: A Benchmark Dataset based on
+Retrieval-Augmented Generation for Evaluating LLMs
+in Cybersecurity Knowledge. IEEE International Confer-
+ence on Cyber Security and Resilience (CSR), 2024.
+Wortsman, M., Ilharco, G., Gadre, S. Y., Roelofs, R.,
+Gontijo-Lopes, R., Morcos, A. S., Namkoong, H.,
+Farhadi, A., Carmon, Y., Kornblith, S., and Schmidt, L.
+Model soups: averaging weights of multiple fine-tuned
+models improves accuracy without increasing inference
+time. International Conference on Machine Learning,
+2022.
+Xiao, G., Tian, Y., Chen, B., Han, S., and Lewis, M. Effi-
+cient Streaming Language Models with Attention Sinks.
+International Conference on Learning Representations,
+2024.
+Yang, W. and Liu, S.
+FlashLoop: Fast and Memory-
+Efficient Looped Transformers via Lazy Updates, 2026.
+arXiv:2609.29812.
+Zhang, Z., Sheng, Y., Zhou, T., Chen, T., Zheng, L., Cai,
+R., Song, Z., Tian, Y., R´e, C., Barrett, C., Wang, Z.,
+and Chen, B. H2O: Heavy-Hitter Oracle for Efficient
+Generative Inference of Large Language Models, 2023.
+arXiv:2306.14048.
+Zhou, T., Zhang, Y., Wu, T., Wang, Z., Nixon, W., and Yang,
+J. LoopKV: Loop-Aware KV Cache Compression for
+Serving Looped Transformers, 2026. arXiv:2611.04137.
+10
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+A. Theoretical Analysis, Complexity, and Proofs
+This appendix establishes formal error identities, decoding complexity trade-offs, and algebraic equivalences for Global
+Amortized Latent Attention (GALA). Throughout, let zv = [kv; vv] ∈Rdkv denote the random token-level concatenated
+KV state at full-attention visit v ∈{0, . . . , V −1} drawn from the calibration distribution, with empirical second-moment
+matrix Σv = E[zvz⊤
+v ] and cross-visit cross-covariance Σv,0 = E[zvz⊤
+0 ]. Let ∥· ∥2 denote the Euclidean norm.
+A.1. Amortized Memory-Subspace Trade-Off and Reconstruction Error Identity
+Proposition A.1 (Amortized Subspace Span and Cross-Visit Error Decomposition). Let Wb,↓∈Rdb×dkv extract the global
+base b = Wb,↓z0 with visit-v linear MMSE base decoder W (v)∗
+b,↑
+= Σv,0W ⊤
+b,↓(Wb,↓Σ0W ⊤
+b,↓)†, and let the full-precision
+residual be rfp
+v = zv −W (v)∗
+b,↑b with covariance Σr,v = E[rfp
+v (rfp
+v )⊤]. Then:
+1. Exact Unquantized Reconstruction Error: Choosing (W (v)
+s,↓, W (v)
+s,↑) as the top-ds truncated eigenspace of Σr,v attains
+minimum per-visit mean squared error
+E
+
+∥zv −ˆzfp
+v ∥2
+2
+
+=
+dkv
+X
+i=ds+1
+λi(Σr,v) =
+ 1 −R2
+b,v
+
+tr(Σv) −
+ds
+X
+i=1
+λi(Σr,v),
+(8)
+where R2
+b,v = 1 −tr(Σr,v)/tr(Σv) ∈[0, 1] is the fraction of visit-v KV variance explained by the single global base b.
+2. Amortized Payload vs. Combined Subspace Dimension: Compared with independent per-visit MLA of per-visit
+latent dimension dc, GALA uses strictly smaller main-model KV payload (db + V ds < V dc) while reconstructing
+within a combined subspace col(W (v)
+b,↑) + col(W (v)
+s,↑) of maximum dimension db + ds > dc (where db coordinates are
+conditioned on z0 and ds coordinates capture visit-specific innovation) whenever
+db
+V + ds < dc < db + ds,
+equivalently
+V >
+db
+dc −ds
+and
+ds < dc < db + ds.
+(9)
+Proof. For part (1), by the orthogonality principle of linear minimum mean-square estimation, the residual covariance
+satisfies Σr,v = Σv −Σv,0W ⊤
+b,↓(Wb,↓Σ0W ⊤
+b,↓)†Wb,↓Σ0,v ⪰0, and by definition of R2
+b,v, tr(Σr,v) = (1 −R2
+b,v)tr(Σv). By
+the Eckart-Young-Mirsky theorem applied to Σr,v, the optimal rank-ds linear approximation ˆrfp
+v = W (v)
+s,↑W (v)
+s,↓rfp
+v achieves
+E[∥rfp
+v −ˆrfp
+v ∥2
+2] = Pdkv
+i=ds+1 λi(Σr,v) = tr(Σr,v) −Pds
+i=1 λi(Σr,v), yielding Equation (8).
+For part (2), independent per-visit MLA stores V dc FP8 bytes per token across V visits and reconstructs in a dc-dimensional
+subspace per visit. GALA stores db + V ds FP8 bytes (db/V + ds amortized bytes/visit), while its reconstruction ˆzv =
+W (v)
+b,↑b + W (v)
+s,↑sv lies in col(W (v)
+b,↑) + col(W (v)
+s,↑) of maximum dimension db + ds. Requiring db/V + ds < dc < db + ds
+yields Equation (9).
+Interpretation.
+Note that GALA’s combined subspace dimension db + ds = 704 is not equivalent to an independent
+704-dim per-visit bottleneck: the 512-dim base coordinates are fixed at v0, while each visit’s independent innovation lies in
+its ds=192-dim stage residual. Equation (8) shows that GALA is advantageous precisely when cross-visit coupling R2
+b,v is
+high (empirically 79.8% on downstream visits v1–v7), leaving a compact residual spectrum well approximated by ds=192.
+A.2. FP8 Quantization-Conditioned Residual Error Absorption
+Proposition A.2 (Quantization-Conditioned Residual Error Decomposition). Let bq = QFP8(b) = b −δb denote the
+FP8-quantized global base with quantization error δb ∈Rdb. Suppose the visit-v stage codec forms an orthogonal projection
+P (v)
+s
+= W (v)
+s,↑W (v)
+s,↓onto the ds-dimensional residual subspace Sv = col(W (v)
+s,↑) (exact at truncated-SVD initialization
+where W (v)
+s,↓= (W (v)
+s,↑)⊤and (W (v)
+s,↑)⊤W (v)
+s,↑= Ids, and approximate after gradient updates). Compare:
+• Unconditioned Residual Encoding: runc
+v
+= zv −W (v)
+b,↑b, sunc
+v,q = QFP8(W (v)
+s,↓runc
+v
+) = W (v)
+s,↓runc
+v
+−δunc
+s
+, reconstructed
+at inference from the cached quantized base as ˆzunc
+v
+= W (v)
+b,↑bq + W (v)
+s,↑sunc
+v,q .
+11
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+• GALA Quantization-Conditioned Encoding (Equations (4)–(6)):
+rcond
+v
+=
+zv −W (v)
+b,↑bq,
+scond
+v,q
+=
+QFP8(W (v)
+s,↓rcond
+v
+) = W (v)
+s,↓rcond
+v
+−δcond
+s
+, reconstructed as ˆzcond
+v
+= W (v)
+b,↑bq + W (v)
+s,↑scond
+v,q .
+Then the exact reconstruction errors satisfy:
+zv −ˆzunc
+v
+= (I −P (v)
+s
+)runc
+v
++ W (v)
+b,↑δb + W (v)
+s,↑δunc
+s
+,
+(10)
+zv −ˆzcond
+v
+= (I −P (v)
+s
+)runc
+v
++ (I −P (v)
+s
+)W (v)
+b,↑δb + W (v)
+s,↑δcond
+s
+.
+(11)
+In particular, up to the secondary stage quantization term, quantization conditioning strictly cancels the component
+P (v)
+s
+W (v)
+b,↑δb of base FP8 error lying inside Sv, reducing base-quantization squared distortion deterministically for every
+token by
+∥W (v)
+b,↑δb∥2
+2 −∥(I −P (v)
+s
+)W (v)
+b,↑δb∥2
+2 = ∥P (v)
+s
+W (v)
+b,↑δb∥2
+2 ≥0.
+(12)
+Proof. Substituting bq = b −δb and sunc
+v,q = W (v)
+s,↓runc
+v
+−δunc
+s
+directly yields Equation (10). For GALA’s conditioned
+encoding, rcond
+v
+= zv −W (v)
+b,↑(b −δb) = runc
+v
++ W (v)
+b,↑δb, so zv −ˆzcond
+v
+= (I −P (v)
+s
+)(runc
+v
++ W (v)
+b,↑δb) + W (v)
+s,↑δcond
+s
+,
+giving Equation (11). Orthogonality of P (v)
+s
+and I −P (v)
+s
+gives Equation (12).
+Scope of Error Cancellation.
+At truncated-SVD initialization for visit v0, col(W (0)
+s,↑) is orthogonal to col(W (0)
+b,↑), so
+P (0)
+s
+W (0)
+b,↑δb = 0 initially. For downstream visits v1–v7 (and for all visits after joint end-to-end FP8-QAT), col(W (v)
+b,↑) and
+col(W (v)
+s,↑) are non-orthogonal, enabling nonzero cancellation. Because 3-bit-mantissa FP8-E4M3 noise (∼0.1% relative
+energy) is smaller than rank-truncation error (∼5%–8% relative energy), the primary benefit of quantization conditioning
+during QAT is eliminating train-inference scale mismatch across coupled base and residual streams rather than dominating
+truncation error.
+A.3. Exact Linear Absorption and Decoding Complexity Analysis
+Proposition A.3 (Exact Linear Matrix Absorption in Latent Space). Partition the visit-v decoders into head-wise key and
+value blocks W (v)
+b,↑= [W (v,1)
+b,K ; . . . ; W (v,Hkv)
+b,K
+; W (v,1)
+b,V
+; . . . ; W (v,Hkv)
+b,V
+] and analogously for W (v)
+s,↑, where W (v,h)
+b,K , W (v,h)
+b,V
+∈
+RD×db and W (v,h)
+s,K , W (v,h)
+s,V
+∈RD×ds. For any query head q(g)
+v,t ∈RD assigned to KV head h = π(g) in an attention
+layer with position-independent key-value projections, both attention logits and head outputs compute identically without
+materializing ˆk(h)
+v,j or ˆv(h)
+v,j :
+(q(g)
+v,t)⊤ˆk(h)
+v,j
+√
+D
+=
+1
+√
+D
+h (q(g)
+v,t)⊤W (v,h)
+b,K
+
+bq,j +
+ (q(g)
+v,t)⊤W (v,h)
+s,K
+
+sv,q,j
+i
+,
+(13)
+o(g)
+v,t =
+t
+X
+j=1
+p(g)
+t,j ˆv(h)
+v,j = W (v,h)
+b,V
+
+t
+X
+j=1
+p(g)
+t,j bq,j
+
++ W (v,h)
+s,V
+
+t
+X
+j=1
+p(g)
+t,j sv,q,j
+
+,
+(14)
+where p(g)
+t,j = softmaxj(a(g)
+t,j + B(g)
+t,j ) incorporates any additive relative attention bias B(g)
+t,j .
+Proof. Substituting ˆk(h)
+v,j = W (v,h)
+b,K bq,j + W (v,h)
+s,K sv,q,j and ˆv(h)
+v,j = W (v,h)
+b,V
+bq,j + W (v,h)
+s,V
+sv,q,j and applying linearity and
+associativity yields Equations (13)–(14).
+Decoding Memory-Bandwidth vs. FLOP Complexity.
+Consider single-token autoregressive decoding at context length
+T across all V =8 visits on Inkling-2-Mini (Hq=24, Hkv=8, D=128).
+• Uncompressed FP8 GQA: Reads V · 2HkvD = 16,384 B/tok of main-model KV payload from HBM (plus 2,048 B
+for the auxiliary head, total 18.00 KiB/tok) and performs 2V Hq · (2D)T = 98,304 T attention MAC FLOPs.
+12
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+• GALA Absorbed Decoding: Reads bq once per visit (or caches bq in L2/shared memory across visits) and reads
+sv,q per visit. Total stored KV footprint drops 8.0× from 18.00 to 2.25 KiB/tok (at T=220 tokens, 18.0 GiB drops to
+2.25 GiB, well below the 18.21 GiB weight footprint). Absorbed attention widens each query head’s inner product from
+D=128 to db + ds = 704 (5.5× more attention FLOPs per head, or 2V Hq · 2(db + ds)T = 540,672 T FLOPs), plus
+a T-independent projection cost of 2HqD(db + ds) per visit. Consequently, per-token arithmetic intensity rises sharply
+from ≈6 FLOP/byte (uncompressed: 98,304/16,384) to ≈235 FLOP/byte (absorbed: 540,672/2,304, assuming bq
+reuse), placing absorbed decoding near modern accelerator compute-bandwidth ridge points (200–300 FLOP/byte).
+Thus, while GALA unconditionally yields an 8.0× KV capacity gain, whether absorbed decoding outperforms block-
+wise materialized decoding (D=128) in wall-clock latency depends on batch size and hardware ridge point and requires
+direct kernel benchmarking.
+Table 5. Closed-form parameter, payload, and subspace comparison across KV compression schemes. Formulas assume V =8
+full-attention visits of width dkv=2048 across 4 physical full layers (2 inside the 3-pass loop). Auxiliary MTP head uses dc bytes for
+Per-Layer MLA (9dc total) and an independent 256 B projection for Loop-Local and GALA. Payload excludes ≈18 B/tok FP16 dynamic
+scale metadata (< 0.8%).
+Architecture
+Projection Params Formula
+Params (M)
+Main B/Visit
+Subspace Span (db+ds)
+FP8 KV (KiB/t)
+Base (BF16 / FP8)
+0
+0.00
+4,096 / 2,048
+2,048
+36.00 / 18.00
+Per-Layer MLA (dc=512)
+2V dkvdc
+16.78
+512
+512
+4.50
+Per-Layer MLA (dc=384)
+2V dkvdc
+12.58
+384
+384
+3.38
+Loop-Local (512+128)∗
+(4db + 8db + 12ds) dkv
+15.73
+352
+640†
+3.00
+GALA (512+192)
+ (V +1)db + 2V ds
+
+dkv
+15.73
+256
+704
+2.25
+∗Loop-Local uses 4 physical base encoders, 8 visit-specific base decoders, and 6 loop-delta encoder/decoder pairs (12db + 12ds = 7,680
+columns ×2,048 = 15.73M). †Non-looped visits (v0, v7) span 512; looped visits (v1–v6) span 512 + 128 = 640.
+B. Complete Per-Visit Cross-Visit Spectral Probe
+Table 6 reports the complete zero-step calibration probe across all 8 full-attention visits (fit on 16 × 1,024 tokens, evaluated
+on 4 × 1,024 held-out tokens, zero gradient steps). We report both overall (v0–v7) and strictly downstream (v1–v7) means
+so that the strong v0 fidelity (0.1141 RMSE, 97.21% R2) is clearly distinguished from downstream visits (0.2476 mean
+RMSE, 79.8% mean R2).
+Table 6. Complete per-visit zero-step relative reconstruction RMSE and GALA global base R2. Visit indices follow Equation (1).
+Lower RMSE and higher R2 are better.
+Visit
+Layer (Loop Pass)
+MLA 4.0×
+MLA 5.3×
+Loop 6.0×
+GALA 8.0×
+GALA Global
+Rel. RMSE ↓
+Rel. RMSE ↓
+Rel. RMSE ↓
+Rel. RMSE ↓
+Base R2 (%) ↑
+v0
+Layer 5 (pre-loop)
+0.1672
+0.2172
+0.1672
+0.1141
+97.21
+v1
+Layer 11 (pass 0)
+0.1888
+0.2365
+0.1519
+0.2516
+80.65
+v2
+Layer 17 (pass 0)
+0.1597
+0.2027
+0.1277
+0.2140
+83.26
+v3
+Layer 11 (pass 1)
+0.1956
+0.2421
+0.2868
+0.2726
+74.90
+v4
+Layer 17 (pass 1)
+0.1671
+0.2088
+0.2198
+0.2258
+80.64
+v5
+Layer 11 (pass 2)
+0.1941
+0.2394
+0.2996
+0.2694
+75.13
+v6
+Layer 17 (pass 2)
+0.1686
+0.2109
+0.2388
+0.2197
+83.01
+v7
+Layer 23 (post-loop)
+0.2392
+0.2949
+0.2392
+0.2804
+80.95
+Downstream mean (v1–v7)
+0.1876
+0.2336
+0.2234
+0.2476
+79.8% avg
+Overall mean / max (v0–v7)
+0.1850 / 0.2392
+0.2316 / 0.2949
+0.2164 / 0.2996
+0.2309 / 0.2804
+82.0% avg
+Zero-step KL vs. Base
+0.01369
+0.02020
+0.01736
+0.01964
+–
+C. Training Objectives, Hyperparameters, and Evaluation Details
+C.1. Chunked Full-Vocabulary Forward KL and Forward-KL-Anchored Post-Training
+Because the backbone uses a large vocabulary (|Vtok| ≈201K), materializing full student and teacher logit tensors across a
+32K sequence requires > 25 GiB per microbatch. We compute the exact full-vocabulary forward KL divergence in chunked
+blocks of Bc = 1024 token positions from final hidden states h(T )
+t
+(teacher, uncompressed forward pass with adapters
+13
+
+
+GALA: Global Amortized Latent Attention for KV Cache Compression
+disabled) and h(S)
+t
+(student, GALA + LoRA active) sharing the identical frozen output head Wlm:
+Ldistill(θ) = 1
+T
+T
+X
+t=1
+DKL(pT (· | x<t) ∥pθ(· | x<t)) + βce LCE(θ) + βmse
+1
+V T
+V −1
+X
+v=0
+T
+X
+t=1
+∥ˆzv,t −zv,t∥2
+2
+∥zv,t∥2
+2 + ϵ ,
+(15)
+with βce = 0.05 and βmse = 0.10 across all KL distillation stages, where pT (· | x<t) = softmax(Wlmh(T )
+t
+) and
+pθ(· | x<t) = softmax(Wlmh(S)
+t
+). Computing softmax and KL inside checkpointed chunks bounds logit memory to
+O(Bc|Vtok|), independent of sequence length T.
+During post-training on decontaminated multi-domain instruction, reasoning, code, and function-calling trajectories (strict
+13-gram and exact-ID filtering removes all overlap with evaluation benchmarks), we minimize a forward-KL-anchored
+objective relative to the uncompressed base model:
+LPT(θ) = LCE(θ; Dinst) + λKL Ex∼Danchor[DKL(pbase(· | x<t) ∥pθ(· | x<t))] ,
+(16)
+updating only the 25 BF16 GALA bottleneck matrices and rank-32 attention LoRA adapters while keeping all 176 quantized
+MoE expert tensors strictly frozen. For weight-space merging ablations (Wortsman et al., 2022), we linearly interpolate the
+trainable BF16 parameter vector θsoup = (1 −γ)θ1 + γθ2 before lossless LoRA merging.
+C.2. Training Hyperparameters and Protocol
+Table 7 lists the verified optimization schedule recorded across training runs. All runs use AdamW (β1=0.9, β2=0.95,
+cosine learning-rate decay to 10% of peak LR, gradient clipping 1.0, BF16 activations, and activation checkpointing across
+all decoder blocks).
+Table 7. Training schedule and optimization hyperparameters. Pilot Stages 1–3 are run identically for Per-Layer MLA (4.0×),
+Loop-Local (6.0×), and GALA (8.0×). Cosine decay reaches 10% of peak LR at the final step.
+Stage
+Context
+Tokens
+Steps
+Peak →End LR
+FP8-STE
+Objective
+Pilot Stage 1 (Warmup)
+8,192
+150.4M
+255
+5.0×10−4 →5.0×10−5
+Off
+Normalized KV-MSE
+Pilot Stage 2 (Distill)
+8,192
+200.5M
+340
+1.5×10−4 →1.5×10−5
+Off
+KL + 0.05 CE + 0.10 MSE
+Pilot Stage 3 (Long)
+32,768
+40.1M
+68
+8.0×10−5 →8.0×10−6
+Off
+KL + 0.05 CE + 0.10 MSE
+Scale-Up Stage 3a (QAT)
+8,192
+500.2M
+848
+8.0×10−5 →8.0×10−6
+On
+KL + 0.05 CE + 0.10 MSE
+Scale-Up Stage 3b (Long)
+32,768
+150.2M
+191
+4.0×10−5 →4.0×10−6
+On
+KL + 0.05 CE + 0.10 MSE
+Post-Training (KL)
+8,192
+Multi-domain SFT
+45–300
+5×10−6 to 10−5
+On
+CE + Forward KL Anchor (λKL)
+D. Complete Post-Training and Weight-Merging Ablation Results
+Table 8 provides the full per-benchmark breakdown underlying Figure 5. “GALA Final” applies a 45-step forward-KL-
+anchored refinement stage starting from the “KL-Anchored PT” checkpoint.
+Table 8. Full post-training and weight-merging ablation results (True FP8 KV, matched splits). All rows derive from the identical
+1.04B FP8-QAT distilled GALA (8.0×, 2.25 KiB/tok) checkpoint. Bold denotes column best (including ties).
+Variant
+6-LP
+MMLU
+GPQA
+Cyber
+SecQA
+SecB
+SecB
+GSM8K
+BFCL
+Avg
+(LP)
+Main
+Metric
+(LP)
+EN
+ZH
+(n=50)
+(n=160)
+Distilled Base (1.04B)
+80.63
+77.00
+43.30
+92.80
+99.09
+78.80
+92.80
+68.0
+59.38
+Frozen GALA BN
+80.40
+77.00
+40.62
+93.00
+98.18
+79.80
+93.80
+78.0
+70.00
+Low KL Anchor
+80.48
+77.20
+41.29
+93.00
+98.18
+79.80
+93.40
+78.0
+70.63
+Gentle LR + KL
+80.70
+76.80
+42.41
+93.60
+98.18
+80.40
+92.80
+80.0
+73.75
+KL-Anchored PT
+81.05
+76.40
+43.30
+93.40
+98.18
+80.80
+94.20
+72.0
+73.75
+Weight-Space Soup
+80.65
+77.00
+41.74
+93.20
+98.18
+80.40
+93.40
+84.0
+75.00
+Balanced Soup
+80.94
+77.00
+43.08
+94.00
+98.18
+80.40
+93.00
+60.0
+81.25
+Unfrozen-BN Soup
+80.92
+77.80
+41.74
+93.60
+98.18
+81.60
+92.60
+64.0
+79.37
+GALA Final (8.0×)
+80.98
+77.60
+43.30
+93.40
+98.18
+80.20
+93.20
+66.0
+84.38
+GALA + BF16 Router
+80.53
+77.80
+42.19
+93.00
+98.18
+80.40
+91.60
+80.0
+78.12
+14

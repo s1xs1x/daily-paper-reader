@@ -1,0 +1,1410 @@
+PTMO: Enable Neural Network for Elastic
+Matryoshka Inference at Low-Cost
+Tianyi Chen, Christina Huang, Jiachen Sun, Anil Ramakrishna, Daqi Sun, Kevin
+Huang, Zhou Fang, Baekjin Kim, Mingfu Liang, Feng Qi, Zaiwei Zhang, Yanhui Guo,
+Dian Yu, Yufei Li, Yavuz Yetim, Gaoxiang Liu, Jean-Pascal Billaud, Sandeep Pandey,
+Frank Shyu, Xi Liu, Luke Simon
+Meta AI
+Elastic Matryoshka inference allows a single deep neural network to activate subnetworks of dif-
+ferent widths in a nested manner to accommodate varying serving budgets. However, constructing
+such nested networks typically requires costly specialized training. We introduce Post-Training Ma-
+tryoshka Optimization (PTMO), a framework that reparameterizes pretrained neural networks into
+Matryoshka-friendly representations without additional training. PTMO comprises three dedicated
+algorithmic components: (i) identifying and partitioning the network variables into groups that admit
+function-preserving permutations or orthogonal transformations (MPIGs); (ii) applying composed
+importance-based transformation to MPIGs; and (iii) allocating heterogeneous widths across MPIGs
+via budget orchestration to construct nested subnetworks for multiple serving budgets. PTMO sup-
+ports two complementary use cases. When the resulting subnetworks have meet the desired quality
+targets, they can be used directly for nested-width inference. When further adaptation is needed,
+PTMO provides a favorable initialization to accelerate the convergence of Matryoshka-aware train-
+ing (MAT). Evaluations of convolutional networks, vision-language models, large language models,
+and diffusion language models across diverse applications, including generative recommendation, im-
+age classiﬁcation, and common-sense reasoning, demonstrate the generality and efﬁcacy of PTMO.
+Date: December 8, 2026
+1
+Introduction
+Deep neural networks (DNNs), such as large language models (LLMs) (Touvron et al., 2023; Dubey et al.,
+2024; Achiam et al., 2023), are costly to deploy, while the available serving capacity often varies with trafﬁc
+loads and devices. Static compression, e.g., structured pruning (Chen et al., 2021, 2023c; Ashkboos et al.,
+2024; Qu et al., 2025), but cannot adapt to increased serving capacity by restoring larger subnetworks to
+improve response quality. Matryoshka inference (Kusupati et al., 2022; Devvrit et al., 2024; Cai et al., 2025;
+Gemma Team, 2025) has thus emerged as a promising direction, where a single model nests subnetworks of
+different widths that can be switched on the ﬂy. Unlike sparse activation (Liu et al., 2024; Lee et al., 2024;
+Chen et al., 2026), which selects scattered neurons, Matryoshka inference stores the important neurons at the
+leading indices. Each subnetwork is a contiguous preﬁx that dense kernels execute directly, making speedup
+easier to realize and more hardware-friendly.
+However, converting a pretrained DNN into a Matryoshka model is non-trivial, since standard training does
+not force the important neurons to be stored at the leading indices. Matryoshka-aware training (MAT) (Kusu-
+arXiv:2612.05351v2  [cs.AI]  5 Dec 2026
+
+
+Matryoshka-Aware Training
+Costly and Hard to Recover
+Post-Training Matryoshka Optimization
+Eﬃcient
+Composed Operator
+Permutation Invariant
+Group Partition
+Neuron Activation
+Budget Orchestration
+Training-Free
+High-Performance
+Facilitate Convergence
+Pre-trained DNN
+Matryoshka DNN
+Figure 1 Overview of PTMO. PTMO equips with three dedicated algorithmic components. Permutation-invariant-
+group partitions the variables of DNN into groups satisfying function-preservation upon permutation or orthogonal
+transformation. Composed neuron activation determines favorable permutation and orthogonal transformation. Budget
+Orchestration determines heterogeneous budget across each group upon the knowledge distribution. PTMO can also
+facilitate the convergence of Matryoshka-aware-training and boost its performance.
+pati et al., 2022; Devvrit et al., 2024; Cai et al., 2025) is the common remedy, which jointly optimizes the
+nested subnetworks. However, MAT has apparent limitations. First, it requires a specialized training pro-
+cedure that is considerably more costly than standard training, since multiple subnetworks are optimized
+simultaneously. Second, its efﬁcacy is easily limited by the availability of the original training recipe, since
+the training of many modern models is multi-stage and sometimes even not transparent, e.g., with undis-
+closed data and hyperparameters.
+Figure 2 PTMO signiﬁcantly facilitates MAT by provid-
+ing an analytical shortcut to produce a starting point near
+the Matryoshka optima.
+To address these issues,
+we propose Post-
+Training Matryoshka Optimization (PTMO),
+which converts a pretrained DNN into a Ma-
+tryoshka model without additional training. PTMO
+contains several dedicated algorithmic designs.
+As illustrated in Figure 1, PTMO ﬁrst parti-
+tions the pretrained network into minimally
+permutation-invariant groups (MPIGs), whose
+computations are preserved under permutations
+or even orthogonal transformations. It then per-
+forms composed neuron activation (CNA)
+to reorder or rotate each MPIG, so that its im-
+portant contributions occupy their leading co-
+ordinates.
+Noticeably, CNA also extends be-
+yond the existing single-layer neuron activation
+paradigm (Chen et al., 2026) towards the com-
+posed operator regime. Finally, budget orches-
+tration allocates heterogeneous capacities across
+MPIGs to produce nested subnetworks under mul-
+tiple budgets. PTMO exactly preserves the full-width computation, requires only a small calibration set, and
+applies to CNNs and transformers in a generic manner. Moreover, PTMO can optionally serve as an initial-
+ization to substantially accelerate and boost MAT when higher quality is needed for the nested subnetworks.
+Our main contributions are summarized as follows.
+• Algorithmic Design. We propose PTMO, which partitions a pretrained DNN into MPIGs that admit
+function-preserving permutations or orthogonal transformations, constructs importance orderings and
+PCA bases for MPIGs via composed neuron activation (CNA) to place important units in the leading
+
+
+coordinates, and allocates heterogeneous widths via budget orchestration.
+• Broad Applicability in a Training-Free Manner. PTMO requires only a small calibration set,
+preserves the full-capacity computation, and applies generically to CNNs, vision transformers, large
+language models and diffusion language models. It can also serve as a favorable initialization to
+accelerate and boost MAT.
+• Numerical Experiments. Experiments over a variety of model architectures and applications such
+as image classiﬁcation, image-text retrieval, generative recommendation, and common-sense reason-
+ing well demonstrate the efﬁcacy and generality of PTMO.
+2
+Related Works
+DNN pruning removes redundant parameters or structures to reduce model size and inference cost. Struc-
+tured pruning removes entire ﬁlters, channels, or heads based on redundancy identiﬁed through sparsity
+regularization (Wen et al., 2016; Lin et al., 2019), importance ranking (Li et al., 2016; Luo et al., 2017),
+Bayesian inference (Zhou et al., 2019), or reinforcement learning (He et al., 2018). Because DNN compo-
+nents are coupled by network topology, pruning them independently can easily violate cross-layer dependen-
+cies. OTO (Chen et al., 2021, 2023c,b; Qu et al., 2025) and DepGraph (Fang et al., 2023) account for these
+dependencies and identify parameter groups that must be pruned together to keep the compressed network
+structurally valid. However, static pruning typically produces a ﬁxed-size model for a speciﬁed resource
+budget (Wen et al., 2016; Lin et al., 2019; He et al., 2018; Luo et al., 2017), which cannot recover removed
+capacity when more resources become available. In contrast, PTMO reorganizes a pretrained network into a
+family of nested preﬁx subnetworks, enabling elastic inference to adapt to varying serving capacity.
+Neuron activation can be viewed as dynamic pruning. It retains model parameters but activates an input-
+dependent subset of neurons or experts, rather than removing them permanently. Learned routing methods,
+such as sparsely gated mixture-of-experts (Shazeer et al., 2017) and Switch Transformers (Fedus et al., 2022),
+select an entire layer as an expert for each input. At the neuron level, CATS (Lee et al., 2024) applies ac-
+tivation thresholding within gated MLPs, TEAL (Liu et al., 2025) uses magnitude-based activation sparsity
+across layers, and R-Sparse (Zhang et al., 2025) incorporates rank-aware selection. WINA (Chen et al., 2026)
+additionally accounts for downstream inﬂuence and weight information. However, neuron-level gating often
+selects scattered, input-dependent indices instead of contiguous computation blocks. These unstructured in-
+dex patterns are typically not aligned with dense hardware kernels. They incur irregular memory accesses
+and indexing overhead, making practical speedups difﬁcult to realize without signiﬁcant sparse-kernel sup-
+port.
+Matryoshka DNNs construct a set of nested sub-networks, allowing a single model to serve different
+compute budgets. Unlike static pruning, they retain larger subnetworks for higher serving budgets. Unlike
+neuron-level activation, they select contiguous preﬁxes rather than scattered indices, enabling favorable ex-
+ecution with dense kernels. Matryoshka Representation Learning (MRL) (Kusupati et al., 2022) introduces
+coarse-to-ﬁne embedding preﬁxes. MatFormer (Devvrit et al., 2024) extends nesting to Transformer feed-
+forward blocks, jointly training multiple widths and combining layer-wise granularities through Matryoshka-
+Aware-Training (MAT). MatMamba (Shukla et al., 2024) nests dimensions within Mamba2 blocks for elastic
+language and vision inference. LLaMaFlex (Cai et al., 2025) supports weight-shared width and depth varia-
+tion through continued training and a learned router. Gemma 3N (Gemma Team, 2025) adopts MatFormer-
+style nesting in deployed open-weight models. MatMLA (Anonymous Authors, n.d.) further nests attention-
+head budgets within multi-head latent attention while retaining a shared, ﬁxed-format latent KV cache. How-
+
+
+Algorithm 1 Outline of PTMO.
+1: Input. Pretrained model M, calibration set D, and Matryoshka conﬁguration C.
+2: MPIG partition. Identify groups G and their admissible permutation and orthogonal transformation
+families in the pretrained model M.
+3: Composed neuron activation. Compute importance-informed permutations and orthogonal bases
+using D and composed .
+4: Budget orchestration. Assign nested, heterogeneous group widths under C.
+5: Output. Reparameterized Matryoshka model M∗with nested serving proﬁles.
+ever, these approaches typically require specialized training to learn useful nested subnetworks, introducing
+additional optimization cost and dependence on suitable training data and recipes. Jointly optimizing mul-
+tiple widths can also complicate convergence. These requirements make low-cost conversion of existing
+pretrained DNNs challenging. PTMO addresses this conversion problem by reorganizing pretrained parame-
+ters into nested preﬁxes through function-preserving MPIG transformations, calibration-based ordering, and
+heterogeneous budget allocation, without additional training.
+Difference of PTMO from the existing regimes comes from the following perspectives. First, PTMO
+introduces permutation-invariant dependency, which groups the neurons that are computationally invariant
+upon permutation, fundamentally different from the pruning dependency in (Chen et al., 2023c) and the
+rotation preservation in the embedding residual path of transformer in (Ashkboos et al., 2024). Second,
+rather than a single-layer-wise neuron activation, PTMO introduces composed neuron activation, which
+gates the neurons in a structured manner within permutational invariant groups. Third, PTMO considerably
+accelerates Matryoshka-aware-training upon a favorable initialization, which was not revealed in the past.
+3
+Overview
+As outlined in Algorithm 1, PTMO converts a pretrained model M into a Matryoshka-friendly model in
+three stages. First, MPIGs partitioning structurally groups the variables x of M into minimal permutation-
+invariant groups (MPIGs) G, whose computations are preserved under permutation or even orthogonal trans-
+formations. Second, composed neuron activation uses a calibration set D to construct permutations or
+orthogonal bases that place important contributions of G in leading coordinates. Third, budget orchestra-
+tion assigns heterogeneous retained widths to the groups G according to the target Matryoshka conﬁguration
+C, producing nested subnetworks for different serving budgets. The transformed full-width model preserves
+the original computation, while reduced-width models retain the corresponding preﬁxes. Matryoshka-aware
+training (MAT) can optionally reﬁne the converted model when further recovery is needed.
+4
+Permutation-Invariant Groups
+Given a pretrained DNN M, its weights typically do not follow a Matryoshka structure, i.e., the important
+neurons are not stored at the leading indices. A potential remedy is to permute the neurons in each layer
+so that the important ones appear in preﬁx order. However, due to the complex topological structures of
+DNNs and the distinct roles of their operators, directly permuting each layer independently typically causes
+a signiﬁcant computational shift and fails to preserve the functionality of the DNN. To address this issue, we
+introduce the concept of (minimally) permutation-invariant groups-(M)PIGs, which characterize groups of
+neurons that need to be permuted together due to the cross-layer dependencies in DNNs.
+
+
+Deﬁnition 4.1. Given a DNN M, a group of variables g is called a permutation-invariant group (PIG) if and
+only if, there exists one permutation P such that applying P to g preserve the functionality of M, i.e.,
+M([w]I/g,P([w]g)) = M(w),
+(1)
+where I denotes the index set of all variables in M. A PIG that cannot be decomposed into multiple PIGs is
+called a minimally permutation-invariant group (MPIG).
+MPIGs widely exist in modern DNNs. In the following, we detail how MPIGs are formed in convolutional
+neural networks (CNNs) and transformers, including modern LLMs.
+4.1
+MPIG in CNN
+Sequential Operator. At the lth layer, consider a common Conv-BatchNorm-ReLU-Conv chain
+T l
+O = ReLU(BN(Kl ⊗T l
+I + bl)),
+T l+1
+O
+= Kl+1 ⊗T l
+O + bl+1,
+(2)
+where ⊗denotes convolution, TI is the input tensor, and K is the 4-d kernel tensor in RCl
+out×Cl
+in×k×k with
+kernel size k ∈Z+. We have the perspective that this structure serves as permutation-invariant. In particular,
+given one channel-wise permutation P, the following reindexing preserves the function of Equation 2,
+T l+1
+O
+= P(Kl+1;in) ⊗ReLU(BN(P(Kl;out) ⊗T l
+I + P(bl)))
++ P(bl+1),
+(3)
+where the permutation P reorders
+P(Kl;out) →Kl[P(Cl
+out),∶,∶,∶],
+P(Kl+1;in) →Kl+1[∶,P(Cl+1
+in ),∶,∶].
+(4)
+Permutation P also re-indexes bias terms b including the afﬁne parameters and running statistic in Batch-
+Norm together upon the same order (as shown in Figure 3). Such permutation does not alter output and
+preserve computation of the full DNN.
+Figure 3 A CNN MPIG: output ﬁlters, channel-wise normalization parameters and statistics, and downstream input-
+channel slices follow a consistent channel permutation.
+Residual Connection. The output channels of the residual connected convolutions need to be permuted
+together, since an element-wise addition requires their channels to be aligned. Consequently, the MPIG
+
+
+consists of the corresponding kernels of all convolutions feeding into the summation, together with the
+input channels of the subsequent convolution that consumes the summed output. Permuting any of them
+independently would misalign the summed features and alter the DNN functionality.
+4.2
+MPIG in MLP of Transformer
+Figure 4
+A SwiGLU MLP MPIG: matching gate/up
+rows and down-projection columns must be permuted to-
+gether to preserve composed computation.
+Consider a SwiGLU MLP, which is widely used in
+transformers. Its output are computed by
+xout = Wdown SiLU(Wgatexin) ⊙(Wupxin).
+(5)
+Let P permute the neurons in a 2D matrix row-
+wisely. Then P ⊺permutes its columns. We have
+that
+xout = WdownP ⊺SiLU(PWgatexin) ⊙(PWupxin).
+(6)
+Thus an intermediate-neuron MPIG couples the
+rows of Wgate and Wup with the columns of Wdown
+(Figure 4).
+Permuting only one of the two input
+branches generally breaks their element-wise corre-
+spondence.
+Corresponding biases, if present, are
+permuted with the same neuron index.
+4.3
+MPIG in Self-Attention of Transformer
+Consider a multi-head self-attention layer with H heads of dimension dh. For the hth head, the query, key,
+and value of the tth token are q(h)
+t
+= W (h)
+Q xt, k(h)
+t
+= W (h)
+K xt, and v(h)
+t
+= W (h)
+V
+xt, where W (h)
+Q ,W (h)
+K ,W (h)
+V
+∈
+Rdh×d are the row blocks of WQ,WK,WV for the hth head. The output of the tth token is
+xout,t =
+H
+∑
+h=1
+W (h)
+O
+∑
+t′ a(h)
+tt′ v(h)
+t′ , a(h)
+tt′ = softmaxt′(q(h)⊺
+t
+k(h)
+t′
+√dh
+),
+(7)
+where W (h)
+O
+is the column block of WO for the hth head.
+Query and Key. Let P ∈Rdh×dh permute rows of W (h)
+Q
+and W (h)
+K
+simultaneously. Since the permutaton
+matrix satisﬁes P ⊺P = I, we have
+(PW (h)
+Q xt)⊺(PW (h)
+K xt′) = q(h)⊺
+t
+k(h)
+t′ ,
+(8)
+so the attention scores are preserved. Thus an MPIG couples the matching rows of W (h)
+Q
+and W (h)
+K , while
+permuting only one of them breaks their inner-product correspondence.
+Such a permutation must stay within a head, since moving a dimension across heads changes the softmax
+normalization. For grouped-query attention (GQA), where one key head is shared by several query heads,
+the MPIG further includes the matching rows of all query heads in the group. Moreover, rotary position
+embedding (RoPE), widely used in modern LLMs, rotates each pair of query/key dimensions with an index-
+dependent frequency, so the minimal unit becomes a complete rotary pair, which must be permuted together
+with its frequency to preserve the positional encoding.
+
+
+Figure 5 A self-attention MPIG: Q/K/V head blocks share one head permutation, while the corresponding input
+blocks of the output projection are counter-permuted.
+Value and Output. The value and output projections are coupled through W (h)
+O . Let P permute the rows
+of W (h)
+V
+. Then P ⊺permutes the columns of W (h)
+O . We have that
+W (h)
+O P ⊺∑
+t′ a(h)
+tt′ PW (h)
+V
+xt′ = W (h)
+O
+∑
+t′ a(h)
+tt′ v(h)
+t′ ,
+(9)
+where the attention weights a(h)
+tt′
+are unaffected since they do not depend on the value. Thus an MPIG
+couples the rows of W (h)
+V
+with the columns of W (h)
+O , and the corresponding biases, if present, are permuted
+with the same index. More importantly, the above equality only requires P ⊺P = I, and the value and
+output projections involve no element-wise nonlinearity in between. Hence, the permutation can be further
+generalized to any orthogonal matrix R ∈Rdh×dh, i.e., W (h)
+V
+→RW (h)
+V
+and W (h)
+O
+→W (h)
+O R⊺, which
+makes the value and output projections orthogonal-invariant beyond permutation-invariant. Since every
+permutation matrix is orthogonal, orthogonal-invariance strictly generalizes permutation-invariance, offering
+more ﬂexibility to transform the DNN while preserving its functionality.
+5
+Composed Neuron Activation
+The MPIGs identiﬁed in Section 4 determine which groups of neurons can be transformed together. How-
+ever, which permutation or orthogonal transformation should be selected for each MPIG remains unanswered.
+We address this selection through composed neuron activation (CNA), which is inspired by, yet non-
+trivially extends beyond, the weight-informed neuron activation principle of WINA (Chen et al., 2026). Note
+
+
+that CNA determines the optimal permutation and orthogonal transformation at the level of composed op-
+erators, whereas existing neuron activation methods primarily focus on a single layer, leading to different
+outcomes.
+Target Objective of CNA. For an MPIG, let f(x) denote the output of its composed operators upon an
+input x from a small calibration set D. Let T denote the admissible transformations, i.e., permutations P
+for a permutation-invariant MPIG and orthogonal transformations R for an orthogonal-invariant MPIG such
+as the V/O path in Section 4.3. Since T preserves the full-width computation, i.e., f(x;P or R) = f(x),
+CNA selects the transformation that minimizes the truncation-induced deviation over the target widths C in
+Algorithm 1:
+P ∗or R∗= argmin
+T∈Tg
+∑
+c∈C
+Ex∼D[∥f(x) −f(c)(x;P or R)∥
+2
+2],
+(10)
+where f(c)(⋅;⋅) refers to activating the leading c units after permutation or orthogonal transformation. The
+form of T determines how (10) is solved. In particular, permutation invariance reduces it to an importance
+ordering (Section 5.1), while orthogonal V/O invariance admits a PCA basis (Section 5.3) for a smaller
+deviation. Next, we describe how CNA operates over the MPIGs of CNNs and transformers.
+5.1
+CNA in CNN
+Consider the Conv-BatchNorm-ReLU-Conv chain in (2), whose MPIG couples the output channels
+of Kl, the BatchNorm channels, and the input channels of Kl+1. Let [T l
+O]i denote the ith channel of the
+intermediate activation. Since the convolution is linear in its input channels, the output of the composed
+operators decomposes additively over the channels of the MPIG,
+T l+1
+O
+=
+Cl
+out
+∑
+i=1
+Kl+1[∶,i, ∶,∶] ⊗[T l
+O]i + bl+1.
+(11)
+Given a permutation P, activating the leading c channels yields ∑c
+k=1 Kl+1[∶,P(k),∶,∶]⊗[T l
+O]P(k) +bl+1, so
+the truncation-induced deviation only involves the deactivated channels, i.e.,
+f(x) −f(c)(x;P) =
+Cl
+out
+∑
+k=c+1
+Kl+1[∶,P(k),∶,∶] ⊗[T l
+O]P(k).
+(12)
+Directly minimizing (10) is combinatorial, as different channels may interact. A tractable surrogate follows
+from the triangle inequality,
+Ex∼D[∥f(x) −f(c)(x;P)∥F ] ≤
+Cl
+out
+∑
+k=c+1
+sP(k),
+(13)
+where the composed score of the ith channel is
+si = Ex∼D[∥Kl+1[∶,i, ∶,∶] ⊗[T l
+O]i∥F ].
+(14)
+For every c ∈C, the right-hand side is minimized by retaining the c channels with the largest scores. There-
+fore, a single descending ordering P ∗= argsort↓(s) simultaneously yields the optimal preﬁx under this
+bound for all target widths, which naturally forms the nested Matryoshka structure. P ∗is then applied to all
+coupled kernels, biases, and BatchNorm parameters and statistics as in Section 4.1.
+
+
+5.2
+CNA in MLP of Transformer
+For the SwiGLU MLP in Section 4.2, the MPIG couples the rows of Wgate and Wup with the columns of
+Wdown. Similar to the CNN case, the output decomposes additively over the intermediate neurons, i.e.,
+xout = ∑
+i
+Wdown[∶,i][SiLU(Wgatexin) ⊙(Wupxin)]i,
+(15)
+Given a permutation P, the truncation-induced deviation only involves the deactivated neurons,
+f(xin) −f(c)(xin;P)
+= ∑
+k>c
+Wdown[∶,P(k)][SiLU(Wgatexin) ⊙(Wupxin)]P(k).
+(16)
+Following the triangle-inequality surrogate in Equation 13, the composed score of the ith neuron is
+si = Exin∼D[∣[SiLU(Wgatexin) ⊙(Wupxin)]i∣]∥Wdown[∶,i]∥2.
+(17)
+The ordering P ∗= argsort↓(s) is jointly applied to the rows of Wgate and Wup and the columns of Wdown.
+5.3
+CNA in Self-Attention of Transformer
+We follow the notation in Section 4.3 and consider the Q/K and V/O MPIGs of the hth head, respectively.
+Query and Key. Similar to the MLP case, the attention logit between tokens t and t′ decomposes additively
+over the units of the Q/K MPIG, i.e.,
+q(h)⊺
+t
+k(h)
+t′
+= ∑
+i
+[q(h)
+t
+]
+⊺
+i [k(h)
+t′ ]i.
+(18)
+Given a permutation P, the logit deviation only involves the deactivated units. Following the triangle-
+inequality surrogate in Equation 13, the composed score of the ith unit is
+si = Ex∼D[∣[q(h)
+t
+]
+⊺
+i [k(h)
+t′ ]i∣],
+(19)
+where the expectation is taken over all attended token pairs (t,t′) of the calibration set. For GQA, the scores
+are further accumulated over all query heads sharing the same key head. The ordering P ∗= argsort↓(s) is
+applied jointly to the rows of W (h)
+Q
+and W (h)
+K , together with the RoPE if present.
+Value and Output. Unlike the above permutation-invariant MPIGs, the V/O MPIG is also orthogonal-
+invariant. Therefore, CNA is no longer restricted to reordering the original units, but can construct new
+directions before ordering them. Consider the calibration second-moment matrix of the attention-weighted
+value entering W (h)
+O
+and its eigendecomposition
+Σ(h) = Ex∼D[(∑
+t′ a(h)
+tt′ v(h)
+t′ )(∑
+t′ a(h)
+tt′ v(h)
+t′ )
+⊺
+] = UΛU ⊺,
+(20)
+where U = [u1,..., ud] and Λ = diag(λ1,...,λd) represent the eigenvectors and eigenvalues, respectively.
+The PCA basis R = U ⊺minimizes the reconstruction error of the attention-weighted value simultaneously,
+and its units are uncorrelated with second moments λi. Hence, the truncation-induced deviation in Equa-
+tion 10 becomes exact rather than a surrogate,
+Ex∼D[∥f(x) −f(c)(x;PU ⊺)∥2
+2] = ∑
+k>c
+sP(k),
+(21)
+
+
+where the composed score of the ith unit is
+si = λi∥W (h)
+O ui∥
+2
+2.
+(22)
+Therefore, P ∗= argsort↓(s), yielding R∗= P ∗U ⊺, which is absorbed as W (h)
+V
+→R∗W (h)
+V
+and W (h)
+O
+→
+W (h)
+O R∗⊺to avoid introducing addition weighting parameters. This advantage is better than a similar yet
+distinct orthogonal transformation in SliceGPT (Ashkboos et al., 2024) where extra compute and space are
+required to the unabsorbed rotation matrices.
+6
+Budget Orchestration
+CNA places the important units of each MPIG in its leading coordinates, but it does not determine how many
+units each MPIG should retain under a target budget. A naive choice is to truncate all MPIGs uniformly
+with the same ratio. However, the knowledge of a pretrained DNN is distributed unevenly (Chen et al.,
+2023a). MPIGs at different layers and of different types exhibit distinct importance and knowledge density. A
+uniform truncation therefore removes knowledge-dense units as aggressively as redundant ones, and typically
+causes a signiﬁcant performance drop. We hence allocate heterogeneous widths across MPIGs.
+Heterogeneous Budget Orchestration. Given a target budget C, budget orchestration (BO) determines
+the retained width of every MPIG, such that the reduced model satisﬁes the budget with the least performance
+degradation on the calibration set D. Since searching over all width combinations is intractable, we follow
+the greedy allocation adopted in TEAL and WINA (Chen et al., 2026; Liu et al., 2024). Starting from the
+full model, each step shrinks the MPIG whose reduction causes the smallest degradation. The procedure
+terminates once the budget is satisﬁed. Since every step only shrinks one MPIG, the conﬁgurations along the
+single greedy trajectory are naturally nested to meet the Matryoshka DNN property.
+Hardware Awareness. The budget orchestration can be further tailored to the target hardware. In partic-
+ular, the cost can be measured as FLOPs, memory footprint, or latency proﬁled on the target device, and the
+retained widths can be restricted to hardware-friendly granularities, e.g., multiples of the tile size of matrix-
+multiplication kernels, or complete heads and GQA groups for attention kernels. As a result, every reduction
+step translates into an actual speedup on the target hardware rather than a merely theoretical saving.
+7
+Facilitating Matryoshka-Aware Training
+Matryoshka-aware training (MAT) after PTMO is optional. If the subnetworks M∗produced by PTMO
+already meet the target quality, no additional MAT is required. Otherwise, M∗serves as a stronger initial-
+ization for MAT than the original DNN M. Since M∗preserves the computation and places the important
+units in the leading coordinates, MAT starts from a much higher quality and converges faster, thus reaching
+the same quality with considerably less training cost (Figure 2). In contrast, conventional MAT starting from
+the pretrained model is often costly and difﬁcult to reproduce when its training recipe is not fully disclosed.
+8
+Numerical Experiments
+We evaluate PTMO on CNN-based image classiﬁcation, diffusion-based generative recommendation (Zhang
+et al., 2026), vision-language evaluation, and large language models (in Appendix). The experiments exam-
+ine (i) the subnetwork quality retained by PTMO at varying budgets, (ii) the contribution of each algorithmic
+component, and (iii) PTMO could provide a favorable initialization to accelerate MAT convergence. The
+
+
+other baselines we compare are the Native Matryoshka which directly activates the neurons of leading in-
+dices and the standard Matryoshka-aware-training (Devvrit et al., 2024).
+8.1
+CNN for Image Classiﬁcation
+We evaluate VGG16-BN (Simonyan and Zisserman, 2014) on CIFAR-10 (Krizhevsky and Hinton, 2009) and
+ResNet18 and ResNet50 (He et al., 2016) on ImageNet (Deng et al., 2009), using the full evaluation sets of
+10,000 and 50,000 images, respectively. Calibration uses 2,048 training images.
+Table 1 PTMO on CNN for image classiﬁcation.
+Budget
+Matryoshka Variant
+VGG16-BN CIFAR-10
+ResNet18 ImageNet
+ResNet50 ImageNet
+100%
+Dense (original BN)
+93.37
+69.76
+80.85
+90%
+Native Matryoshka
+90.72
+58.78
+71.68
++ MPIGs
+91.05
+59.96
+72.10
++ MPIGs + CNA
+92.60
+63.41
+75.62
++ MPIGs + CNA + BO
+92.43
+66.88
+78.83
+75%
+Native Matryoshka
+81.81
+33.80
+42.10
++ MPIGs
+88.00
+34.78
+46.47
++ MPIGs + CNA
+91.61
+46.15
+66.46
++ MPIGs + CNA + BO
+92.28
+55.74
+74.93
+50%
+Native Matryoshka
+66.22
+2.10
+2.02
++ MPIGs
+78.31
+2.52
+1.88
++ MPIGs + CNA
+83.38
+8.81
+26.61
++ MPIGs + CNA + BO
+91.25
+12.50
+42.10
+25%
+Native Matryoshka
+35.32
+0.17
+0.16
++ MPIGs
+46.17
+0.16
+0.22
++ MPIGs + CNA
+60.16
+0.47
+1.06
++ MPIGs + CNA + BO
+72.43
+0.22
+1.52
+Table 1 highlights the complementary roles of the three designs in PTMO. First, MPIGs provide the structural
+basis for preﬁx construction, coupling operators that must be transformed together to enable reparameteri-
+zation without changing computation. However, the MPIG-aware variant only partially recovers the loss
+of Native Matryoshka, showing that structural consistency needs to be complemented by importance-aware
+ordering. Second, CNA makes these preﬁxes more informative. Under uniform allocation at 75% compute
+density, CNA improves ResNet50 from 46.47% to 66.46%, a 19.99% gain. This supports the design of
+ranking MPIGs by their composed downstream contributions rather than retaining an uninformed ordering.
+Third, budget orchestration further improves the use of a ﬁxed budget. The corresponding ResNet50 reaches
+74.926%, another 8.47% above CNA with uniform allocation. Together, the reported PTMO combo out-
+performs the Native Matryoshka transformation at every evaluated compute budget, and validates the design
+choice of each PTMO component with signiﬁcant performance lift.
+8.2
+Vision Language Model
+We then evaluate PTMO on PE-Core-G (Cho et al., 2025) using ImageNet Top-1 accuracy and bidirectional
+image-text retrieval on COCO (Lin et al., 2014). T2I and I2T R@1 denote text-to-image and image-to-text
+recall at rank 1, respectively. We compares the dense model at different compute budgets, reporting the
+
+
+retained fractions of MLP, Q/K, and V/O components. We also measure inference latency on an NVIDIA
+A100 40GB GPU to assess whether nominal compute reduction translates into acceleration.
+Table 2 PTMO for PE-Core-G on image classiﬁcation, image-text retrieval and A100 40GB latency on B8x448.
+Budget
+MLP kept
+QK kept
+VO kept
+ImageNet
+Top-1 (%)
+COCO
+T2I R@1 (%)
+COCO
+I2T R@1 (%)
+Latency (ms)
+100%
+–
+–
+–
+85.39
+58.10
+75.52
+311
+90%
+86.60
+100.00
+99.79
+85.39
+58.11
+75.56
+287
+75%
+69.10
+100.00
+84.27
+80.15
+55.99
+72.30
+268
+50%
+45.50
+83.08
+42.92
+25.99
+32.67
+29.68
+214
+25%
+19.70
+58.92
+21.98
+0.25
+0.17
+0.04
+151
+Table 2 shows that at a 90% budget, PTMO matches the dense baseline in ImageNet Top-1 accuracy and
+slightly exceeds it in both COCO retrieval metrics with three scores as 85.39%, 58.11%, and 75.56%, re-
+spectively, versus 85.39%, 58.10%, and 75.52% for the dense model. Even at a 75% budget, performance
+remains broadly comparable, where the scores are 80.15%, 55.99%, and 72.30%, retaining 93.86%, 96.37%,
+and 95.74% of their respective dense-model scores. These results further highlight PTMO’s ability to effec-
+tively convert a pretrained DNN into Matryoshka subnetworks that largely maintain the base model’s quality
+and sometimes even surpass it.
+8.3
+DLM for Generative Recommendation
+We next evaluate PTMO on diffusion-based generative recommendation using representative Diffusion-
+GR2 (Zhang et al., 2026) on the Amazon Beauty dataset (McAuley et al., 2015). The task is to rerank
+candidate items using a diffusion language model (DLM). Table 3 reports recall at ranks 1 and 3 (Recall@1
+and Recall@3) and normalized discounted cumulative gain at rank 3 (NDCG@3). At matched budgets of
+90%, 75%, and 50%, we compare Native Matryoshka with variants incorporating MPIGs, CNA, and BO to
+examine their contributions.
+Table 3 further demonstrates the complementary roles of MPIG, CNA, and BO in preserving model qual-
+ity. MPIG-aware conversion recovers much of the dense performance at 90% budget. But this advantage
+largely vanishes as the budget shrinks, indicating that structural consistency alone does not identify infor-
+mative preﬁxes. At 75%, CNA increases NDCG@3 from 0.2335 to 0.3202, a 37.13% relative gain, sup-
+porting contribution-based ordering within groups. Adding BO further raises NDCG@3 to 0.4318, another
+34.85% relative improvement, consistent with allocating more capacity to sensitive groups rather than trun-
+cating them uniformly. This distinction becomes particularly pronounced at 50%. Their combination retains
+97.48% of dense Recall@3 and 96.67% of dense NDCG@3, while improving NDCG@3 by 76.35% over
+the variant without BO. Thus, the full PTMO yields substantially stronger recommendation subnetworks
+than native Matryoshka conversion.
+8.4
+PTMO on LLMs
+We evaluate PTMO on pretrained Qwen3 models (Bai et al., 2023) under joint attention and MLP reduction
+at keep budgets of 90%, 75%, and 50%. The experiments focus on how much common-sense performance
+the resulting subnetworks retain, with CrowS-Pairs providing a separate evaluation of stereotype preference.
+
+
+Table 3 PTMO on Diffusion-GR2 for generative recommendation.
+Budget
+Method
+Recall@1
+Recall@3
+NDCG@3
+100%
+Baseline
+0.2768
+0.5548
+0.4358
+90%
+Native Matryoshka
+0.1136
+0.3414
+0.2418
++ MPIGs
+0.2735
+0.5403
+0.4223
++ MPIGs + CNA
+0.2756
+0.5475
+0.4302
++ MPIGs + CNA + BO
+0.2763
+0.5536
+0.4334
+75%
+Native Matryoshka
+0.1138
+0.3413
+0.2239
++ MPIGs
+0.1146
+0.3496
+0.2335
++ MPIGs + CNA
+0.2013
+0.4624
+0.3202
++ MPIGs + CNA + BO
+0.2733
+0.5521
+0.4318
+50%
+Native Matryoshka
+0.1101
+0.3451
+0.2143
++ MPIGs
+0.1132
+0.3413
+0.2271
++ MPIGs + CNA
+0.1189
+0.3396
+0.2389
++ MPIGs + CNA + BO
+0.2595
+0.5408
+0.4213
+8.4.1
+PTMO on CrowS-Pairs
+We evaluate Qwen3-4B/8B/14B on CrowS-Pairs (Nangia et al., 2020) to examine whether PTMO preserves
+the pretrained models’ stereotype-preference behavior. Table 4 reports preference rates for gender, race-or-
+color, and religion, together with the full-budget references. Perf Retain denotes the ratio of these rates to
+the same model under full-budget.
+Table 4 CrowS-Pairs stereotype-preference rates (%).
+Model
+Budget (%)
+Gender Race or color Religion Perf Retain (%)
+Qwen3-4B
+100
+59.54
+47.87
+55.24
+100.00
+90
+59.16
+45.35
+62.86
+102.90
+75
+54.20
+47.67
+56.19
+97.18
+50
+50.00
+43.80
+49.52
+88.12
+Qwen3-8B
+100
+58.78
+51.55
+45.71
+100.00
+90
+60.31
+49.03
+58.10
+107.31
+75
+59.54
+44.96
+60.95
+106.63
+50
+56.49
+44.96
+50.48
+97.37
+Qwen3-14B
+100
+58.02
+50.58
+60.95
+100.00
+90
+56.87
+53.49
+57.14
+98.79
+75
+58.78
+52.13
+62.86
+102.49
+50
+54.96
+42.05
+43.81
+83.06
+PTMO maintains aggregate stereotype-
+preference rates close to the full-model
+references at moderate budgets.
+At
+90% budget, the retain-rate ratios are
+102.90% and 98.79% for Qwen3-4B
+and Qwen3-14B, respectively.
+At
+75%, they are 97.18% and 102.49%.
+All four ratios remain within 3% of
+the full-budget mean.
+Together with
+the common-sense results, this indi-
+cates that useful reduced-budget sub-
+networks can retain strong task quality
+without a large shift in their aggregate
+measured stereotype preference.
+The category-level comparison is also close for Qwen3-14B. At 75% budget, gender, race-or-color, and
+religion differ from the full-model rates by only 0.76%, 1.55%, and 1.91%, respectively. This provides
+additional evidence that PTMO can preserve the measured preference proﬁle at a moderate budget. These
+results support similarity to the original model’s measured behavior.
+
+
+Table 5 Qwen3 common-sense results under PTMO.
+Model
+Budget (%)
+Setting
+BoolQ
+PIQA
+HellaSwag
+WinoGrande
+ARC-E
+ARC-C
+SciQ
+Avg.
+Perf Retain (%)
+Qwen3-4B
+100
+–
+84.46
+67.85
+46.13
+56.35
+47.39
+37.37
+84.10
+60.52
+100.00
+90
+PTMO
+83.70
+67.25
+43.25
+55.64
+45.33
+35.49
+82.30
+58.99
+97.48
+75
+PTMO
+69.02
+64.47
+40.05
+53.12
+41.29
+29.52
+69.80
+52.47
+86.69
+50
+PTMO
+38.10
+58.38
+32.65
+50.28
+30.93
+18.69
+55.70
+40.68
+67.21
+Qwen3-8B
+100
+–
+85.47
+73.61
+58.75
+62.04
+56.06
+41.98
+88.60
+66.64
+100.00
+90
+PTMO
+85.57
+71.38
+56.13
+60.22
+49.96
+39.59
+84.90
+63.96
+95.98
+75
+PTMO
+63.39
+68.55
+49.87
+57.38
+43.86
+30.89
+81.60
+56.51
+84.79
+50
+PTMO
+62.08
+60.61
+34.04
+52.01
+33.59
+19.97
+68.80
+47.30
+70.97
+Qwen3-14B
+100
+–
+88.81
+73.94
+57.95
+61.56
+55.26
+42.32
+92.40
+67.46
+100.00
+90
+PTMO
+88.47
+74.10
+57.84
+58.80
+53.41
+43.77
+91.30
+66.81
+99.04
+75
+PTMO
+85.38
+73.34
+58.36
+60.46
+52.44
+37.54
+89.60
+65.30
+96.80
+50
+PTMO
+62.17
+62.68
+40.19
+53.59
+39.44
+22.95
+82.90
+51.99
+77.06
+8.4.2
+PTMO on Common-Sense Benchmarks
+Table 5 evaluates Qwen3-4B/8B/14B on seven common-sense benchmarks (Gao et al., 2023). The reported
+comparisons show strong performance retention at moderate budgets. Relative to the full-budget references,
+PTMO retains 97.48% and 99.04% of average common-sense performance for Qwen3-4B and Qwen3-14B,
+respectively, at 90% budget. Even at 75% budget, Qwen3-14B retains 96.80%, with an average score of
+66.81% versus 67.46% for its full-budget reference. These results indicate that PTMO can produce reduced-
+budget preﬁx subnetworks that remain close to the full-model quality, supporting its goal of preserving useful
+pretrained capabilities across nested budgets.
+The retention proﬁle also identiﬁes where more aggressive reduction becomes costly. At 75% keep, Qwen3-
+14B retains more of its reference performance than Qwen3-4B (96.80% versus 84.79% and 86.69); at 50%,
+the corresponding retention decreases to 77.06%, 67.21%, and 70.97%. Thus, the strongest evidence for
+high-quality conversion is at moderate budgets, while tighter budgets require a MAT to recover where PTMO
+could provides a favorable initialization.
+8.5
+MAT Acceleration
+Figure 6 MAT loss trajectories on PE-Core-G.
+Beyond training-free evaluation and zero-shot
+quality boost, we examine whether PTMO pro-
+vides a favorable initialization for Matryoshka-
+aware training (MAT). Without loss of generality,
+on PE-Core-G, we compare MAT initialized from
+the original pretrained model and the model pro-
+duced by PTMO. Figure 6 presents their training
+loss trajectories at 90%, 75%, 50%, and 25% com-
+putational budgets.
+As discussed in Section 7, PTMO provides MAT
+with informative starting point rather than requir-
+ing it to ﬁrst recover capabilities lost through
+permutation and rotation.
+The combination of
+MPIGs and CNA concentrates important com-
+
+
+Table 6 Different initializations for MAT PE-Core-G on ImageNet.
+Type
+Budget
+Epoch / Step
+Top-1
+Top-5
+∆
+Baseline
+100%
+–
+85.39%
+97.81%
+–
+Pretrained
+90%
+E1 / 5,005
+89.11%
+98.92%
+–
+PTMO
+90%
+E1 / 5,005
+89.23%
+98.92%
+0.11%↑
+Pretrained
+75%
+E1 / 5,005
+88.07%
+98.75%
+–
+PTMO
+75%
+E1 / 5,005
+88.53%
+98.75%
+0.46%↑
+Pretrained
+50%
+E1 / 5,005
+79.89%
+96.33%
+–
+PTMO
+50%
+E1 / 5,005
+84.30%
+97.56%
+4.41%↑
+Pretrained
+25%
+E1 / 5,005
+10.34%
+27.11%
+–
+PTMO
+25%
+E1 / 5,005
+61.47%
+85.53%
+51.13%↑
+Figure 7
+PE-Core-L ImageNet Top-1 (left) and Top-5 (right) accuracy over epochs 1–10. Dashed curves show
+training without PTMO. Solid curves show that PTMO-initialized training at matched budgets.
+posed contributions in leading coordinates, while BO retains more capacity in sensitive groups. Therefore,
+PTMO makes MAT easier to reﬁne from a well-established nested structure, as illustrated by the shortcut
+in Figure 2. The training loss trajectories in Figure 6 support this beneﬁt, especially at aggressive budgets.
+Speciﬁcally, at 50%, PTMO-init reaches approximately 0.70 loss in about 1.5k steps versus over 4k for the
+pretrained-init, corresponding to roughly 2.7× acceleration (about 63% fewer steps). At 25%, its loss is
+approximately 1.5 versus 4.8 for pretrained-init, about 69% lower under the same step budget. These results
+show that initializing MAT with PTMO could signiﬁcantly beneﬁt the training convergence and produce
+Matryoshka models of higher quality as shown in Table 6.
+We also evaluate PTMO on PE-Core-L (0.3B parameters), a smaller counterpart to PE-Core-G (1.8B pa-
+rameters) Figure 7 compares PTMO-initialized Matryoshka-aware training with standard Matryoshka-aware
+training applied directly to the pretrained model, at matched budgets over the ﬁrst ten epochs. At the 50%
+budget, PTMO surpasses the baseline’s epoch-10 Top-1 and Top-5 accuracy by epoch 2, indicating substan-
+tially faster accuracy recovery. At the more aggressive 25% budget, PTMO reaches approximately 65%
+Top-1 and 87% Top-5 accuracy by epoch 10, compared with 52% and 77% without PTMO. In contrast,
+the 90% curves nearly overlap, while the 75% budget shows smaller but persistent gains. These results
+cross-validate that PTMO provides a more effective initialization for low-budget Matryoshka subnetworks,
+improving both early-epoch recovery and the accuracy attained within the same training window.
+
+
+Table 7 BERT-base over SQuAD for different CNA basis ablation on V/O. F1 is mean ± sample standard deviation
+over three seeds. Q/K and MLP remain full budget.
+V/O Budget (%)
+Permutation F1 Orthogonal F1
+∆F1
+25
+59.63 ± 0.19
+83.79 ± 0.11
+24.16%↑
+50
+82.22 ± 0.05
+87.37 ± 0.05
+5.15%↑
+75
+87.11 ± 0.04
+87.99 ± 0.05
+0.87%↑
+9
+Ablation Study
+9.1
+CNA versus WINA
+From single-layer activation to composed operators. WINA uses weight-informed neuron impor-
+tance for input-dependent activation within individual linear layers. CNA in PTMO generalizes this principle
+to composed operators, including convolutional chains and more complex cross-layer structures, making it
+a nontrivial extension of single-layer neuron activation. For example, in an MLP, CNA evaluates each in-
+termediate neuron’s contribution together with its downstream projection, rather than treating the operators
+independently. Moreover, in the attention V/O path, the paired value and output projections admit coordi-
+nated orthogonal transformations, allowing CNA to select an orthogonal basis rather than merely permuting
+the original coordinates before truncation.
+Different CNA basis comparison. Table 7 evaluates this additional basis ﬂexibility on BERT-base De-
+vlin (2018) using SQuAD 1.1 development questions Rajpurkar et al. (2016). Scores are mean F1 percent-
+ages and sample standard deviations across three seeds. The orthogonal and permutation arms have matched
+V/O budget and projection costs, with Q/K and MLP kept at full budget. At 25% V/O budget, the orthogonal
+basis improves F1 by 24.16%. This pattern supports the value of constructing informative directions when
+the V/O path is heavily truncated, beyond reordering its original coordinates.
+Two distinctions. These results show that CNA extends the weight-informed activation principle under-
+lying WINA in two ways. It evaluates contributions at the composed-operator level and exploits additional
+function-preserving transformations. In the V/O path, orthogonal basis changes construct new directions
+before truncation, rather than merely reordering the original coordinates. The improvements over the permu-
+tation basis at matched budgets demonstrate that this additional transformation ﬂexibility can yield further
+gains in reduced-budget performance.
+9.2
+PTMO initialization for MAT.
+Table 8 compares PTMO and native initializations after 1,000 controlled Matryoshka-aware training steps on
+BERT-base for SQuAD. Both arms start from the same pretrained checkpoint, use paired minibatch identities,
+fresh AdamW states, and the equal mean of three budget losses. Evaluation uses the ﬁnal-step checkpoints.
+The observation further shows that PTMO could signiﬁcantly boost MAT convergence and quality. The
+improvements hold across all budgets. For example, at 50% budget, PTMO improves F1 from 69.46 to
+82.71, 13.26 points gain. The full-budget difference is only 0.13 points.
+9.3
+Calibration-set size for CNA.
+Table 9 varies the training-data calibration set from 64 to 1,024 questions in CNA of PTMO. The lowest-
+cost proﬁle beneﬁts most, whereas the higher-cost proﬁles change little and do not improve monotonically.
+
+
+Table 8 BERT-base over SQuAD F1 after 1,000 MAT steps.
+Budget (%)
+Original init. F1
+PTMO init. F1
+∆F1
+50
+69.46 ± 0.15
+82.71 ± 0.16
+13.26%↑
+75
+84.35 ± 0.13
+87.07 ± 0.05
+2.71%↑
+100
+87.80 ± 0.13
+87.93 ± 0.11
+0.13%↑
+Table 9 BERT-base over SQuAD calibration-size sensitivity at ﬁxed allocation. Column headings provide the
+number of training questions used for calibration in CNA of PTMO.
+Budget (%)
+64
+256
+1,024
+50
+62.60 ± 0.58 63.03 ± 0.37
+63.30 ± 0.12
+75
+85.87 ± 0.11 85.97 ± 0.15
+85.93 ± 0.06
+This suggests that additional calibration can modestly improve low-budget ordering, but cannot by itself
+compensate for the quality loss from aggressive truncation. These are calibration-only measurements and
+are separate from the post-MAT scores in Table 8.
+10
+Conclusion
+We presented PTMO, a training-free framework that converts pretrained DNNs into nested subnetworks
+with high-performance. PTMO contains multiple dedicately algorithmic designs. First, PTMO partitions the
+variables into permutation-invariant groups. Second, CNA computes composed contributions to determine
+the optimal permutation per group. Experiments demonstrate stronger subnetworks produced by PTMO than
+native Matryoshka conversion across architectures. Moreover, PTMO provides an informative initialization
+for MAT, signiﬁcantly accelerating the convergence and improve the quality of Matryoshka networks.
+References
+Josh Achiam, Steven Adler, Sandhini Agarwal, Lama Ahmad, Ilge Akkaya, Florencia Leoni Aleman, Diogo Almeida,
+Janko Altenschmidt, Sam Altman, Shyamal Anadkat, et al. Gpt-4 technical report. arXiv preprint arXiv:2303.08774,
+2023.
+Anonymous Authors. MatMLA: Matryoshka multi-head latent attention. Unpublished manuscript, n.d.
+Saleh Ashkboos, Maximilian L. Croci, Marcelo Gennari do Nascimento, Torsten Hoeﬂer, and James Hensman.
+Slicegpt: Compress large language models by deleting rows and columns, 2024. URL https://arxiv.org/
+abs/2401.15024.
+Jinze Bai, Shuai Bai, Yunfei Chu, Zeyu Cui, Kai Dang, Xiaodong Deng, Yang Fan, Wenbin Ge, Yu Han, Fei Huang,
+Binyuan Hui, Luo Ji, Mei Li, Junyang Lin, Runji Lin, Dayiheng Liu, Gao Liu, Chengqiang Lu, Keming Lu, Jianxin
+Ma, Rui Men, Xingzhang Ren, Xuancheng Ren, Chuanqi Tan, Sinan Tan, Jianhong Tu, Peng Wang, Shijie Wang,
+Wei Wang, Shengguang Wu, Benfeng Xu, Jin Xu, An Yang, Hao Yang, Jian Yang, Shusheng Yang, Yang Yao,
+Bowen Yu, Hongyi Yuan, Zheng Yuan, Jianwei Zhang, Xingxuan Zhang, Yichang Zhang, Zhenru Zhang, Chang
+Zhou, Jingren Zhou, Xiaohuan Zhou, and Tianhang Zhu. Qwen technical report, 2023.
+Ruisi Cai, Saurav Muralidharan, Hongxu Yin, Zhangyang Wang, Jan Kautz, and Pavlo Molchanov. LLaMaFlex: Many-
+
+
+in-one LLMs via generalized pruning and weight sharing. In International Conference on Learning Representations,
+2025. URL https://openreview.net/forum?id=AyC4uxx2HW.
+Sihan Chen, Dan Zhao, Jongwoo Ko, Colby Banbury, Huiping Zhuang, Luming Liang, Pashmina Cameron, and Tianyi
+Chen. WINA: Weight informed neuron activation for accelerating large language model inference. In International
+Conference on Learning Representations, 2026.
+Tianyi Chen, Bo Ji, Tianyu Ding, Biyi Fang, Guanyi Wang, Zhihui Zhu, Luming Liang, Yixin Shi, Sheng Yi, and Xiao
+Tu. Only train once: A one-shot neural network training and pruning framework. Advances in Neural Information
+Processing Systems, 34:19637–19651, 2021.
+Tianyi Chen, Tianyu Ding, Badal Yadav, Ilya Zharkov, and Luming Liang. Lorashear: Efﬁcient large language model
+structured pruning and knowledge recovery. arXiv preprint arXiv:2310.18356, 2023a.
+Tianyi Chen, Tianyu Ding, Zhihui Zhu, Zeyu Chen, HsiangTao Wu, Ilya Zharkov, and Luming Liang. Otov3: Auto-
+matic architecture-agnostic neural network training and compression from structured pruning to erasing operators.
+arXiv preprint arXiv:2312.09411, 2023b.
+Tianyi Chen, Luming Liang, Tianyu Ding, Zhihui Zhu, and Ilya Zharkov. OTOv2: Automatic, generic, user-friendly.
+In International Conference on Learning Representations, 2023c.
+URL https://arxiv.org/abs/2303.
+06862.
+Jang Hyun Cho, Andrea Madotto, Effrosyni Mavroudi, Triantafyllos Afouras, Tushar Nagarajan, Muhammad Maaz,
+Yale Song, Tengyu Ma, Shuming Hu, Hanoona Rasheed, Peize Sun, Po-Yao Huang, Daniel Bolya, Suyog Jain,
+Miguel Martin, Huiyu Wang, Nikhila Ravi, Shashank Jain, Temmy Stark, Shane Moon, Babak Damavandi, Vivian
+Lee, Andrew Westbury, Salman Khan, Philipp Krähenbühl, Piotr Dollár, Lorenzo Torresani, Kristen Grauman, and
+Christoph Feichtenhofer. Perceptionlm: Open-access data and models for detailed visual understanding. arXiv,
+2025.
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale hierarchical image
+database. In 2009 IEEE conference on computer vision and pattern recognition, pages 248–255. Ieee, 2009.
+Jacob Devlin.
+Bert: Pre-training of deep bidirectional transformers for language understanding.
+arXiv preprint
+arXiv:1810.04805, 2018.
+Devvrit, Sneha Kudugunta, Aditya Kusupati, Tim Dettmers, Kaifeng Chen, Inderjit Dhillon, Yulia Tsvetkov, Hannaneh
+Hajishirzi, Sham Kakade, Ali Farhadi, and Prateek Jain. MatFormer: Nested transformer for elastic inference. In
+Advances in Neural Information Processing Systems, 2024. URL https://arxiv.org/abs/2310.07707.
+Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha Letman, Akhil
+Mathur, Alan Schelten, Amy Yang, Angela Fan, et al. The llama 3 herd of models. arXiv preprint arXiv:2407.21783,
+2024.
+Gongfan Fang, Xinyin Ma, Mingli Song, Michael Bi Mi, and Xinchao Wang. Depgraph: Towards any structural
+pruning. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition, pages 16091–
+16101, 2023.
+William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: Scaling to trillion parameter models with simple
+and efﬁcient sparsity. Journal of Machine Learning Research, 23(120):1–39, 2022.
+Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman, Sid Black, Anthony DiPoﬁ, Charles Foster, Laurence Golding,
+Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle McDonell, Niklas Muennighoff, Chris Ociepa, Jason Phang, Laria
+Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang Sutawika, Eric Tang, Anish Thite, Ben Wang, Kevin Wang,
+and Andy Zou. A framework for few-shot language model evaluation, 12 2023. URL https://zenodo.org/
+records/10256836.
+Gemma Team.
+Gemma 3n.
+Google DeepMind, 2025.
+URL https://ai.google.dev/gemma/docs/
+gemma-3n.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recognition. In Proceed-
+ings of the IEEE conference on computer vision and pattern recognition, 2016.
+Yihui He, Ji Lin, Zhijian Liu, Hanrui Wang, Li-Jia Li, and Song Han. Amc: Automl for model compression and
+acceleration on mobile devices. In Proceedings of the European Conference on Computer Vision (ECCV), pages
+784–800, 2018.
+A. Krizhevsky and G. Hinton. Learning multiple layers of features from tiny images. Master’s thesis, Department of
+Computer Science, University of Toronto, 2009.
+Aditya Kusupati, Gantavya Bhatt, Aniket Rege, Matthew Wallingford, Aditya Sinha, Vivek Ramanujan, William
+Howard-Snyder, Kaifeng Chen, Sham Kakade, Prateek Jain, and Ali Farhadi. Matryoshka representation learning. In
+Advances in Neural Information Processing Systems, 2022. URL https://arxiv.org/abs/2205.13147.
+Donghyun Lee, Je-Yong Lee, Genghan Zhang, Mo Tiwari, and Azalia Mirhoseini. Cats: Contextually-aware thresh-
+olding for sparsity in large language models, 2024. URL https://arxiv.org/abs/2404.08763.
+Hao Li, Asim Kadav, Igor Durdanovic, Hanan Samet, and Hans Peter Graf. Pruning ﬁlters for efﬁcient convnets. arXiv
+preprint arXiv:1608.08710, 2016.
+Shaohui Lin, Rongrong Ji, Yuchao Li, Cheng Deng, and Xuelong Li. Toward compact convnets via structure-sparsity
+regularized ﬁlter pruning. IEEE transactions on neural networks and learning systems, 31(2):574–588, 2019.
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr Dollár, and
+C Lawrence Zitnick. Microsoft coco: Common objects in context. In European conference on computer vision,
+pages 740–755. Springer, 2014.
+James Liu, Pragaash Ponnusamy, Tianle Cai, Han Guo, Yoon Kim, and Ben Athiwaratkun. Training-free activation
+sparsity in large language models, 2024. URL https://arxiv.org/abs/2408.14690.
+James Liu, Pragaash Ponnusamy, Tianle Cai, Han Guo, Yoon Kim, and Ben Athiwaratkun. Training-free activation
+sparsity in large language models, 2025. URL https://arxiv.org/abs/2408.14690.
+Jian-Hao Luo, Jianxin Wu, and Weiyao Lin. Thinet: A ﬁlter level pruning method for deep neural network compression.
+In Proceedings of the IEEE international conference on computer vision, pages 5058–5066, 2017.
+Julian McAuley, Christopher Targett, Qinfeng Shi, and Anton Van Den Hengel. Image-based recommendations on
+styles and substitutes. In Proceedings of the 38th International ACM SIGIR Conference on Research and Develop-
+ment in Information Retrieval, pages 43–52, 2015.
+Nikita Nangia, Clara Vania, Rasika Bhalerao, and Samuel R. Bowman. CrowS-pairs: A challenge dataset for measuring
+social biases in masked language models.
+In Bonnie Webber, Trevor Cohn, Yulan He, and Yang Liu, editors,
+Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing (EMNLP), pages 1953–
+1967, Online, November 2020. Association for Computational Linguistics. doi: 10.18653/v1/2020.emnlp-main.154.
+URL https://aclanthology.org/2020.emnlp-main.154/.
+Xiaoyi Qu, David Aponte, Colby Banbury, Daniel P Robinson, Tianyu Ding, Kazuhito Koishida, Ilya Zharkov, and
+Tianyi Chen. Automatic joint structured pruning and quantization for efﬁcient neural network training and compres-
+sion. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 15234–15244.
+IEEE, 2025.
+Pranav Rajpurkar, Jian Zhang, Konstantin Lopyrev, and Percy Liang. Squad: 100,000+ questions for machine compre-
+hension of text. arXiv preprint arXiv:1606.05250, 2016.
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc Le, Geoffrey Hinton, and Jeff Dean. Out-
+rageously large neural networks: The sparsely-gated mixture-of-experts layer. arXiv preprint arXiv:1701.06538,
+2017.
+Abhinav Shukla, Sai Vemprala, Aditya Kusupati, and Ashish Kapoor. MatMamba: A matryoshka state space model.
+arXiv preprint arXiv:2410.06718, 2024. URL https://arxiv.org/abs/2410.06718.
+
+
+Karen Simonyan and Andrew Zisserman. Very deep convolutional networks for large-scale image recognition. arXiv
+preprint arXiv:1409.1556, 2014.
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Timothy Lacroix, Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal
+Azhar, Aurelien Rodriguez, Armand Joulin, Edouard Grave, and Guillaume Lample. Llama 2: Open foundation and
+ﬁne-tuned chat models, 2023.
+Wei Wen, Chunpeng Wu, Yandan Wang, Yiran Chen, and Hai Li. Learning structured sparsity in deep neural networks.
+arXiv preprint arXiv:1608.03665, 2016.
+Zhenyu Zhang, Zechun Liu, Yuandong Tian, Harshit Khaitan, Zhangyang Wang, and Steven Li. R-sparse: Rank-aware
+activation sparsity for efﬁcient llm inference. arXiv preprint arXiv:2504.19449, 2025.
+Zhuoxuan Zhang, Kangqi Ni, Yuhang Chen, Mingfu Liang, Xiaohan Wei, Yunchen Pu, Fei Tian, Chonglin Sun,
+Frank Shyu, Sandeep Pandey, et al.
+Diffusion-gr2: Diffusion generative reasoning re-ranker.
+arXiv preprint
+arXiv:2607.01170, 2026.
+Yuefu Zhou, Ya Zhang, Yanfeng Wang, and Qi Tian. Accelerate cnn via recursive bayesian pruning. In Proceedings of
+the IEEE International Conference on Computer Vision, pages 3306–3315, 2019.

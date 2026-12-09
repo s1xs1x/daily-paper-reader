@@ -1,0 +1,1084 @@
+BitPrefill: W1.58A4 Tensor-Core Acceleration for
+Compute-Bound LLM Prefill
+Fang Chen∗, Xuming Chen∗, Sanmukh Kuppannagari∗, Gourav Datta∗
+∗Case Western Reserve University, Cleveland, US
+Abstract—Low-bit quantization reduces large language model
+(LLM) inference cost, yet implementations optimized for memory-
+bound decode can leave compute-bound prefill on BF16 tensor
+cores. This gap matters for input-heavy workloads, including long-
+context and multimodal applications, where prefill can account for
+a substantial fraction of inference latency. We propose a W1.58A4
+operator that quantizes weights to ternary values and activations
+to 4-bit, while executing the linear projection on native INT4
+general matrix multiply (GEMM) tensor cores, turning prefill
+from a full-precision matrix multiply into a low-bit one. We deploy
+the operator for BitNet-b1.58 on a single RTX 4090 and a Jetson
+Orin Nano edge device, and report GEMM-kernel latency, end-
+to-end LLMs prefill latency, and task accuracy against bf16 and
+BitNet/BitBLAS baselines. Our proposed kernel achieves ∼1.42×
+acceleration compared to the original BF16 prefill phase, with
+negligible reduction on model accuracy.
+Index Terms—large language model inference, low-bit quanti-
+zation, ternary neural networks, tensor cores, prefill acceleration,
+edge computing
+I. INTRODUCTION
+Efficient large language model (LLM) inference on con-
+strained hardware has become increasingly important as LLMs
+move from data-center servers to consumer GPUs and edge
+platforms. Low-bit quantization is one of the primary tech-
+niques for reducing inference cost. Existing systems [1]–[6]
+commonly quantize weights to 4 bits or below while keeping
+activations in BF16 or INT8, and execute the resulting linear
+layers using mixed-precision GEMM kernels. This design is
+highly effective for the decode stage, where the model generates
+one token at a time. In this regime, the GEMM has a very
+small token dimension (M = 1 per sequence), leading to
+low arithmetic intensity and memory-bound execution. Weight
+movement therefore becomes a dominant cost, so reducing
+weight precision directly lowers memory traffic and can sub-
+stantially accelerate decode. However, the arithmetic itself
+typically still executes at a higher precision, such as INT8 or
+BF16 depending on the activation format.
+The same approach is less effective for prefill, which is the
+gap targeted in this work. Prefill processes the entire input
+context before generation begins, producing GEMMs with a
+much larger token dimension M and higher arithmetic intensity.
+As M grows, execution becomes increasingly compute-bound,
+so reducing weight traffic alone provides diminishing returns.
+Thus, accelerating prefill requires lowering the arithmetic preci-
+sion of the GEMM itself by reducing both weight and activation
+precision, rather than only compressing the stored weights.
+This distinction is increasingly relevant for workloads with
+long input contexts relative to their outputs, including summa-
+Fig. 1.
+Motivation for our proposed method. Input-heavy applications
+make prefill compute-bound, while batch-1 decode remains memory-bound.
+W1.58A4 exploits INT4 Tensor Cores for faster prefill while retaining com-
+pressed kernels for decode.
+rization [7], [8], long-context reasoning [9], [10], and multi-
+modal inference [11]–[13]. For example, a 336 × 336 image
+with 16 × 16 patches produces 441 visual patch tokens be-
+fore any model-specific compression, so multiple frames can
+quickly enlarge the prefill sequence. In such input-dominated
+workloads, prefill can become a major contributor to time-to-
+first-token and end-to-end latency.
+This limitation is particularly important for ternary LLMs
+such as BitNet [2], [3]. A ternary weight takes one of three
+values, {−1, 0, +1}, corresponding to an information-theoretic
+precision of log2(3) ≈1.58 bits; hence the notation W1.58.
+Ternary models are attractive for edge inference because they
+substantially reduce model storage and weight-transfer cost.
+However, a W1.58A16 implementation still performs its dom-
+inant prefill computation on BF16 tensor cores because the
+activation operand remains BF16. Thus, it reduces memory
+traffic while leaving the compute roofline largely unchanged.
+On an RTX 4090, the theoretical peak throughput is roughly
+1321 INT4 TOPS versus 165 BF16 TFLOPS, exposing an
+approximately 8× gap in available arithmetic throughput.
+We therefore develop a W1.58A4 execution path in which
+BitNet weights remain algorithmically ternary but are repre-
+sented using signed INT4 fields for hardware execution, while
+activations are quantized to INT4. This enables the prefill
+GEMM to execute on native INT4 tensor-core MMA instruc-
+tions available on Ampere and Ada GPUs. W1.58 describes
+the algorithmic weight precision, whereas INT4 is the physical
+arXiv:2611.26657v1  [cs.AR]  18 Nov 2026
+
+
+Accepted to Design, Automation and Test in Europe Conference (DATE)
+2027
+execution format required by current commodity tensor cores.
+We implement the operator using CUTLASS and evaluate it on
+both an RTX 4090 GPU and a Jetson Orin Nano edge device.
+Achieving a fast INT4 GEMM alone is not sufficient for
+end-to-end acceleration. First, INT4 GEMM accumulates into
+INT32, and a separate dequantization kernel would require
+additional passes over the M×N output. We therefore fuse per-
+channel weight scaling and per-token activation scaling into the
+GEMM epilogue using an Epilogue Visitor Tree (EVT), directly
+emitting BF16 outputs. Second, the optimal INT4 tile config-
+uration depends strongly on the prefill token dimension M.
+We therefore precompile a set of candidate tile configurations,
+select and cache the best configuration for each problem shape,
+and combine this with Stream-K [14] scheduling to improve
+utilization for irregular tile counts.
+In summary, this paper makes three contributions:
+• We develop a W1.58A4 INT4 Tensor-Core operator for
+compute-bound LLM prefill, enabling ternary BitNet weights
+and 4-bit activations to execute through native INT4 GEMM
+on both RTX 4090 and Jetson Orin Nano platforms.
+• We introduce a shape-adaptive kernel selection (SAKS)
+strategy that selects among precompiled GEMM candidates
+for each (M, N, K) shape and device, including tile geome-
+try, pipeline depth, and optional Stream-K work decomposi-
+tion to improve utilization across prefill lengths.
+• We propose an EVT-fused dequantization GEMM that
+applies per-channel weight scales and per-token activation
+scales directly in the epilogue, converting INT32 accumula-
+tors to BF16 outputs without materializing an intermediate
+INT32 tensor or launching a separate dequantization kernel.
+II. RELATED WORK
+A. Low-bit Large Language Models
+BitNet [15] introduced end-to-end 1-bit transformer training
+through a quantization-aware BitLinear layer, while BitNet-
+b1.58 [3] extended this to ternary weights with absmean scaling
+and near full-precision perplexity. BitNet-b1.58-2B4T [1] is the
+largest open model in this family. Spectra [16] and ParetoQ [17]
+further show strong size–accuracy tradeoffs for ternary models,
+whereas PB-LLM [5], BiLLM [6], and OneBit [4] obtain 1-bit
+weights from pretrained models. However, these methods retain
+8–16-bit activations, leaving GEMM execution at INT8/BF16
+precision. BitNet a4.8 [18] introduces 4-bit activations through
+hybrid quantization and sparsification, but does not provide a
+released GPU kernel. Our work provides the required INT4
+tensor-core operator for W1.58A4 execution and evaluates it
+end-to-end on consumer GPU and edge platforms.
+On the systems side, bitnet.cpp [2] is the official CPU engine
+for ternary LLMs and builds on T-MAC [19], which uses table
+lookups over precomputed low-bit partial sums to avoid explicit
+dequantization. LUT Tensor Core [20] extends this approach
+through hardware/software co-design. These works primarily
+target memory-bound decoding on CPUs or custom hardware,
+whereas we target compute-bound prefill on commodity GPU
+tensor cores.
+B. GEMM Kernels for Low-bit LLMs
+CUTLASS [21] exposes native INT4 MMA on Ampere/Ada
+GPUs through templated threadblock, warp, and instruction
+tiles, multi-stage cp.async pipelines, and runtime selection
+among pre-instantiated kernels. Stream-K [14] splits a GEMM
+into mainloop iterations shared equally among persistent
+threadblocks, with partial tiles reconciled through a workspace,
+so utilization no longer depends on how the tile count divides
+the SM count. It balances how work is distributed but not how
+efficient each tile is. BitBLAS [22] instead uses TVM-based
+compilation and per-shape JIT autotuning for mixed-precision
+GEMMs such as FP16×INT4 and INT4×INT4. The GEMM
+epilogue processes accumulator fragments after the matrix re-
+duction and before storing the output. The Epilogue Visitor Tree
+(EVT) [23] represents GEMM post-processing as a compile-
+time expression tree executed over accumulator fragments
+within the epilogue. It supports composable broadcasts, type
+conversions, reductions, and element-wise operations, allowing
+post-processing that would otherwise require separate kernels
+to be fused into GEMM. We use EVT to apply per-token and
+per-channel scales to INT32 accumulators and directly emit
+BF16 outputs.
+III. PROPOSED W1.58A4 PREFILL EXECUTION
+A. System Overview and Hybrid Execution
+A BitNet linear layer computes Y = XW T , where X ∈
+RM×K contains token representations, W
+∈RN×K con-
+tains weights, and Y
+∈RM×N. Here, M is the GEMM
+token dimension, including the batch dimension when mul-
+tiple sequences are flattened. Prefill processes many tokens
+concurrently, producing a matrix–matrix multiply with high
+arithmetic intensity, whereas autoregressive decode typically
+has M = 1 or a small effective batch and is dominated by
+weight movement. We therefore use a hybrid policy: prefill
+uses the proposed W1.58A4 Tensor-Core GEMM, while decode
+retains the weight-compressed GEMV or low-batch kernel from
+the original BitNet runtime.
+Figure 2 shows the resulting prefill dataflow. Weights are
+ternarized, packed, and transformed into the kernel layout once
+at model load. During prefill, BF16 activations are quantized
+per token and packed into signed INT4 fields. The packed
+operands are consumed by an INT4 Tensor-Core GEMM with
+INT32 accumulation, and an EVT epilogue applies the activa-
+tion and weight scales before directly emitting BF16 outputs.
+This avoids materializing an intermediate INT32 output tensor
+and launching a separate dequantization kernel.
+B. Arithmetic-Intensity Motivation
+Assuming each operand is read once and the output written
+once, the idealized GEMM arithmetic intensity is
+I(M, N, K) =
+2MNK
+baMK + bwNK + boMN ,
+(1)
+where ba, bw, and bo are the physical bytes per activation,
+weight, and output element. Our packed INT4 GEMM with
+BF16 output uses ba = bw = 0.5 and bo = 2; this esti-
+mate excludes online quantization, scale loads, and scheduling
+
+
+Accepted to Design, Automation and Test in Europe Conference (DATE)
+2027
+Fig. 2. Prefill dataflow through the memory hierarchy. Packed INT4 operands
+feed Tensor-Core GEMM, while the fused EVT epilogue directly produces
+scaled BF16 outputs, eliminating the intermediate INT32 output tensor and
+separate dequantization kernel.
+workspace traffic. When weight traffic dominates at M = 1,
+I ≈2/bw. Larger M amortizes weight reads, approaching the
+compute-bound regime when I ≥Πpeak/Bmem, where Πpeak
+and Bmem denote peak dense throughput at the chosen arith-
+metic precision and memory bandwidth. W1.58A4 therefore
+targets prefill by reducing operand traffic and enabling native
+INT4 computation. Realized gains also depend on quantization
+overhead, occupancy, and scheduling efficiency.
+C. Ternary-to-INT4 Mapping and Activation Quantization
+Ternary weights: We use a per-output-channel absmean scale
+αn = 1
+K
+K
+X
+k=1
+|Wn,k|, QW
+n,k = clip
+
+round
+Wn,k
+αn
+
+, −1, 1
+
+.
+(2)
+The reconstructed weight is Wn,k ≈αnQW
+n,k, where QW
+n,k ∈
+{−1, 0, +1}. We store each ternary value in a signed INT4 field
+without changing its numerical value. W1.58 denotes the three-
+valued weight alphabet, whereas the execution representation
+occupies four bits per weight. This mapping enables the quan-
+tized activations and ternary weights to use the supported signed
+INT4×INT4 Tensor Core instructions. It trades the storage
+density of a compact ternary encoding for direct execution on
+commodity Tensor Cores.
+Per-token activation quantization: For token m, we determine
+its dynamic range as
+am = max
+
+max
+k
+|Xm,k|, ϵ
+
+,
+βm = am
+7 .
+(3)
+Here, ϵ > 0 prevents a zero activation scale. We then quantize
+the activation to the symmetric INT4 range:
+QX
+m,k = clip
+
+round
+Xm,k
+βm
+
+, −7, 7
+
+.
+(4)
+Thus, Xm,k ≈βmQX
+m,k. Per-token scaling adapts to input-
+dependent activation ranges without requiring a calibration
+dataset. The quantization kernel computes the rowwise max-
+imum, derives βm, quantizes the row, and writes packed INT4
+values in one kernel invocation so that the intermediate un-
+packed integer tensor is never materialized.
+Integer accumulation: The Tensor Core mainloop computes
+Am,n = PK
+k=1 QX
+m,kQW
+n,k, using signed INT4 activations and
+ternary weights stored in signed INT4 fields. Since QX
+m,k ∈
+{−7, . . . , 7} and QW
+n,k
+∈
+{−1, 0, +1}, each product has
+magnitude at most 7, and hence |Am,n| ≤7K. For typical
+LLM dimensions (K on the order of 103–104), this bound
+remains several orders of magnitude below the INT32 limit.
+The dequantized output is
+Ym,n ≈βmαnAm,n.
+(5)
+D. Packed Storage and Tensor-Core Dataflow
+Two signed INT4 values are packed into each byte. Within
+a logical row, elements k = 2j and k = 2j + 1 occupy
+the lower and upper nibbles of byte j, respectively. Four-bit
+two’s-complement encoding represents −1 as 0xF. For even
+K, the packed activation and weight payloads occupy MK/2
+and NK/2 bytes, excluding scales and any alignment padding.
+Let TK denote the reduction depth processed in one main-
+loop iteration. A full TM ×TN output tile consumes a TM ×TK
+activation tile and a TN × TK weight tile. Each activation
+is reused across TN output channels, while each weight is
+reused across TM tokens. The packed operand payload for this
+iteration is Bstage = TK(TM + TN)/2 bytes, giving
+Itile = 2TMTNTK
+Bstage
+= 4TMTN
+TM + TN
+ops/byte.
+(6)
+This quantity describes computation per byte of staged
+operands, excluding output traffic and repeated shared-memory
+fragment accesses. Increasing TM or TN improves operand
+reuse, whereas increasing TK alone does not change this ratio.
+Instead, TK controls the operand-buffer size and the number of
+mainloop iterations. These distinct effects motivate considering
+output tiling and reduction depth separately.
+Weights are quantized and packed during model initial-
+ization; the packed weights and channel scales are reused
+across requests. Activations are quantized and packed online
+using input-dependent token scales. Vectorized global-memory
+accesses transfer the packed operands into CUTLASS shared-
+memory layouts that support warp-level operand-fragment load-
+ing. The mainloop operates on TM × TN output tiles us-
+ing a p-stage shared-memory pipeline. Prefetching subsequent
+operand tiles overlaps their transfer with computation on earlier
+stages. Warps load packed fragments into registers and issue
+mma.sync instructions with signed INT4 operands and INT32
+accumulation, avoiding explicit expansion of the operands to
+BF16. At the instruction level, the dense m16n8k64 MMA
+form distributes a 16 × 64 activation fragment and a 64 × 8
+weight fragment across a 32-thread warp. Each thread supplies
+four 32-bit registers containing packed activation values and
+two containing packed weight values, and holds four INT32
+accumulators for the 16×8 output fragment. Larger warp output
+tiles are assembled from multiple such fragments. This mapping
+explains how packed INT4 operands are consumed directly
+while accumulator storage grows with the warp output-tile area.
+Data-parallel execution completes each output tile within
+one threadblock. Stream-K [14] may instead materialize partial
+accumulators in a workspace when a tile spans multiple thread-
+blocks. After the required partial sums have been reconciled,
+the fused epilogue applies the scales and stores the completed
+output directly in BF16.
+
+
+Accepted to Design, Automation and Test in Europe Conference (DATE)
+2027
+Fig. 3. Shape-adaptive execution and fused dequantization. (a) The lowest-
+latency valid configuration is selected and cached for each shape and device.
+(b) EVT applies token and channel scales in the GEMM epilogue and directly
+emits BF16, avoiding an intermediate INT32 output tensor and a separate
+dequantization kernel.
+E. Resource- and Shape-Adaptive Kernel Selection
+The fastest kernel configuration depends on both the GEMM
+shape (M, N, K) and the target GPU. Figure 3(a) sum-
+marizes our selection flow: generate a set of precompiled
+candidate kernels, discard candidates that violate hardware
+resource or alignment constraints, benchmark the remaining
+candidates, and cache the lowest-latency configuration for
+each shape and device. We represent a candidate as c =
+(TM, TN, TK, WM, WN, p, d), where TM × TN and WM ×
+WN are the threadblock and warp output tiles, respectively;
+TK is the reduction depth per mainloop iteration; p is the
+compile-time CUTLASS software-pipeline stage count; and
+d ∈{data-parallel, Stream-K} is the work-decomposition
+strategy. The stage count specifies the number of shared-
+memory operand buffers used to overlap cp.async trans-
+fers with MMA execution; it is not the physical Tensor-
+Core pipeline depth. For p stages, the nominal shared-memory
+payload occupied by packed INT4 operands is Mpipe(c) =
+pTK(TM+TN)
+2
+bytes, excluding layout padding and any addi-
+tional epilogue or synchronization storage. Increasing p adds
+buffering for latency hiding, whereas increasing TK enlarges
+each operand tile and reduces the number of mainloop it-
+erations; both increase shared-memory consumption. Register
+pressure is governed mainly by the accumulator tile: a warp
+output tile of size WM × WN contains WMWN INT32 values
+distributed across 32 threads. Thus, even though INT4 operands
+reduce operand-buffer storage relative to BF16, INT32 accumu-
+lators can still limit occupancy.
+Candidates that exceed the target GPU’s register, shared-
+memory, thread, or operand-alignment limits are excluded. For
+a valid candidate c, we approximate the resident threadblocks
+per SM as
+Bres(c) = min
+RSM
+Rc
+
+,
+MSM
+Mc
+
+,
+TSM
+Tc
+
+, Bmax
+SM
+
+,
+(7)
+where Rc, Mc, and Tc are the registers, shared-memory bytes,
+and threads required by one threadblock, and RSM, MSM, and
+TSM are the corresponding per-SM capacities. Because tile
+size, pipeline depth, and occupancy interact non-monotonically,
+this model is used to filter invalid candidates rather than to
+analytically choose the final kernel.
+For data-parallel execution, the number of output tiles is
+ntile = ⌈M/TM⌉⌈N/TN⌉. Assuming one resident threadblock
+per SM and equal tile execution times, the idealized wave
+utilization on P SMs is η = ntile/[P⌈ntile/P⌉]. A partially
+occupied final wave reduces this utilization. Stream-K can im-
+prove utilization by partitioning the finer-grained tile-iteration
+work nwork = ntile⌈K/TK⌉across threadblocks, but it may
+introduce workspace traffic and synchronization to reconcile
+partial INT32 accumulators. Its benefit therefore depends on
+the full (M, N, K) shape, not only on the number of output
+tiles, so we evaluate both work-decomposition strategies when
+they are valid.
+During initialization or warm-up, the runtime benchmarks
+the valid candidates and records
+c∗(M, N, K, D) = arg min
+c∈CD tc(M, N, K),
+(8)
+where D identifies the target GPU and tc includes the fused
+epilogue and any scheduling-related reduction overhead. Subse-
+quent invocations retrieve the cached configuration and dispatch
+directly to c∗.
+F. EVT-Fused Two-Sided Dequantization
+As illustrated in Fig. 3(b), a conventional implementation
+materializes the INT32 accumulator tensor and launches a sep-
+arate dequantization kernel, whereas EVT applies the scales in
+the GEMM epilogue and directly emits BF16. Excluding scale-
+vector loads and any Stream-K partial-reduction workspace
+traffic, the output-side transfers are
+Bunfused=(4store+4load+2BF16)MN=10MN bytes,
+(9)
+Bfused = 2MN bytes.
+(10)
+Thus, EVT fusion eliminates 8MN bytes of intermediate traf-
+fic, reducing these output-side transfers by 80%. We implement
+Eq. 5 through an Epilogue Visitor Tree that converts the
+completed INT32 accumulator to FP32, applies the channel
+and token scales, and casts the result to BF16:
+Am,n →FP32(Am,n) × αn × βm →BF16(Ym,n).
+(11)
+The channel scale αn is broadcast along the M dimension
+and the token scale βm is broadcast along the N dimension.
+Scaling is performed in FP32 on register-resident accumulator
+fragments before the result is converted to BF16.
+For an interior TM × TN output tile, the epilogue requires
+TM distinct token scales and TN distinct channel scales. Each
+token scale applies to TN outputs, while each channel scale
+applies to TM outputs. The visitors associate these scales
+with the logical coordinates of the accumulator fragments,
+forming scale products as the fragments are processed. This
+requires only the two scale vectors, without materializing an
+M × N matrix of scale products. When Stream-K divides
+a tile across threadblocks, its accumulator can be written as
+Am,n = P
+r∈Rm,n A(r)
+m,n, where Rm,n indexes the contribut-
+ing reduction partitions. Since αnβm is independent of the
+partition, scaling can follow the completed integer reduction.
+Keeping partial sums in INT32 preserves the integer result
+under the accumulator bound established earlier and avoids
+rounding individual contributions to BF16 before summation.
+The fused epilogue therefore eliminates the output buffer used
+
+
+Accepted to Design, Automation and Test in Europe Conference (DATE)
+2027
+TABLE I
+KERNEL LEVEL COMPARISON. ALL KERNELS ARE EVALUATED WITH THE
+SHAPE (M, N, K) WHILE N AND K ARE FIXED TO 2560. EXPERIMENTS
+ARE CONDUCTED ON A SINGLE RTX 4090.
+M
+Kernel
+Quant+Pack (µs) GEMM (µs) Dequant (µs) Total (µs)
+64
+BF16
+-
+12.8
+-
+12.8
+BitBLAS
+3.0
+6.3
+9.5
+18.8
+Ours
+4.2
+7.6
+11.8
+512
+BF16
+-
+57.8
+-
+57.8
+BitBLAS
+5.6
+17.1
+20.2
+42.9
+Ours
+7.8
+18.8
+26.6
+1024
+BF16
+-
+95.6
+-
+95.6
+BitBLAS
+8.0
+24.5
+30.8
+63.3
+Ours
+9.8
+29.9
+39.7
+2048
+BF16
+-
+183.0
+-
+183.0
+BitBLAS
+27.9
+49.4
+61.4
+138.7
+Ours
+15.6
+44.5
+60.1
+solely for dequantization while retaining any workspace re-
+quired for partial-sum reconciliation.
+Because the EVT inherits the output-fragment layout of its
+parent GEMM, the same dequantization expression is instanti-
+ated for every candidate kernel configuration.
+G. End-to-End Operator Boundary
+The reported W1.58A4 prefill latency includes online
+activation-scale computation, activation quantization and pack-
+ing, INT4 Tensor Core GEMM, scale application, and BF16
+output storage. Offline weight quantization, persistent weight
+packing, and one-time kernel configuration search are excluded
+from steady-state inference latency because their costs are
+amortized across requests. Nonlinear operations, attention, nor-
+malization, residual connections, embeddings, and the output
+head retain their original model precision unless otherwise
+stated. This boundary distinguishes operator latency from end-
+to-end model latency and supports analysis of quantization,
+GEMM, and epilogue costs.
+IV. EXPERIMENT
+We evaluate the proposed method at three levels: the INT4
+GEMM kernel in isolation, the full BitNet-b1.58 forward pass
+(prefill / decode), and ablation study on the proposed shape-
+adaptive kernel selection and EVT-fused dequantization.
+A. Experimental Setup
+Hardware: Experiments are conducted on an NVIDIA RTX
+4090 (Ada Lovelace, 128 SMs, 24 GB GDDR6X, 1008 GB/s)
+and a Jetson Orin Nano 8GB (Ampere, 8 SMs, 8 GB LPDDR5,
+68 GB/s), both supporting native INT4 tensor-core MMA.
+These platforms represent distinct execution regimes: the RTX
+4090’s high parallelism makes incomplete threadblock waves
+important for small and irregular GEMMs, whereas the Jetson’s
+limited SM count, shared memory, and power budget emphasize
+tile resource usage and occupancy. We therefore optimize
+kernel configurations independently for each device. We use
+CUDA 12.6, CUTLASS 4.6.0, with JetPack 6.2.2 on Jetson.
+Model: We evaluate the proposed kernel on BitNet-b1.58 [3]
+model. On RTX 4090, we evaluate the original 3B model
+with all kernels. On Jetson Orin Nano with 8 GB DRAM, we
+evaluate the 3B model with our method and the 700M model
+across the runnable baselines, as the evaluated BF16 and BitNet
+implementations exceed the available memory when running
+the 3B model.
+Supervised Fine-Tuning: We perform quantization-aware SFT
+on pretrained ternary BitNet b1.58 models (700M and 3B), fol-
+lowing the 1bitLLM reproduction [3], with activations further
+quantized to 4 bits (A4). The 85,805-example corpus combines
+instruction-following, multi-turn dialogue, and reasoning data
+from ShareGPT [24], Alpaca [25], GSM8K [26], Anthropic
+HH [27], and OpenAssistant [28]. Training uses a maximum
+length of 2048 tokens, 3 epochs, AdamW, a peak learning rate
+of 1 × 10−4, cosine scheduling, and a 0.1 warmup ratio.
+Baselines: We compare the proposed kernel with the following:
+i) BF16: cuBLAS bf16 kernel for both prefill and decode
+phases, ii) BitNet [3]: the official BitNet-b1.58 implementation,
+which deploys W1.58A8 ‘dp4a’ kernel for decode phase while
+bf16 kernel for prefill phase, and iii) BitBLAS [22]: BitBLAS
+dynamically generated kernels for prefill.
+Metrics: We report four metrics: (1) Latency: Kernel latency
+is averaged over 50 timed launches after warm-up; model-level
+prefill and decode latencies are averaged over three warmed-up
+runs of the full generation pipeline with batch size 1 and 32
+generated tokens. (2) GPU power: Mean power is measured
+by replaying each phase’s captured CUDA graph during 3 s,
+sampled every 20 ms (NVML board power). (3) Energy: We
+report energy per prefill and generated token, using NVML’s
+cumulative energy counter on RTX 4090 and mean rail power
+multiplied by per-call time on Jetson, which lacks an energy
+counter. (4) Perplexity (PPL): WikiText-2 [29] PPL measures
+quantized-model accuracy relative to the baselines under each
+configuration.
+B. Kernel-Level Comparison
+We firstly conduct kernel-level comparison for INT4xINT4
+GEMM-kernel, i.e., BitBLAS and ours kernel, v.s. BF16
+cuBLAS kernel. As a strongest baseline, BitBLAS runs the
+same INT4xINT4 matrix multiply-accumulate on the same
+packed operands. The core difference between BitBLAS kernel
+and our method is that BitBLAS is a general mixed-precision
+library, whose ladder type system and TileLang code gen-
+erator simultaneously serve FP16xINT4, INT8xINT2 weight-
+only GEMMs, dequantizing GEMVs for decode, and native
+INT4xINT4 GEMM kernel. All are derived from one generic
+matmul template whose tiles and pipeline are proposed by
+a hardware-cost-model heuristic and then ranked by latency,
+while the dequantization is built around weight dequantization
+(group scales, zero points) instead of activation dequantiza-
+tion. Our kernel is optimized for W1.58A4 prefill, and two
+mechanisms of Sec. III follow from it. We breakdown each
+kernel into three phases: ‘Quant+Pack’, ‘GEMM INT4xINT4
+Matrix-Multiply Accumulate’, and ‘Dequant’. For BF16, there
+is no quantization/pack and dequantization operations, while
+our method fuse dequantization into GEMM. As shown in
+Table I, our dequantization-fused GEMM kernel achieves about
+2× acceleration compared to BitBLAS kernel.
+C. LLM Benchmark.
+We run the full LLM model with a 512-token prompt and
+report latency, GPU power, energy for prefill and decode phase,
+
+
+Accepted to Design, Automation and Test in Europe Conference (DATE)
+2027
+TABLE II
+LLM FULL BENCHMARK. ALL METHODS ARE MEASURED FOR A SINGLE ROUND RESPONSE WITH PROMPT LENGTH 512. ‘()’ SHOWS THE SPEEDUP V.S.
+BF16 BASELINE.
+Device
+Model
+Kernel
+Latency (ms) ↓
+GPU Power (W) ↓
+Energy (J) ↓
+PPL↓
+Prefill
+Decode
+Prefill
+Decode
+Prefill
+Decode
+RTX 4090
+BitNetb1.58-3B
+BF16
+41.10
+11.79
+350.44
+268.97
+17.12
+2.97
+10.04
+BitNet [3]
+41.14
+5.73
+337.86
+215.53
+17.55
+1.02
+9.91
+BitBLAS [22]
+36.34
+11.81
+346.59
+264.89
+13.21
+3.00
+9.97
+Ours
+28.94 (1.42×)
+5.73 (2.06×)
+274.64
+202.18
+9.99
+1.04
+10.05
+Jetson Orin Nano
+BitNetb1.58-3B
+BF16
+Out of Memory
+BitNet [3]
+Out of Memory
+BitBLAS [22]
+Unsupported on Jetson platform
+Ours
+276.69
+33.98
+6.58
+6.87
+1.82
+0.23
+10.05
+BitNetb1.58-700M
+BF16
+120.52
+18.52
+9.33
+7.89
+1.12
+0.15
+12.33
+BitNet [3]
+117.57
+7.45
+8.98
+7.51
+1.05
+0.06
+12.87
+BitBLAS [22]
+Unsupported on Jetson platform
+Ours
+106.24 (1.13×)
+7.34 (2.52×)
+6.06
+6.83
+0.64
+0.05
+12.66
+respectively. We also report perplexity (PPL) as the accuracy
+benchmark of the model integrated with each kernel. For the
+W1.58A4 configuration, we follow the BitNet quantization-
+aware training (QAT) scheme and quantize activations to 4 bits
+during SFT. Specifically, activations are dynamically quantized
+using a per-token absmax scaling factor, while a straight-
+through estimator (STE) [30] is applied through the quantiza-
+tion operation during backpropagation in SFT process. Perplex-
+ities are evaluated without additional post-training quantization
+or calibration is applied after SFT. All methods are measured on
+a RTX4090 and Jetson Orin Nano, respectively. Additionally,
+the Jetson Orin Nano has only 8GB unified memory, which
+cannot hold the half-precision (BF16) BitNet1.58b-3B and the
+BitNet (W1.58A8), while there is no supported BitBLAS kernel
+on Jetson. Our method is the only configuration that can deploy
+the BitNet1.58b-3B model on Jetson. To compare with other
+baselines on Jetson, we also report a smaller model BitNet1.58-
+700M with reduced number of layers and vocabulary size. As
+shown in Table II, our method reduces 3B-model prefill latency
+on RTX 4090 from 41.10 to 28.94 ms (1.42×), while lowering
+prefill GPU power and energy relative to all evaluated baselines.
+Decode retains the BitNet kernel and matches its 5.73 ms
+latency. On Jetson Orin Nano, the 700M model achieves a
+1.13× prefill speedup over BF16.
+D. Ablation Study
+Module Discussion: We conduct the ablation study to in-
+vestigate the improvement brought by our proposed Shape-
+Adaptive Kernel Selection (SAKS) and Epilogue Visitor Tree
+fused dequantization (EVT-deq). As shown in Table III, SAKS
+reduces the latency from 33.59 ms to 29.35 ms, Stream-K
+reduces the latency from 33.59 ms to 32.13 ms, and reduce
+the GPU power from 324.10 W to 275.71 W. With applying
+EVT-fused dequantization, the latency is reduced from 33.59
+ms to 31.43 ms. By integrating all these two modules, our
+method finally achieves the lowest latency and GPU power.
+Prompt Length Discussion: As discussed in Sec. III-B, in-
+creasing M would amortize weights read across more tokens
+and increase arithmetic intensity. Ideally, prefill will benefit
+from our INT4xINT4 GEMM kernel much more with M
+increasing. We conduct such ablation study and report different
+M settings, i.e., prompt length, for each kernel method. As
+TABLE III
+MODULE DISCUSSION. THE LATENCY AND GPU POWER ARE REPORTED
+FOR PREFILL PHASE WITH PROMPT LENGTH 512 OF BITNETB1.58-3B
+MODEL RUNNING ON RTX 4090.
+GEMM SAKS Stream-K EVT-deq Latency (ms)↓GPU Power (W) ↓
+✓
+×
+×
+×
+33.59
+324.10
+✓
+✓
+×
+×
+29.35
+275.71
+✓
+×
+✓
+×
+32.13
+282.82
+✓
+×
+×
+✓
+31.43
+344.00
+✓
+✓
+✓
+✓
+28.94
+274.64
+64
+512
+1024
+2048
+prompt length M (tokens)
+0
+50
+100
+150
+Prefill latency (ms)
+64
+512
+1024
+2048
+prompt length M (tokens)
+0
+100
+200
+300
+400
+Mean GPU power (W)
+64
+512
+1024
+2048
+prompt length M (tokens)
+0
+20
+40
+60
+Energy per prefill (J)
+BF16
+BitNet
+BitBLAS
+Ours
+Fig. 4.
+Prompt Length Sweeping. Latency, GPU Power, and Energy are
+reported for prefill phase of BitNetb1.58-3B model running on RTX 4090.
+Ours method achieves the best performance over latency, GPU power, and
+Energy consumption.
+0
+20
+40
+60
+latency (µs)
+256×128/64×64/s3
+128×256/64×64/s3
+128×128/64×64/s3
+128×64/64×32/s4
+64×128/32×64/s4
+64×64/32×32/s5
+32×64/32×32/s5
+39.8
+39.2
+28.9
+31.7
+15.3
+24.0
+9.0  picked
+M = 64   (N = K = 2560)
+0
+10
+20
+30
+40
+50
+latency (µs)
+32.7
+30.5
+19.0  picked
+36.1
+30.8
+24.7
+31.9
+M = 512   (N = K = 2560)
+0
+50
+100
+150
+latency (µs)
+48.9
+48.7
+42.8  picked
+66.4
+65.1
+91.9
+107.1
+M = 2048   (N = K = 2560)
+0
+2
+4
+6
+8
+10
+energy per call (mJ)
+256×128/64×64/s3
+128×256/64×64/s3
+128×128/64×64/s3
+128×64/64×32/s4
+64×128/32×64/s4
+64×64/32×32/s5
+32×64/32×32/s5
+6.53
+5.21
+6.51
+6.98
+3.08
+5.00
+1.90  picked
+0
+5
+10
+15
+energy per call (mJ)
+7.40
+7.97
+5.02  picked
+10.46
+9.89
+8.66
+10.78
+0
+20
+40
+60
+energy per call (mJ)
+21.85
+21.71
+18.87  picked
+27.33
+27.12
+35.38
+41.83
+candidate  TM×TN / WM×WN / stages
+Fig. 5.
+Tile-size hit analysis for SAKS. Our proposed SAKS module could
+pick the optimal candidate tile size in various kernel shape settings.
+shown in Fig. 4, our method achieves the best performance for
+various M from 64 to 2048.
+Tile-size Hit Analysis: We analyze the latency and energy
+consumption for different candidate tile-sizes. As shown in
+Fig. 5, our proposed Shape-Adaptive Kernel Selection (SAKS)
+hits the optimal tile size for various kernel shapes.
+V. CONCLUSION
+We presented a W1.58A4 operator that moves the compute-
+bound prefill of ternary LLMs onto native INT4 tensor cores,
+where weight-only quantization brings no gain. Shape-adaptive
+kernel selection with Stream-K keeps the tensor cores occupied
+across prefill lengths, and an EVT-fused epilogue applies the
+per-token and per-channel scales in registers, removing the sep-
+
+
+Accepted to Design, Automation and Test in Europe Conference (DATE)
+2027
+arate dequantization pass that limits BitBLAS at long prompts.
+On an RTX 4090 the operator is about 2× faster than BitBLAS
+and accelerates BitNet-b1.58-3B prefill by 1.42× over BF16 at
+42% less energy, with similar perplexity; on a Jetson Orin Nano
+it is the only configuration that fits the 3B model in 8 GB.
+REFERENCES
+[1] S. Ma, H. Wang, S. Huang, X. Zhang, Y. Hu, T. Song, Y. Xia, and
+F. Wei, “Bitnet b1.58 2b4t technical report,” 2025. [Online]. Available:
+https://arxiv.org/abs/2504.12285
+[2] J. Wang, H. Zhou, T. Song, S. Cao, Y. Xia, T. Cao, J. Wei, S. Ma,
+H. Wang, and F. Wei, “Bitnet. cpp: Efficient edge inference for ternary
+llms,” in Proceedings of the 63rd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), 2025, pp. 9305–
+9322.
+[3] S. Ma, H. Wang, L. Ma, L. Wang, W. Wang, S. Huang, L. Dong, R. Wang,
+J. Xue, and F. Wei, “The era of 1-bit llms: All large language models are
+in 1.58 bits,” 2024. [Online]. Available: https://arxiv.org/abs/2402.17764
+[4] Y. Xu, X. Han, Z. Yang, S. Wang, Q. Zhu, Z. Liu, W. Liu, and W. Che,
+“Onebit: Towards extremely low-bit large language models,” Advances
+in Neural Information Processing Systems, vol. 37, pp. 66 357–66 382,
+2024.
+[5] Z. Yuan, Y. Shang, and Z. Dong, “Pb-llm: Partially binarized large
+language models,” in The Twelfth International Conference on Learning
+Representations, 2024.
+[6] W. Huang, Y. Liu, H. Qin, Y. Li, S. Zhang, X. Liu, M. Magno, and
+X. Qi, “Billm: Pushing the limit of post-training quantization for llms,”
+2024. [Online]. Available: https://arxiv.org/abs/2402.04291
+[7] H. Zhang, P. S. Yu, and J. Zhang, “A systematic survey of text sum-
+marization: From statistical methods to large language models,” ACM
+Computing Surveys, vol. 57, no. 11, pp. 1–41, 2025.
+[8] T. Zhang, F. Ladhak, E. Durmus, P. Liang, K. McKeown, and T. B.
+Hashimoto, “Benchmarking large language models for news summa-
+rization,” Transactions of the Association for Computational Linguistics,
+vol. 12, pp. 39–57, 2024.
+[9] Y. Bai, S. Tu, J. Zhang, H. Peng, X. Wang, X. Lv, S. Cao, J. Xu,
+L. Hou, Y. Dong et al., “Longbench v2: Towards deeper understanding
+and reasoning on realistic long-context multitasks,” in Proceedings of the
+63rd Annual Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers), 2025, pp. 3639–3664.
+[10] Z. Ling, K. Liu, K. Yan, Y. Yang, W. Lin, T.-H. Fan, L. Shen, Z. Du, and
+J. Chen, “Longreason: A synthetic long-context reasoning benchmark via
+context expansion,” arXiv preprint arXiv:2501.15089, 2025.
+[11] S. Wu, H. Fei, L. Qu, W. Ji, and T.-S. Chua, “Next-gpt: Any-to-any
+multimodal llm,” arXiv preprint arXiv:2309.05519, 2023.
+[12] J. Zhan, J. Dai, J. Ye, Y. Zhou, D. Zhang, Z. Liu, X. Zhang, R. Yuan,
+G. Zhang, L. Li et al., “Anygpt: Unified multimodal llm with discrete
+sequence modeling,” in Proceedings of the 62nd Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers),
+2024, pp. 9637–9662.
+[13] R. Islam and O. M. Moushi, “Gpt-4o: The cutting-edge advancement in
+multimodal llm,” in Intelligent Computing-Proceedings of the Computing
+Conference.
+Springer, 2025, pp. 47–60.
+[14] M. Osama, D. Merrill, C. Cecka, M. Garland, and J. D. Owens, “Stream-
+k: Work-centric parallel decomposition for dense matrix-matrix multipli-
+cation on the gpu,” in Proceedings of the 28th ACM SIGPLAN Annual
+Symposium on Principles and Practice of Parallel Programming, 2023,
+pp. 429–431.
+[15] H. Wang, S. Ma, L. Dong, S. Huang, H. Wang, L. Ma, F. Yang, R. Wang,
+Y. Wu, and F. Wei, “Bitnet: Scaling 1-bit transformers for large language
+models,” 2023. [Online]. Available: https://arxiv.org/abs/2310.11453
+[16] A. Kaushal, T. Vaidhya, A. K. Mondal, T. Pandey, A. Bhagat, and I. Rish,
+“Spectra: Surprising effectiveness of pretraining ternary language models
+at scale,” 2024. [Online]. Available: https://arxiv.org/abs/2407.12327
+[17] Z. Liu, C. Zhao, H. Huang, S. Chen, J. Zhang, J. Zhao, S. Roy, L. Jin,
+Y. Xiong, Y. Shi et al., “Paretoq: Improving scaling laws in extremely
+low-bit llm quantization,” Advances in Neural Information Processing
+Systems, vol. 38, pp. 91 311–91 336, 2026.
+[18] H. Wang, S. Ma, and F. Wei, “Bitnet a4.8: 4-bit activations for 1-bit
+llms,” 2024. [Online]. Available: https://arxiv.org/abs/2411.04965
+[19] J. Wei, S. Cao, T. Cao, L. Ma, L. Wang, Y. Zhang, and M. Yang, “T-mac:
+Cpu renaissance via table lookup for low-bit llm deployment on edge,” in
+Proceedings of the Twentieth European Conference on Computer Systems,
+2025, pp. 278–292.
+[20] Z. Mo, L. Wang, J. Wei, Z. Zeng, S. Cao, L. Ma, N. Jing, T. Cao,
+J. Xue, F. Yang et al., “Lut tensor core: A software-hardware co-design
+for lut-based low-bit llm inference,” in Proceedings of the 52nd Annual
+International Symposium on Computer Architecture, 2025, pp. 514–528.
+[21] V. Thakkar, P. Ramani, C. Cecka, A. Shivam, H. Lu, and E. Yan,
+“Cutlass.” [Online]. Available: https://github.com/NVIDIA/cutlass
+[22] L. Wang, L. Ma, S. Cao, Q. Zhang, J. Xue, Y. Shi, N. Zheng, Z. Miao,
+F. Yang, T. Cao et al., “Ladder: Enabling efficient low-precision deep
+learning computing through hardware-aware tensor transformation,” in
+18th USENIX Symposium on Operating Systems Design and Implemen-
+tation (OSDI 24), 2024, pp. 307–323.
+[23] Z. Chen, A. Kerr, R. Cai, J. Kosaian, H. Wu, Y. Ding, and Y. Xie,
+“Evt: Accelerating deep learning training with epilogue visitor tree,” in
+Proceedings of the 29th ACM International Conference on Architectural
+Support for Programming Languages and Operating Systems, Volume 3,
+2024, pp. 301–316.
+[24] W.-L. Chiang, Z. Li, Z. Lin, Y. Sheng, Z. Wu, H. Zhang, L. Zheng,
+S. Zhuang, Y. Zhuang, J. E. Gonzalez, I. Stoica, and E. P. Xing, “Vicuna:
+An open-source chatbot impressing gpt-4 with 90%* chatgpt quality,”
+https://lmsys.org/blog/2023-03-30-vicuna/, 2023.
+[25] R. Taori, I. Gulrajani, T. Zhang, Y. Dubois, X. Li, C. Guestrin, P. Liang,
+and T. B. Hashimoto, “Alpaca: A strong, replicable instruction-following
+model,” https://crfm.stanford.edu/2023/03/13/alpaca.html, 2023.
+[26] K. Cobbe, V. Kosaraju, M. Bavarian, M. Chen, H. Jun, L. Kaiser,
+M. Plappert, J. Tworek, J. Hilton, R. Nakano, C. Hesse, and J. Schul-
+man, “Training verifiers to solve math word problems,” arXiv preprint
+arXiv:2110.14168, 2021.
+[27] Y. Bai, A. Jones, K. Ndousse, A. Askell, A. Chen, N. DasSarma, D. Drain,
+D. Ganguli, T. Henighan, N. Joseph, S. Kadavath et al., “Training a
+helpful and harmless assistant with reinforcement learning from human
+feedback,” arXiv preprint arXiv:2204.05862, 2022.
+[28] A. K¨opf, Y. Kilcher, D. von R¨utte, S. Anagnostidis, Z.-R. Tam,
+K. Stevens, A. Barhoum, N. M. Duc, O. Stanley, R. Nagyfi et al., “Ope-
+nassistant conversations—democratizing large language model align-
+ment,” in Advances in Neural Information Processing Systems, 2023.
+[29] S. Merity, C. Xiong, J. Bradbury, and R. Socher, “Pointer sentinel mix-
+ture models,” in International Conference on Learning Representations
+(ICLR), 2017.
+[30] Y. Bengio, N. L’eonard, and A. Courville, “Estimating or propagating
+gradients through stochastic neurons for conditional computation,” arXiv
+preprint arXiv:1308.3432, 2013.

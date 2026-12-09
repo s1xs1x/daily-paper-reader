@@ -1,0 +1,2026 @@
+BQ-LoRA: Binary-Quantized Low-Rank Adapters as
+Implicit Regularizers for Parameter-Efficient
+Fine-Tuning
+Juyoung Park
+Independent Researcher
+jyp7002@gmail.com
+Heejun Lee
+KAIST, DeepAuto.ai
+ainl@kaist.ac.kr
+Abstract
+Parameter-efficient fine-tuning of quantized large language models is dominated by
+QLoRA, which combines 4-bit weight quantization with FP16 low-rank adapters.
+We ask whether the FP16 adapter precision is necessary. Replacing it with a single
+binary bit per adapter parameter, combined with a learned per-layer scale s and a
+Scaled Straight-Through Estimator, reduces adapter storage by 13–16×. We intro-
+duce two variants—NormScale, which binarizes under a norm-preserving scale
+with a clipped STE, and LearnThresh, which makes the binarization threshold
+learnable—unified under a framework we call BQ-LoRA. Our main theoretical
+contribution is a tight characterization of the BQ-LoRA hypothesis class: it has
+bounded entrywise norm, a typical-set spectral norm bound that is Θ(r) times
+sharper than the worst case, a full-rank, near-isotropic update, and consequently a
+Rademacher complexity that yields an explicit ˜O(smax α
+p
+dout/(r n)) generaliza-
+tion bound. FP16 LoRA has no comparable a priori norm or isotropy control. On
+Qwen2.5 (1.5B–72B), BQ-LoRA exceeds QLoRA’s benchmark averages at every
+scale by 0.8–3.5 points; on LLaMA-2 (7B/70B) it remains competitive at the same
+storage reduction but does not uniformly lead the strongest FP16-adapter baselines
+(LoftQ at 7B, QLoRA at 70B). On Qwen2.5-7B the binary adapter preserves the
+4-bit base WikiText-2 PPL within 0.06 (9.86 vs. 9.80) while QLoRA worsens it by
+0.59. The reduction applies to inference-time adapter storage and serving; training
+memory matches QLoRA and step time rises by under 4%. We translate the storage
+saving into a deployment study, BQ-SGMV, by extending Punica’s SGMV kernel
+with a binary inner-product primitive: the same A100-80GB holds 15.6× more
+adapters in HBM, and our research prototype eliminates cache misses under a
+skewed synthetic workload.
+1
+Introduction
+The dominant recipe for adapting LLMs under tight memory budgets is QLoRA [Dettmers et al.,
+2023]: a 4-bit base, frozen, with FP16 low-rank adapters ∆W = BA trained on top. The recipe
+is asymmetric: base weights occupy 4 bits per parameter, adapter weights occupy 16. For a rank-
+16 adapter on the four attention projections of a 7B model, the adapter is ≈19,712 KB—small
+in absolute terms, but no longer negligible when many adapters must be co-located in HBM for
+multi-tenant serving [Sheng et al., 2024, Chen et al., 2024].
+We ask whether the 16-bit adapter precision is necessary. Native low-bit transformers [Wang et al.,
+2023, Ma et al., 2024] show binary or ternary weights can scale to LLMs when models are trained
+from scratch in low precision. For post-hoc adapter fine-tuning of an already pretrained, already
+quantized model, no comparable evidence exists; adapters are typically initialized at zero and must
+express arbitrarily small corrections to the base, a regime where binary discretization seems hopeless.
+40th Conference on Neural Information Processing Systems (NeurIPS 2026).
+arXiv:2611.22334v1  [cs.LG]  17 Nov 2026
+
+
+We propose BQ-LoRA: a family of binary low-rank adapters for fine-tuning quantized LLMs. The
+latent adapter parameters are stored in FP32 during training, but the forward pass uses only their
+sign, gated by a single learned scale s per layer that is initialized to zero. A Scaled STE [Bengio
+et al., 2013, Courbariaux et al., 2016] carries gradients through the binarization, with two minor
+modifications we call NormScale and LearnThresh. At inference, only the binary signs plus a few
+scalars are stored, yielding 13–16× reduction relative to QLoRA; training keeps FP32 latents, so
+training memory and time stay at QLoRA’s level (§2.3).
+Contributions.
+(1) A tight theory of the BQ-LoRA hypothesis class. We give entrywise, worst-
+case and typical-set spectral norm bounds (§3). A Rademacher argument then yields a sample-
+complexity bound n = ˜O(s2
+maxα2dout/(r ϵ2)) for typical signs, and we verify that trained signs
+remain typical. We also show the BQ-LoRA update is full-rank with high probability, with par-
+ticipation ratio concentrating around r. FP16 LoRA has no comparable norm or isotropy control
+without explicit constraints. (2) Storage–performance Pareto front. On Qwen2.5 (1.5B/7B/72B),
+BQ-LoRA outperforms QLoRA by 0.8–3.5 points on benchmark averages at ∼13–16× smaller
+adapter storage. On LLaMA-2 (7B/70B), BQ-LoRA remains competitive with QLoRA and LoftQ [Li
+et al., 2024] at the same storage advantage (within 0.9 pts on Avg∗) but does not uniformly lead them;
+on Qwen2.5-7B it also composes with QDyLoRA [Rajabzadeh et al., 2024] (§4). (3) Empirical
+regularization signature. The theory predicts BQ-LoRA should under-fit training but generalize at
+least as well. A dataset ablation (BQ–QLoRA gap widens with task heterogeneity) and a training-loss
+curve (BQ plateaus ∼0.16 nats above QLoRA on Qwen-7B while outperforming on test) confirm
+this signature (§5). (4) Deployment benefit at serving scale. We extend Punica’s SGMV kernel with
+a binary inner-product primitive (§6). On A100-80GB, BQ-LoRA’s 16× smaller footprint enlarges
+the HBM cache from 2,500 to 39,000 adapters; we prove this triggers a phase transition to zero
+misses whenever the working set fits in the larger cache.
+Related work.
+Quantized PEFT pairs a low-bit frozen base with a high-precision adapter:
+QLoRA [Dettmers et al., 2023], LoftQ [Li et al., 2024] and QDyLoRA [Rajabzadeh et al., 2024] all
+keep the adapter in FP16/BF16. Recent low-bit adapters lower that precision: LowRA [Zhou et al.,
+2025] reaches below 2 bits per parameter through fine-grained quantization mapping, Q-BLoRA [Shen
+et al., 2024] re-balances adapter rank against input/output complexity, and CoA-LoRA [Ye et al.,
+2026] adapts one LoRA across quantization configurations. They are not our experimental baselines
+because each changes several design axes at once (quantizer, bit allocation, calibration, target scope)
+and would not isolate adapter precision; we instead vary only the quantizer (1/2/4-bit, Appendix I),
+and LowRA has no public implementation. BitDelta [Liu et al., 2024] binarizes the full-rank delta of
+a fully fine-tuned model, so its storage scales with model size (≈0.8 GB for 7B vs. 1.3 MB here)
+and a matched budget is not well defined. Binary networks [Courbariaux et al., 2016, Rastegari et
+al., 2016, Ma et al., 2024] are trained from scratch, whereas we binarize only a post-hoc adapter;
+many-adapter serving [Sheng et al., 2024, Chen et al., 2024, Wu et al., 2024] is bounded by how
+many adapters fit in HBM, which BQ-LoRA enlarges. Appendix A has the full discussion.
+2
+Method
+2.1
+Background: QLoRA
+For a frozen 4-bit linear Wq ∈Rdout×din, QLoRA learns ∆W = BA with A ∈Rr×din, B ∈Rdout×r,
+both stored in FP16, applied as Wqx + (α/r)BAx, A initialized small random and B at zero.
+2.2
+BQ-LoRA: binary adapters via Scaled STE
+We replace A, B with their sign:
+˜A = sign(A∗) ∈{±1}r×din,
+˜B = sign(B∗) ∈{±1}dout×r,
+(1)
+where A∗, B∗are FP32 latent weights used only during training, initialized i.i.d. as U(−0.5, 0.5). A
+learned per-layer scalar s ∈R gates the binary update through a fixed normalization γ:
+∆WBQ(s, A∗, B∗) = s γ ˜B ˜A,
+γ =
+α
+√r din
+.
+(2)
+2
+
+
+For random signs, each coordinate of γ ˜B ˜Ax has standard deviation α∥x∥2/√din, independent of r
+and din, so s alone sets the update magnitude. The same α therefore means different scales for the two
+parameterizations: at α = 32, r = 16, QLoRA scales by α/r = 2, whereas γ = 0.204, 0.134, 0.125
+and 0.088 for Qwen2.5-1.5B, Qwen2.5-7B, LLaMA-2-7B and Qwen2.5-72B. We initialize s = 0, so
+∆W = 0 at step 0 regardless of the binary signs. In the backward pass the STE treats sign as the
+identity on the unit ball and blocks the gradient elsewhere, ∂˜Aij/∂A∗
+ij := 1[|A∗
+ij| ≤1] (likewise for
+B); together with γ in the forward pass, the gradient reaching the latent weights is scaled by sγ.
+Two variants.
+NormScale is the estimator above: binarization with the clipped STE and the
+normalization γ. LearnThresh replaces the implicit zero threshold with learned per-matrix scalars
+τA, τB: ˜A = sign(A∗−τA), ˜B = sign(B∗−τB), with the STE mask centered at the threshold
+(|A∗
+ij −τA| ≤1). Alternative STE variants are characterized in Appendix E; NormScale and
+LearnThresh are the two we adopt.
+Soft start in numbers.
+For an attention projection Wq ∈R4096×4096 at rank r = 16, random
+signs give ∥˜B ˜A∥F ≈√rdindout = 16,384, so ∥γ ˜B ˜A∥F ≈α√dout = 2,048 at α = 32. With
+s0 = 0, however, the effective update sγ ˜B ˜A has norm zero at step 0 and grows at the rate of the
+gradient on s. In the final α=32 checkpoints the learned gates stay small (mean |s| = 0.0052 on
+Qwen2.5-7B and 0.0086 on LLaMA-2-7B, more than two orders of magnitude below s=1), giving
+relative updates ∥∆W∥F /∥Wbase∥F of 0.162 and 0.215. This is the architectural analog of LoRA’s
+B = 0 initialization: the parameterization itself starts at zero and grows continuously, with the
+per-layer scale s controlling exactly how much binary update each layer admits.
+2.3
+Storage and training cost
+For a rank-r adapter on a dout × din matrix, QLoRA stores 2r(din + dout) bytes (FP16); BQ-LoRA
+stores r(din + dout)/8 bytes (packed binary) plus O(1) bytes (scalar s, optionally τ). Theoretical
+compression is 16×; in practice, per-layer scalars and serialization overhead bring measured savings
+to 13–16×. This saving applies to inference-time storage and serving, not to training: the FP32
+latents occupy the same memory as QLoRA’s adapter weights and the optimizer state is identical. On
+Qwen2.5-7B, peak training memory equals QLoRA’s (14.26 GB) and step time rises by 2.7–3.8%
+from the sign and STE operations (Appendix J); the implementation is a drop-in module of about 50
+lines.
+3
+Theoretical Analysis
+Roadmap.
+The empirical results in §4 will show that BQ-LoRA generalizes at least as well as
+QLoRA despite operating in a strictly smaller hypothesis class. Why? This section answers that
+question by showing the BQ-LoRA hypothesis class is small in two distinct, non-trivial senses: its
+typical members have operator norm a factor Θ(r) below the worst case (Proposition 2), and its
+updates are full-rank and isotropic in the rank-r subspace with high probability (Proposition 4).
+The first property gives a data-distribution-free Rademacher complexity bound (Theorem 1); the
+second explains why the binary update cannot collapse onto a low-dimensional subspace, even though
+its magnitude is set by a single scalar. Neither property is available a priori for FP16 LoRA: an
+{BA} class with no constraint on ∥BA∥2 is not norm-controlled, and weight decay alone does
+not pin down the post-training norm (Proposition 5). The norm control of BQ-LoRA is therefore
+architectural—built into the parameterization—rather than a side-effect of the optimizer. The analysis
+concerns a single adapted layer acting linearly on its input; it does not model the interaction of layers
+or the STE optimization dynamics, and we bridge it to trained models empirically (Appendix C).
+We characterize the BQ-LoRA hypothesis class
+HBQ(smax) = { s γ ˜B ˜A : |s| ≤smax, ˜A ∈{±1}r×din, ˜B ∈{±1}dout×r },
+(3)
+with γ = α/√rdin as in Eq. (2). We prove (i) a soft-start invariant, (ii) entrywise, worst-case
+and typical-set spectral norm bounds, (iii) an explicit generalization bound, (iv) a full-rank and
+isotropy property, and (v) a strict comparison to FP16 LoRA. Throughout, A∗, B∗are the FP32
+latent weights with entries drawn i.i.d. from a symmetric continuous distribution (U(−0.5, 0.5) in our
+experiments); statements “over the latent draw” refer to the signs at initialization (with τA = τB = 0
+for LearnThresh).
+3
+
+
+3.1
+Soft-start invariant
+Proposition 1 (Soft start). Initialize A∗, B∗∼U(−0.5, 0.5) i.i.d., s = 0, and τA = τB = 0 for
+LearnThresh. Then ∆WBQ ≡0 at step 0 regardless of ˜A, ˜B. Under any first-order optimizer with
+bounded learning rate and bounded loss gradient, ∥∆WBQ∥F grows continuously from zero in the
+first training step.
+Proof. Direct from ∆WBQ = sγ ˜B ˜A with s = 0. Continuity: s is updated in FP32 and its gradient
+∂L/∂s = γ ⟨∂L/∂∆W, ˜B ˜A⟩is bounded.
+3.2
+Norm bounds
+We give worst-case and typical-set spectral bounds (the latter is the one used in the generalization
+analysis) and an entrywise bound; the worst-case Frobenius derivation is in Appendix B.
+Lemma 1 (Operator norm of random sign matrices [Vershynin, 2018]). Let M ∈{±1}m×n have
+entries sign(ξij) for i.i.d. symmetric continuous ξij. There exist absolute constants C, c > 0 such
+that for any t ≥0,
+Pr
+
+∥M∥2 ≥C(√m + √n) + t
+
+≤2 exp(−c t2).
+(4)
+Proposition 2 (Spectral norm: worst case and typical set). Fix δ ∈(0, 1), let tδ =
+p
+log(2/δ)/c,
+and define the typical set
+Tδ =
+
+( ˜A, ˜B) : ∥˜A∥2 ≤C(√r +
+p
+din) + tδ, ∥˜B∥2 ≤C(√r +
+p
+dout) + tδ
+	
+.
+(a) (Worst case.) Every W ∈HBQ(smax) satisfies ∥W∥2 ≤smaxγ r√dindout = smax α√r dout,
+with equality for constant sign matrices.
+(b) (Typical set.) Every W = sγ ˜B ˜A with |s| ≤smax and ( ˜A, ˜B) ∈Tδ satisfies ∥W∥2 ≤smaxγ Cδ,
+where Cδ :=
+ C(√r + √dout) + tδ
+ C(√r + √din) + tδ
+
+.
+(c) Signs drawn from the latent initialization lie in Tδ with probability at least 1 −2δ.
+For r ≪din, dout, Cδ = O(√dindout), a factor Θ(r) below the worst case, and γ Cδ = O(α
+p
+dout/r).
+Proof. (a) Each entry of ˜B ˜A sums r terms in {±1}, so ∥˜B ˜A∥2 ≤∥˜B ˜A∥F ≤r√dindout; constant
+signs give ˜B ˜A = r 11⊤, which attains it. (b) ∥sγ ˜B ˜A∥2 ≤|s|γ ∥˜B∥2 ∥˜A∥2. (c) Since the latent
+distribution is symmetric and continuous, the signs are i.i.d. uniform on {±1}; Lemma 1 with t = tδ
+bounds the failure probability of each factor by 2e−ct2
+δ = δ, and a union bound gives 2δ.
+Proposition 3 (Entrywise bound). For every W ∈HBQ(smax) and any ˜A, ˜B: ∥W∥∞≤smax γ r.
+Proof. |( ˜B ˜A)ij| ≤r since each entry sums r terms in {±1}.
+3.3
+Generalization bound
+Theorem 1 (Sample complexity for BQ-LoRA). Assume ∥x∥2 ≤R a.s. and consider scalar
+predictors x 7→u⊤Wx for a fixed unit vector u (e.g. one output coordinate). For a class W with
+supW ∈W ∥W∥2 ≤ρ, the empirical Rademacher complexity on n samples satisfies ˆRn ≤ρR/√n.
+In particular,
+ˆRn ≤
+(
+smax α√r dout R/√n
+for all of HBQ(smax),
+smax γ Cδ R/√n = O
+ smax αR
+p
+dout/(r n)
+
+for signs in Tδ.
+(5)
+For an L-Lipschitz loss bounded in [0, 1], a generalization gap of at most ϵ then holds with high
+probability once
+n = ˜O
+L2 s2
+max α2R2 dout
+r ϵ2
+
+(typical signs).
+(6)
+4
+
+
+Sketch. supW
+P
+i σiu⊤Wxi = supW ⟨W ⊤u, P
+i σixi⟩≤ρ ∥P
+i σixi∥2, and E∥P
+i σixi∥2 ≤
+R√n. Plug in ρ from Proposition 2(a) or (b). The sample-complexity statement follows from
+Talagrand’s contraction lemma and the standard uniform-deviation bound [Mohri et al., 2018];
+vector-valued outputs add a dimension factor through vector contraction [Maurer, 2016].
+Neither bound needs a randomness assumption on the trained signs: the first holds for every sign
+configuration, and the second for every configuration in Tδ. Proposition 2(c) places the initial signs in
+Tδ, and Appendix C shows that training keeps them there: across 960 trained sign matrices, spectral
+norms stay within 5% of random ±1 matrices of the same shape. Because s is a free parameter, smax
+is not imposed by the parameterization; the bounds apply with smax set to the largest |s| observed
+after training (a union bound over a geometric grid of smax values adds only a logarithmic factor),
+a single scalar per layer that can be read off directly. We use the bounds for their scaling in dout,
+r and smax; at LLM dimensions their numerical values are not small. Since the sign part of the
+class is finite, Massart’s lemma also gives a bound uniform over all members, trained ones included
+(Appendix B). As in standard norm-based analyses, the linear single-layer setting is an idealization of
+a Transformer trained with an STE.
+3.4
+Full rank and isotropy
+Proposition 4 (Full rank and isotropy). With probability at least 1 −r 2r−1 2−din + 2−dout
+over the
+latent draw, rank( ˜A) = rank( ˜B) = rank( ˜B ˜A) = r. Moreover, as din, dout →∞with r fixed, the
+participation ratio PR( ˜B ˜A) := (P
+i σi)2/ P
+i σ2
+i satisfies PR
+p−→r.
+Sketch. The signs are i.i.d. uniform on {±1}. A k-dimensional subspace V ⊂Rd contains at most
+2k sign vectors: some k coordinates determine every vector of V , and a sign vector takes at most
+2k values on them. Hence a given row of ˜A lies in the span of the other r −1 rows with probability
+at most 2r−1−din; a union bound over rows, and likewise over the columns of ˜B, gives full rank of
+both factors, and then rank( ˜B ˜A) = r. For the participation ratio, the law of large numbers gives
+˜A ˜A⊤/din →Ir and ˜B⊤˜B/dout →Ir, so all r nonzero singular values of ˜B ˜A concentrate around
+√dindout.
+Empirical confirmation.
+For the trained 7B adapters (Alpaca, 3,000 steps), PR(∆WBQ) ≈
+15.9/16 on Qwen2.5-7B and 16.0/16 on LLaMA-2-7B, while PR(∆WQLoRA) ≈8.1/16 and 8.4/16.
+The binary update fills its rank-r subspace as predicted; QLoRA’s concentrates on about half of it.
+3.5
+Strict comparison to FP16 LoRA
+Proposition 5 (BQ vs. FP16 hypothesis classes). Let HLoRA(ρ) = {BA : ∥B∥2∥A∥2 ≤ρ} be the
+FP16 LoRA class with spectral budget ρ. Then
+1. HBQ(smax) ⊂HLoRA(smax α√r dout) for every sign configuration, and members with signs in Tδ
+lie in HLoRA(smaxγ Cδ) (Proposition 2).
+2. Without an explicit budget, HLoRA = S
+ρ>0 HLoRA(ρ) has unbounded spectral norm, so Theorem 1
+does not apply to FP16 LoRA without external constraint.
+3. Weight decay λ∥B∥2
+F + λ∥A∥2
+F does not pin down ρ: the converged ∥BA∥2 depends on all
+r(din + dout) trained entries. In BQ-LoRA the sign factors stay at their random-matrix scale
+(Appendix C), so the update norm is governed by the single scalar |s| per layer.
+The third point is the practically relevant one: BQ-LoRA’s norm control is architectural—the
+parameterization leaves one magnitude knob per layer—rather than a side-effect of optimization
+choices.
+3.6
+Putting it together
+Propositions 2, 3, 4, 5 and Theorem 1 jointly explain why a strictly more constrained hypothesis class
+can generalize better: (i) the entrywise / spectral bounds prevent BQ-LoRA from concentrating large
+updates along any single direction; (ii) full rank and isotropy prevent collapse onto a low-dimensional
+5
+
+
+Table 1: Main results on Qwen2.5-Instruct. Storage in KB. PPL = WikiText-2 word perplexity
+(lm-evaluation-harness). Mean±std where multi-seed. Avg = mean of {MMLU, ARC, Hella, TQA,
+GSM8K, IFEval}; Avg∗excludes TQA. Bold = best per model. The seed-42 72B MMLU scores
+come from a separate training run at batch 8 × 2 (the same effective batch).
+Model
+Method
+KB
+PPL↓
+MMLU
+ARC-C
+Hella
+TQA
+GSM8K
+IFEval
+Avg
+Avg∗
+1.5B (3s)
+QLoRA
+8512
+13.59 ± 0.02
+56.79 ± 0.18
+49.46 ± 0.40
+66.40 ± 0.06
+48.27 ± 0.50
+41.95 ± 2.32
+24.40 ± 1.82
+47.88
+47.80
+NormScale
+603
+13.51 ± 0.01
+57.57 ± 0.12
+50.48 ± 0.38
+65.64 ± 0.03
+46.70 ± 0.09
+45.64 ± 1.12
+25.94 ± 0.47
+48.66
+49.06
+LearnThresh
+644
+13.52 ± 0.01
+57.43 ± 0.34
+50.40 ± 0.34
+65.90 ± 0.07
+46.67 ± 0.23
+46.10 ± 1.18
+26.99 ± 1.12
+48.91
+49.36
+7B (2s)
+QLoRA
+19712
+10.39 ± 0.08
+70.47 ± 0.23
+61.48 ± 0.64
+79.53 ± 0.09
+59.70 ± 0.14
+67.70 ± 0.76
+43.34 ± 1.02
+63.70
+64.50
+NormScale
+1303
+9.87 ± 0.21
+72.40 ± 0.04
+64.08 ± 0.25
+79.52 ± 0.03
+60.77 ± 0.39
+70.44 ± 1.22
+51.48 ± 0.28
+66.45
+67.58
+LearnThresh
+1344
+9.86 ± 0.15
+72.34 ± 0.08
+64.29 ± 0.64
+79.70 ± 0.06
+60.28 ± 0.06
+71.00 ± 0.95
+52.68 ± 0.55
+66.72
+68.00
+72B (3s)
+QLoRA
+128000
+5.54 ± 0.02
+83.65 ± 0.00
+71.02 ± 0.68
+84.76 ± 0.17
+62.08 ± 0.23
+85.14 ± 0.40
+52.99 ± 1.23
+73.27
+75.51
+NormScale
+8205
+5.48 ± 0.01
+83.73 ± 0.07
+72.98 ± 0.27
+86.67 ± 0.11
+64.19 ± 1.65
+88.76 ± 0.83
+61.43 ± 1.68
+76.29
+78.71
+LearnThresh
+8323
+5.45 ± 0.01
+83.74 ± 0.14
+73.21 ± 0.09
+86.59 ± 0.10
+64.53 ± 0.50
+88.93 ± 0.62
+60.88 ± 1.05
+76.31
+78.67
+subspace; (iii) the resulting Rademacher complexity for typical signs is O(smax α
+p
+dout/(r n)),
+yielding a sample-complexity guarantee FP16 LoRA does not enjoy without external norm constraints.
+Predicted empirical signature.
+The analysis predicts three empirical patterns we should observe.
+First, BQ-LoRA’s training loss should plateau above QLoRA’s (the constrained class cannot fit
+training data as aggressively), but its test perplexity should match or beat QLoRA’s (generalization
+gap is smaller). Second, the gap should widen with task heterogeneity (more risk of overfitting
+individual styles →more benefit from architectural norm control). Third, the converged adapter
+participation ratio should be near r for BQ-LoRA but smaller for QLoRA. Section 5 confirms all
+three.
+4
+Experiments: Storage–Performance Tradeoff
+4.1
+Setup
+We fine-tune Qwen2.5-Instruct (1.5B, 7B, 72B) [Qwen Team, 2024] and LLaMA-2 (7B, 70B) [Tou-
+vron et al., 2023] with 4-bit NF4 on Alpaca [Taori et al., 2023] (20,000 samples) for 3,000 steps, batch
+4× accum 4, peak LR 2×10−4, weight decay 0.01, gradient-norm clipping at 1.0, and α = 32 for
+every method. Adapters are rank 16 on {q, k, v, o}. QLoRA, LoftQ and QDyLoRA scale the adapter
+by α/r = 2, BQ-LoRA by γ = α/√rdin (Eq. (2)). The only exception is the training-dynamics
+study in Appendix F, which uses a shorter preliminary configuration with α = 1 for BQ-LoRA and is
+marked as such. We choose Alpaca as the primary instruction-tuning dataset because it is the standard
+PEFT benchmark used by QLoRA, LoftQ, and QDyLoRA, allowing apples-to-apples comparison. A
+dataset ablation (§5, Table 4) replaces Alpaca with OpenHermes-2.5 and with a heterogeneity-stress
+mixture of 10k Alpaca and 10k OpenHermes-2.5 samples to test whether the regularization signature
+is dataset-specific (it is not). All metrics use lm-evaluation-harness: PPL is the word perplexity of its
+WikiText-2 task, and downstream tasks are evaluated 0/5/8/10/25-shot. We average over 3 seeds for
+LLaMA-2-7B, 3 seeds for Qwen2.5-1.5B, 2 seeds for Qwen2.5-7B, 3 seeds for Qwen2.5-72B, 1 seed
+for LLaMA-2-70B, and 3 seeds for BQ-DyLoRA; ± is the sample standard deviation across seeds.
+Two averages: Avg and Avg∗.
+We report two unweighted averages in main tables. Avg averages
+all six downstream benchmarks (MMLU, ARC-C, HellaSwag, TQA-MC2, GSM8K, IFEval); Avg∗
+excludes TQA-MC2. We separate them because TQA-MC2 measures truthfulness/calibration rather
+than knowledge or reasoning, and exhibits a distinctive tradeoff under binary regularization that
+varies non-monotonically with model scale and base. Both views are reported in every main table for
+transparency; see §7 for discussion.
+4.2
+Main results: Qwen2.5
+Table 1 shows BQ-LoRA wins or matches QLoRA across all three Qwen2.5 scales. On 7B (2 seeds),
+NormScale and LearnThresh lift Avg from 63.70 to 66.45/66.72 (∼3 pts) and Avg∗from 64.50 to
+67.58/68.00 (∼3.5 pts) at 15× smaller storage; PPL is preserved within 0.06 of the untuned base
+while QLoRA worsens it by 0.59. The single largest contributor is IFEval, where QLoRA loses
+11 pts vs. the untuned Instruct base (54.34 →43.34) while LearnThresh loses only 1.7 pts (52.68);
+i.e. BQ adapts to Alpaca without forgetting the Instruct model’s instruction-following ability. On
+6
+
+
+Table 2: LLaMA-2 SOTA. 7B: 3 seeds, mean±std. 70B: 1 seed. Avg = mean of all six listed
+benchmarks; Avg∗excludes TQA-MC2.
+Model
+Method
+MMLU
+ARC-C
+Hella
+TQA-MC2
+GSM8K
+IFEval
+Avg
+Avg∗
+7B
+QLoRA
+41.77 ± 0.58
+54.58 ± 0.28
+78.76 ± 0.34
+52.31 ± 1.20
+10.61 ± 0.71
+17.50 ± 0.83
+42.59
+40.64
+LoftQ
+43.63 ± 0.36
+55.40 ± 0.31
+79.20 ± 0.16
+50.99 ± 0.25
+11.85 ± 0.14
+17.81 ± 0.63
+43.15
+41.58
+NormScale
+44.11 ± 0.11
+52.90 ± 0.07
+78.01 ± 0.05
+43.69 ± 0.33
+13.24 ± 0.31
+18.91 ± 0.53
+41.81
+41.43
+LearnThresh
+44.19 ± 0.20
+52.98 ± 0.39
+77.96 ± 0.03
+43.46 ± 0.35
+13.34 ± 0.06
+18.24 ± 0.53
+41.70
+41.34
+70B
+QLoRA
+68.41
+68.26
+86.62
+60.13
+49.51
+22.37
+59.22
+59.03
+LoftQ
+67.61
+67.92
+86.55
+58.78
+48.07
+23.11
+58.67
+58.65
+NormScale
+67.20
+67.24
+86.12
+52.50
+49.36
+20.52
+57.16
+58.09
+LearnThresh
+66.64
+67.49
+86.27
+57.39
+50.04
+20.52
+58.06
+58.19
+Table 3: BQ-DyLoRA vs. QDyLoRA on Qwen2.5-7B-Instruct, 3 seeds (42/123/7), mean±std. rank∗
+is selected per seed from {1, 2, 4, 8, 16} by WikiText-2 validation PPL, and KB is at the selected rank.
+PPL (WikiText-2 test) is seed 42 only. Avg = mean of 5 listed task metrics; Avg∗excludes TQA.
+Method
+KB
+rank∗
+PPL↓
+MMLU
+ARC-C
+Hella
+TQA
+GSM8K
+Avg
+Avg∗
+QDyLoRA
+4928
+4/4/4
+9.79
+73.05 ± 0.19
+62.20 ± 0.88
+80.42 ± 0.37
+62.13 ± 0.20
+70.38 ± 4.16
+69.64
+71.51
+BQ-DyLoRA
+379–1303
+4/16/16
+9.58
+72.59 ± 0.32
+63.48 ± 1.62
+80.15 ± 0.30
+60.74 ± 0.99
+73.24 ± 0.72
+70.04
+72.36
+1.5B (3 seeds), the same pattern holds with smaller margins: BQ wins both averages (+0.8–1.0 Avg,
++1.3–1.6 Avg∗) at 13–14× smaller storage. The smaller margin reflects less instruction-following
+headroom in the smaller base (27.17 IFEval vs. 54.34 for 7B). On 72B (3 seeds), the pattern persists
+at scale: BQ leads on five of six benchmarks and ties on MMLU (∆≤0.09), with the largest
+margins on GSM8K (+3.6–3.8 pts) and IFEval, which again shows the same forgetting asymmetry
+(+7.9–8.4 pts vs. QLoRA). Every other gap exceeds three times the pooled seed standard deviation,
+except NormScale’s TQA, where one seed is an outlier (65.14 ± 0.05 without it). WikiText-2 PPL
+also improves modestly (−0.06 for NormScale, −0.09 for LearnThresh).
+4.3
+SOTA comparison: LLaMA-2
+LLaMA-2 results (Table 2) tell a more nuanced story than Qwen. On 7B, LoftQ leads on Avg
+(43.15) and Avg∗(41.58); BQ variants close most of the gap on Avg∗(41.34–41.43, within 0.25 pt
+of LoftQ) but pay a ∼9 pt TQA-MC2 penalty that drags Avg down. On 70B, QLoRA leads narrowly
+(∼1 pt on Avg, 0.84 pt on Avg∗) and BQ matches LoftQ within 0.6 pts. The differentiator at this
+scale is storage: BQ matches at 16× smaller adapter footprint, the operating point that matters
+for many-adapter serving (§6). Appendix H suggests why: BQ updates are near-isotropic on both
+families, but LLaMA-2 drives 1.65× larger gates, consistent with its less extensively pretrained base
+needing more new behavior, which concentrated FP16 directions supply more directly.
+4.4
+BQ-DyLoRA
+Applying NormScale to QDyLoRA [Rajabzadeh et al., 2024] yields BQ-DyLoRA. Across three
+seeds, BQ-DyLoRA leads on ARC-C (+1.3) and GSM8K (+2.9) and trails by at most 1.4 points
+elsewhere (MMLU −0.5, HellaSwag −0.3, TQA −1.4), raising Avg from 69.64 to 70.04 and Avg∗
+from 71.51 to 72.36; the GSM8K gain lies within QDyLoRA’s seed spread (±4.2), so we read it only
+directionally. On seed 42, PPL drops from 9.79 to 9.58, below the 9.80 untuned base. The selected
+ranks differ: QDyLoRA selects r∗=4 on all three seeds, while BQ-DyLoRA keeps the full r∗=16 on
+two of three, so the stored adapter is 3.8–13× smaller (379–1,303 KB vs. 4,928 KB) depending on
+the seed.
+5
+The Binary Constraint as Implicit Regularizer
+The theory in §3 predicts that BQ-LoRA should under-fit training relative to QLoRA but generalize
+at least as well, because the binary parameterization controls norm and rank architecturally, not via
+weight decay. We test this prediction in two complementary ways: a dataset ablation isolating the
+regularization-vs-heterogeneity relationship, and a direct comparison of training-loss curves to test
+perplexity.
+7
+
+
+Table 4: Dataset ablation on Qwen2.5-7B-Instruct (3000 steps). OpenHermes task metrics are
+mean±std over 3 seeds (PPL: seed 42); Mixed is single-seed. Avg = mean of 5 listed task metrics;
+Avg∗excludes TQA.
+Dataset
+Method
+KB
+PPL↓
+MMLU
+ARC-C
+Hella
+TQA
+GSM8K
+Avg
+Avg∗
+OpenHermes
+QLoRA
+19712
+10.16
+71.87 ± 0.30
+61.32 ± 0.57
+79.70 ± 0.15
+56.58 ± 0.35
+70.71 ± 2.42
+68.04
+70.90
+NormScale
+1303
+10.10
+72.28 ± 0.05
+62.68 ± 0.43
+79.18 ± 0.05
+58.50 ± 1.09
+70.26 ± 0.19
+68.58
+71.10
+LearnThresh
+1344
+10.10
+72.38 ± 0.10
+62.49 ± 0.82
+79.24 ± 0.08
+59.44 ± 0.60
+69.78 ± 0.46
+68.67
+70.97
+Mixed
+QLoRA
+19712
+10.26
+71.37
+61.69
+79.88
+58.09
+60.20
+66.25
+68.28
+NormScale
+1303
+10.00
+72.48
+63.99
+79.29
+58.42
+74.53
+69.74
+72.57
+LearnThresh
+1344
+10.05
+72.62
+64.51
+79.38
+58.83
+73.09
+69.69
+72.40
+0
+500
+1000
+1500
+2000
+2500
+3000
+Optimizer step
+0.95
+1.00
+1.05
+1.10
+1.15
+1.20
+1.25
+1.30
+1.35
+1.40
+Training loss (Qwen2.5-7B, 2 seeds)
+QLoRA
+NormScale
+LearnThresh
+Figure 1: Training loss on Qwen2.5-7B (Alpaca, 3,000 steps, mean of 2 seeds). QLoRA descends to
+≈1.02; BQ variants plateau at ≈1.18, a 0.16-nat gap. Test perplexity, however, is better for the BQ
+variants (9.86 vs. 10.39, Table 1), and benchmark Avg is ∼3 pts higher. NormScale and LearnThresh
+trajectories are point-wise identical, consistent with their shared hypothesis class up to a per-layer
+scalar threshold.
+5.1
+Dataset ablation: gap widens with task heterogeneity
+OpenHermes is curated and stylistically consistent; Mixed combines 10k Alpaca and 10k OpenHermes
+samples, two instruction sources with different styles. The regularization story predicts the BQ–
+QLoRA gap should be larger on Mixed because more heterogeneous data offers more opportunities
+to overfit individual styles. Table 4 confirms this: on OpenHermes (3 seeds) the Avg gap is ∼0.6 pt;
+on Mixed it is ∼3.5 pts (NormScale 69.74 vs. QLoRA 66.25), driven primarily by GSM8K (+14 pts
+absolute).
+5.2
+Loss projection: BQ under-fits training, matches or beats on test
+Figure 1 plots training-loss trajectories on Qwen2.5-7B. QLoRA drives train loss to ≈1.02; BQ
+variants plateau at ≈1.18, a 0.16-nat gap. On test perplexity the order reverses—BQ wins by
+0.53 PPL. This is the canonical regularization signature: the constrained model fits training data
+less aggressively but generalizes better, exactly as the hypothesis-class size argument of §3 predicts.
+We replicate this pattern at three additional scales (Qwen2.5-1.5B, Qwen2.5-72B, LLaMA-2-7B) in
+Appendix D.
+6
+BQ-SGMV: Many-Adapter Serving
+We extend Punica’s SGMV [Chen et al., 2024] with a binary inner-product primitive, prove a cache
+phase-transition result, and validate on A100-80GB with LLaMA-2-7B. Scope. All serving numbers
+here come from our research prototype under a synthetic Zipfian workload. What transfers to any
+serving stack is the cache-capacity arithmetic (≈15× more adapters per GB); throughput and tail
+latency are claimed only for this prototype, and vLLM/TGI integration is future work.
+8
+
+
+6.1
+Existing SGMV and BQ-SGMV
+SGMV (Segmented Gather Matrix-Vector) batches adapter forward passes for many concurrent
+requests by gathering A, B slices per request group and performing two FP16 GEMVs. We replace
+the FP16 inner products with a packed-binary inner product (popcount-based, following XNOR-
+Net [Rastegari et al., 2016]) and a single scale multiply per output tile. The change is local to the
+kernel.
+Algorithm 1 SGMV (Punica)
+1: Input: X ∈RB×din, adapter_id
+2: Output: Y ∈RB×dout
+3: for group g in batch do
+4:
+A ←Apool[adapter_idg]
+// FP16, r × din
+5:
+H ←Xg A⊤
+▷FP16 GEMV
+6:
+B ←Bpool[adapter_idg]
+// FP16, dout × r
+7:
+Yg += H B⊤
+▷FP16 GEMV
+8: end for
+Algorithm 2 BQ-SGMV (ours)
+1: Input: X, adapter_id
+2: Output: Y
+3: for group g in batch do
+4:
+˜A ←Abitpool[adapter_idg]
+// 1-bit packed
+5:
+H ←binary_gemv(Xg, ˜A)
+6:
+˜B ←Bbitpool[adapter_idg]
+7:
+s ←spool[adapter_idg]
+8:
+Yg += s · binary_gemv(H, ˜B)
+9: end for
+The change to memory layout is dominant: Apool shrinks 16×, allowing 16× more adapters in HBM
+at fixed budget.
+6.2
+Cache phase transition
+Proposition 6 (Cache phase transition). For an LRU adapter cache of capacity C adapters under
+independent Zipfian requests with exponent θ > 1 over a working set of N adapters, the steady-state
+miss rate (excluding compulsory misses) satisfies
+µ(C, N, θ) =
+
+
+
+0,
+C ≥N,
+Θ
+C1−θ −N 1−θ
+1 −N 1−θ
+
+,
+C < N.
+(7)
+Increasing the cache from CQL to CBQ = λCQL (λ ≈16) gives: (i) for N ≫CBQ, a miss-rate
+reduction by a factor Θ(λθ−1), and a larger one as CBQ approaches N; (ii) a phase transition to
+zero misses when CQL < N ≤CBQ.
+Sketch. Under the Che approximation [Fricker et al., 2012], an LRU cache of capacity C behaves, up
+to constants depending only on θ, like a cache holding the Θ(C) most popular items, so µ is of the
+order of the Zipf tail mass beyond rank C: PN
+k=C+1 k−θ PN
+k=1 k−θ ≍(C1−θ−N 1−θ)/(1−N 1−θ).
+As N →∞this is Θ(C1−θ), which gives (i). (ii) is immediate: C ≥N implies every adapter
+fits.
+Remark 1 (Throughput consequence). Per-request time L = Lbase + pLtransfer + Lcompute where
+p is miss probability. Replacing LQL
+transfer = 2.7 ms with LBQ
+transfer = 0.19 ms and reducing p via
+Proposition 6 multiplies these effects.
+6.3
+Empirical validation
+(A) PCIe swap. QLoRA: 2.745±0.031 ms (12.2 GB/s); BQ-LoRA: 0.189±0.002 ms (16× smaller).
+(B) HBM capacity. On a single A100-80GB with LLaMA-2-7B base, QLoRA admits 2,500 co-
+loaded adapters; BQ-SGMV admits 39,000 (15.6×). (C) End-to-end (Table 5). Under cache
+pressure (N ≈1,000 > CQL = 250), QLoRA misses 13% and rps drops to 518. BQ-SGMV
+(CBQ = 3,900 ≥N) is in the phase-transition regime of Proposition 6, sustains 0% misses, and
+improves throughput 1.4× and tail latency 3.6×.
+9
+
+
+Table 5: End-to-end serving on LLaMA-2-7B (A100-80GB, Zipfian θ = 1.2).
+Scenario
+Method
+Cache (#adapt.)
+rps
+miss%
+swap (ms)
+p99 (ms)
+small
+QLoRA
+1,250
+570.0
+0.0%
+0.00
+2.1
+small
+BQ-SGMV
+19,500
+742.4
+0.0%
+0.00
+1.4
+medium
+QLoRA
+1,250
+741.2
+0.0%
+0.00
+1.5
+medium
+BQ-SGMV
+19,500
+705.3
+0.0%
+0.00
+2.0
+pressure
+QLoRA
+250
+518.4
+13.0%
+4.23
+5.7
+pressure
+BQ-SGMV
+3,900
+717.6
+0.0%
+0.00
+1.6
+7
+Discussion
+Why we report Avg and Avg∗.
+On Qwen2.5, BQ-LoRA wins or ties on PPL, MMLU, ARC-C,
+GSM8K, and IFEval at every scale; on LLaMA-2 the picture is mixed (Table 2). Its behavior on
+TQA-MC2 is non-monotonic with the base model: BQ wins on Qwen2.5-7B and Qwen2.5-72B
+(+0.6–1.1 and +2.1–2.5 pts vs. QLoRA), is slightly behind on Qwen2.5-1.5B (−1.6 pts), and loses
+on LLaMA-2 (≈−9 pts at 7B; −3 to −8 pts at 70B). HellaSwag follows a similar pattern. We report
+two averages to make this transparent. Avg includes TQA-MC2; Avg∗excludes it. Both are reported
+in every main table; we do not claim the choice of average should drive the reading.
+Where this leaves the PEFT design space.
+The standard view of LoRA is that the rank-r structure
+is the inductive bias and FP16 is just a precision choice. Our results suggest the opposite framing is
+at least as useful: the bit-width is itself an inductive bias, and lowering it to one bit gives explicit,
+architectural norm control that rank alone does not; 2- and 4-bit adapters do not beat 1 bit (Appendix I).
+The same principle could be applied to other PEFT parameterizations (prefix tuning [Li and Liang,
+2021], IA3 [Liu et al., 2022], AdaLoRA [Zhang et al., 2023]); we view BQ-LoRA as the simplest
+demonstration of the idea.
+Limitations.
+We use only {q, k, v, o} adapter targets at rank 16; whether the regularization gap
+persists for adapters on MLP projections or at much higher ranks is untested. The LLaMA-2-70B
+results and the Mixed dataset ablation are single-seed; we prioritized Qwen2.5-72B as the large-scale
+multi-seed setting. Theorem 1 bounds a single adapted layer acting linearly on its input; its typical-set
+form relies on trained signs staying random-like, which we verify empirically (Appendix C) rather than
+prove, and tighter data-dependent bounds in the spirit of Nagarajan and Kolter [2019] or PAC-Bayes
+treatments of low-rank fine-tuning remain open. A version-control lapse during development meant
+that not all runs used identical library versions; re-running representative Qwen2.5-7B configurations
+under pinned versions showed the effect on our conclusions to be negligible. The BQ-SGMV kernel
+(Algorithm 2) is a research prototype evaluated on a synthetic workload; integration with production
+serving systems such as vLLM or TGI is future work. Finally, we evaluate only English instruction-
+tuning data; whether the regularization gap transfers to multilingual or code-heavy fine-tuning is
+open.
+8
+Conclusion
+We showed that the FP16 adapter precision used in QLoRA-style fine-tuning of quantized language
+models is largely unnecessary. A single bit per adapter parameter, gated by a learned per-layer scale
+and trained with a Scaled Straight-Through Estimator, matches or exceeds QLoRA on benchmark
+averages at every Qwen2.5 scale while shrinking inference-time adapter storage by 13–16× at
+essentially unchanged training cost; on LLaMA-2 it remains competitive but does not uniformly
+lead the strongest FP16-adapter baselines. The binary constraint acts as an architectural prior: the
+hypothesis class has bounded norm, full rank and near-isotropy, and an explicit Rademacher bound
+absent from the FP16 case, and the predicted signature (under-fitting on training, matching or beating
+on test, a heterogeneity-dependent gap) appears in our ablations and loss curves. One A100-80GB
+holds 15.6× more adapters, which provably removes cache misses whenever the working set fits.
+Open directions include adapters beyond {q, k, v, o}, the TQA-MC2 gap on LLaMA-2, and natively
+low-bit bases such as BitNet b1.58 [Ma et al., 2024].
+10
+
+
+References
+P. L. Bartlett, D. J. Foster, M. Telgarsky. Spectrally-normalized margin bounds for neural networks.
+NeurIPS, 2017.
+Y. Bengio, N. Léonard, A. Courville. Estimating or propagating gradients through stochastic neurons.
+arXiv:1308.3432, 2013.
+D. Biderman et al. LoRA learns less and forgets less. arXiv:2405.09673, 2024.
+L. Chen, Z. Ye, Y. Wu, D. Zhuo, L. Ceze, A. Krishnamurthy. Punica: Multi-tenant LoRA serving.
+MLSys, 2024. arXiv:2310.18547.
+M. Courbariaux, I. Hubara, D. Soudry, R. El-Yaniv, Y. Bengio. Binarized neural networks.
+arXiv:1602.02830, 2016.
+T. Dettmers, A. Pagnoni, A. Holtzman, L. Zettlemoyer. QLoRA: efficient finetuning of quantized
+LLMs. NeurIPS, 2023. arXiv:2305.14314.
+E. Frantar, S. Ashkboos, T. Hoefler, D. Alistarh. GPTQ: accurate post-training quantization for
+generative pre-trained transformers. ICLR, 2023. arXiv:2210.17323.
+C. Fricker, P. Robert, J. Roberts. A versatile and accurate approximation for LRU cache performance.
+ITC, 2012.
+N. Houlsby, A. Giurgiu, S. Jastrz˛ebski, B. Morrone, Q. de Laroussilhe, A. Gesmundo, M. Attariyan,
+S. Gelly. Parameter-efficient transfer learning for NLP. ICML, 2019.
+E. J. Hu et al. LoRA: low-rank adaptation of large language models. arXiv:2106.09685, 2021.
+I. Hubara, M. Courbariaux, D. Soudry, R. El-Yaniv, Y. Bengio. Quantized neural networks: training
+neural networks with low precision weights and activations. JMLR, 18(187):1–30, 2018.
+B. Lester, R. Al-Rfou, N. Constant. The power of scale for parameter-efficient prompt tuning. EMNLP,
+2021.
+F. Li, B. Zhang, B. Liu. Ternary weight networks. arXiv:1605.04711, 2016.
+Y. Li, Y. Yu, C. Liang, P. He, N. Karampatziakis, W. Chen, T. Zhao. LoftQ: LoRA-fine-tuning-aware
+quantization for large language models. ICLR, 2024. arXiv:2310.08659.
+X. L. Li, P. Liang. Prefix-tuning: optimizing continuous prompts for generation. ACL, 2021.
+J. Lin, J. Tang, H. Tang, S. Yang, W.-M. Chen, W.-C. Wang, G. Xiao, X. Dang, C. Gan, S. Han. AWQ:
+activation-aware weight quantization for on-device LLM compression and acceleration. MLSys,
+2024. arXiv:2306.00978.
+H. Liu, D. Tam, M. Muqeeth, J. Mohta, T. Huang, M. Bansal, C. Raffel. Few-shot parameter-efficient
+fine-tuning is better and cheaper than in-context learning. NeurIPS, 2022. (IA3.)
+J. Liu, G. Xiao, K. Li, J. D. Lee, S. Han, T. Dao, T. Cai. BitDelta: your fine-tune may only be worth
+one bit. NeurIPS, 2024. arXiv:2402.10193.
+S. Ma et al. The era of 1-bit LLMs: all large language models are in 1.58 bits. arXiv:2402.17764,
+2024.
+A. Maurer. A vector-contraction inequality for Rademacher complexities. ALT, 2016.
+M. Mohri, A. Rostamizadeh, A. Talwalkar. Foundations of Machine Learning, 2nd ed. MIT Press,
+2018.
+V. Nagarajan, J. Z. Kolter. Uniform convergence may be unable to explain generalization in deep
+learning. NeurIPS, 2019.
+B. Neyshabur, S. Bhojanapalli, D. McAllester, N. Srebro. Exploring generalization in deep learning.
+NeurIPS, 2017.
+11
+
+
+Qwen Team. Qwen2.5 technical report. arXiv:2412.15115, 2024.
+H. Rajabzadeh, M. Valipour, T. Zhu, M. Tahaei, H. J. Kwon, A. Ghodsi, B. Chen, M. Rezagholizadeh.
+QDyLoRA: quantized dynamic low-rank adaptation. arXiv:2402.10462, 2024.
+M. Rastegari, V. Ordonez, J. Redmon, A. Farhadi. XNOR-Net: ImageNet classification using binary
+CNNs. ECCV, 2016.
+A. Shen, Z. Lai, Q. Wang, X. Li, L. Zhang, D. Li, J. Li. Accurate and efficient fine-tuning of quantized
+large language models through optimal balance in adaptation. arXiv:2407.17029, 2024.
+Y. Sheng et al. S-LoRA: serving thousands of concurrent LoRA adapters. MLSys, 2024.
+arXiv:2311.03285.
+R. Taori, I. Gulrajani, T. Zhang, Y. Dubois, X. Li, C. Guestrin, P. Liang, T. B. Hashimoto. Stanford
+Alpaca: an instruction-following LLaMA model. Stanford CRFM, 2023.
+H. Touvron et al. LLaMA 2: open foundation and fine-tuned chat models. arXiv:2307.09288, 2023.
+M. Valipour, M. Rezagholizadeh, I. Kobyzev, A. Ghodsi. DyLoRA: parameter-efficient tuning of pre-
+trained models using dynamic search-free low-rank adaptation. EACL, 2023. arXiv:2210.07558.
+R. Vershynin. High-dimensional probability. Cambridge, 2018.
+H. Wang et al. BitNet: scaling 1-bit transformers for large language models. arXiv:2310.11453, 2023.
+B. Wu, R. Zhu, Z. Zhang, P. Sun, X. Liu, X. Jin. dLoRA: dynamically orchestrating requests and
+adapters for LoRA serving. OSDI, 2024.
+R. Ye, M. Tang, E. C. H. Ngai. On-the-fly adaptation to quantization: configuration-aware LoRA for
+efficient fine-tuning of quantized LLMs. ICLR, 2026. arXiv:2509.25214.
+Q. Zhang, M. Chen, A. Bukharin, P. He, Y. Cheng, W. Chen, T. Zhao. AdaLoRA: adaptive budget
+allocation for parameter-efficient fine-tuning. ICLR, 2023.
+Z. Zhou, Q. Zhang, H. Kumbong, K. Olukotun. LowRA: accurate and efficient LoRA fine-tuning of
+LLMs under 2 bits. arXiv:2502.08141, 2025.
+J. Zhu et al. Asymmetry in low-rank adapters of foundation models. ICML, 2024.
+A
+Related Work
+Parameter-efficient fine-tuning (PEFT).
+The original adapter formulation [Houlsby et al., 2019]
+inserts small bottleneck layers in transformer blocks; subsequent work explored alternative parame-
+terizations including prefix tuning [Li and Liang, 2021], prompt tuning [Lester et al., 2021], IA3 [Liu
+et al., 2022], LoRA [Hu et al., 2021], and rank-adaptive schemes such as AdaLoRA [Zhang et al.,
+2023] and DyLoRA [Valipour et al., 2023]. LoRA emerged as the dominant variant on cost grounds:
+it adds zero inference latency when merged and trains a small fraction of parameters. BQ-LoRA
+inherits LoRA’s structure but replaces FP16 with one bit, which we view as orthogonal: the same
+bit-width reduction could in principle apply to prefix or IA3 parameters.
+Post-training and quantization-aware fine-tuning.
+QLoRA [Dettmers et al., 2023] pairs 4-bit
+NF4 base with FP16 LoRA adapters. LoftQ [Li et al., 2024] initializes the adapter to compensate for
+base-weight quantization error via alternating SVD. QDyLoRA [Rajabzadeh et al., 2024] extends
+QLoRA to nested ranks via rank dropout, building on DyLoRA [Valipour et al., 2023]. All three keep
+the adapter in FP16/BF16. Pure post-training base quantization—without adapters—is studied in
+GPTQ [Frantar et al., 2023] and AWQ [Lin et al., 2024], both of which complement BQ-LoRA on
+the base side: any of NF4, GPTQ, or AWQ can be used as the frozen base under our binary adapter.
+Recent work pushes adapter precision further: LowRA [Zhou et al., 2025] achieves LoRA fine-tuning
+below 2 bits per parameter via fine-grained quantization mapping; Q-BLoRA [Shen et al., 2024]
+re-balances adapter rank and input/output complexity to mitigate underfitting; CoA-LoRA [Ye et
+al., 2026] adapts a single LoRA across heterogeneous quantization configurations. BitDelta [Liu
+12
+
+
+et al., 2024] instead binarizes the full-rank weight delta of a fully fine-tuned model; its storage
+therefore scales with model size (≈0.8 GB for a 7B model, versus 1.3 MB for a rank-16 BQ-LoRA
+adapter on Qwen2.5-7B), so the two operate at storage budgets nearly three orders of magnitude apart.
+BQ-LoRA reduces the adapter to one bit per parameter plus a single scale, with explicit theoretical
+norm control absent in the prior work.
+Binary, ternary, and quantized networks.
+Binary [Courbariaux et al., 2016, Rastegari et al., 2016]
+and ternary [Li et al., 2016] networks have a long history; the quantized-neural-network framework of
+Hubara et al. [2018] unified low-precision weights and activations under STE-based training. Recent
+BitNet [Wang et al., 2023] and BitNet b1.58 [Ma et al., 2024] show extreme weight quantization can
+scale to LLMs when models are trained from scratch in low precision. BQ-LoRA is complementary:
+it leaves the pretrained 4-bit base intact and binarizes only the small adapter, enabling post-hoc
+fine-tuning of any existing checkpoint without from-scratch training.
+Multi-adapter serving.
+S-LoRA [Sheng et al., 2024], Punica [Chen et al., 2024], and dLoRA [Wu
+et al., 2024] optimize many-adapter inference via custom SGMV kernels and unified memory paging.
+The fundamental scarce resource is HBM: cache hit rate is bounded by the number of adapters that
+fit. By shrinking the per-adapter footprint, BQ-LoRA directly relieves this bound.
+Implicit regularization and generalization theory.
+Biderman et al. [2024] and Zhu et al. [2024]
+attribute LoRA’s generalization properties to its inductive bias. Classical norm-based generalization
+results we build on include the spectral margin bound of Bartlett et al. [2017], the vector-contraction
+Rademacher bound of Maurer [2016], and standard text treatments [Mohri et al., 2018]. Neyshabur
+et al. [2017] survey norm-based generalization measures in deep networks; Nagarajan and Kolter
+[2019] caution that uniform-convergence bounds may be vacuous in over-parameterized regimes,
+which motivates our choice of an architectural (parameterization-level) constraint rather than a purely
+norm-based one.
+Base models and instruction data.
+Our evaluations use Qwen2.5-Instruct [Qwen Team, 2024] and
+LLaMA-2 [Touvron et al., 2023] as 4-bit-quantized bases, fine-tuned on Alpaca [Taori et al., 2023]
+(the standard PEFT comparison dataset); the dataset ablation (Table 4) additionally uses OpenHermes
+alone and a heterogeneity-stress mixture (10k Alpaca + 10k OpenHermes-2.5).
+B
+Worst-case Frobenius bound
+The worst-case Frobenius bound complementing Proposition 2 can be derived without high-
+probability tools. For any ˜A ∈{±1}r×din, ˜B ∈{±1}dout×r:
+∥˜B ˜A∥F ≤∥˜B∥F ∥˜A∥2 ≤∥˜B∥F ∥˜A∥F =
+p
+rdout ·
+p
+rdin = r
+p
+dindout.
+The bound is attained by constant sign matrices ( ˜B ˜A = r 11⊤), whose spectral norm is also
+r√dindout; multiplied by smaxγ it gives the worst case of Proposition 2(a). It exceeds the typical-set
+bound of Proposition 2(b) by a factor Θ(r): for random signs both ∥˜A∥F = √rdin and ∥˜B∥F =
+√rdout exceed the corresponding spectral norms, Θ(√r + √din) and Θ(√r + √dout), by a factor of
+about √r each (Lemma 1).
+Uniform finite-class bound.
+The sign part of HBQ is a finite set S = {γ ˜B ˜A} with |S| ≤2r(din+dout),
+closed under negation. Since sup|s|≤smax sZ = smax|Z|, the empirical Rademacher complexity of
+HBQ(smax) in the setting of Theorem 1 is smax times that of S. Every member satisfies |u⊤Wx| ≤
+α√r dout R (Proposition 2(a) with s = 1), so Massart’s finite-class lemma [Mohri et al., 2018] gives
+ˆRn ≤smax α
+p
+r dout R
+r
+2 r(din + dout) log 2
+n
+uniformly over the class, trained members included, with no assumption on how the signs arise;
+log |S| recovers the r(din + dout) capacity of the binary parameterization. This bound is looser in
+the dimensions than Theorem 1; its role is to show that the class is small without reference to any
+distribution over signs.
+13
+
+
+C
+Spectra of trained sign matrices
+Proposition 2(c) concerns the signs at initialization. To check whether training moves them out of
+the typical set Tδ, we compare the spectral norm of every trained sign matrix with a 200-sample
+Monte-Carlo ensemble of random ±1 matrices of the same shape, across four 7B checkpoints (960
+matrices; Table 6).
+Table 6: Trained sign matrices vs. random ±1 matrices of identical shape. Ratio is σmax of the
+trained matrix over the ensemble mean of σmax.
+Checkpoint (# matrices)
+mean ratio
+worst ratio
+within 2σ of random
+frac(+1)
+Qwen2.5-7B, NormScale (224)
+1.000
+1.034
+94%
+0.500
+Qwen2.5-7B, LearnThresh (224)
+1.000
+1.035
+95%
+0.501
+LLaMA-2-7B, NormScale (256)
+1.000
+1.014
+95%
+0.500
+LLaMA-2-7B, LearnThresh (256)
+1.001
+1.048
+89%
+0.501
+Every trained sign matrix has spectral norm within 5% of the random ensemble, whose mean tracks
+the Bai–Yin value
+√
+d + √r; matrices outside the 2σ band deviate by less than 5% in absolute terms
+because the ensemble is tightly concentrated. The fraction of +1 entries stays at 0.500–0.501, so the
+learned thresholds of LearnThresh remain close to zero and the signs stay balanced. Trained signs
+therefore lie in Tδ up to a factor 1.05 in each sign factor, and the typical-set bounds of Proposition 2(b)
+and Theorem 1 apply to the trained adapters up to a factor 1.052 ≈1.10.
+D
+Training-Loss Curves at Multiple Scales
+We report training-loss trajectories at four model scales to confirm the regularization signature of §5
+is not a single-scale artifact. The pattern is consistent: QLoRA descends faster and lower; BQ variants
+plateau higher; the gap widens with model size. NormScale and LearnThresh have indistinguishable
+trajectories at every scale we tested (the two curves overlap exactly), so we plot a single “BQ” curve
+in figures and report both rows in tables.
+0
+500
+1000
+1500
+2000
+2500
+3000
+Optimizer step
+0.9
+1.0
+1.1
+1.2
+1.3
+1.4
+1.5
+1.6
+Training loss
+QLoRA  (1.5B)
+BQ     (1.5B)
+QLoRA  (7B)
+BQ     (7B)
+QLoRA  (72B)
+BQ     (72B)
+Figure 2: Training-loss trajectories on Qwen2.5-Instruct (1.5B / 7B / 72B). BQ plateaus above
+QLoRA at every scale; the gap is ∼0.12 nats on 1.5B, ∼0.16 nats on 7B, and ∼0.17 nats on 72B
+(final). NormScale and LearnThresh trajectories are indistinguishable and are plotted as a single “BQ”
+curve. 72B uses only 4 measured checkpoints (steps 1500/2000/2500/3000).
+14
+
+
+0
+500
+1000
+1500
+2000
+2500
+3000
+Optimizer step
+0.9
+1.0
+1.1
+1.2
+1.3
+Training loss (LLaMA-2-7B, 3 seeds)
+QLoRA
+LoftQ
+BQ (NS = LT)
+Figure 3: LLaMA-2-7B training-loss trajectories (3 seeds). Same pattern as Qwen.
+Table 7: Step-wise training loss on Qwen2.5-1.5B-Instruct (3 seeds, mean±std). NormScale and
+LearnThresh are point-wise identical; we plot one “BQ” curve in Figure 2.
+Method
+200
+400
+600
+800
+1000
+1200
+1400
+1600
+QLoRA
+1.35 ± 0.01
+1.34 ± 0.01
+1.31 ± 0.01
+1.30 ± 0.01
+1.30 ± 0.01
+1.28 ± 0.01
+1.28 ± 0.01
+1.26 ± 0.01
+NormScale
+1.55 ± 0.01
+1.40 ± 0.01
+1.38 ± 0.01
+1.37 ± 0.01
+1.38 ± 0.01
+1.36 ± 0.01
+1.37 ± 0.01
+1.35 ± 0.01
+LearnThresh
+1.55 ± 0.01
+1.40 ± 0.01
+1.38 ± 0.01
+1.37 ± 0.01
+1.38 ± 0.01
+1.36 ± 0.01
+1.37 ± 0.01
+1.35 ± 0.01
+1800
+2000
+2200
+2400
+2600
+2800
+3000
+QLoRA
+1.26 ± 0.01
+1.25 ± 0.00
+1.25 ± 0.01
+1.25 ± 0.00
+1.23 ± 0.01
+1.23 ± 0.01
+1.23 ± 0.02
+NormScale
+1.36 ± 0.01
+1.36 ± 0.00
+1.36 ± 0.01
+1.36 ± 0.01
+1.35 ± 0.01
+1.36 ± 0.01
+1.35 ± 0.02
+LearnThresh
+1.36 ± 0.01
+1.36 ± 0.00
+1.36 ± 0.01
+1.36 ± 0.01
+1.35 ± 0.01
+1.36 ± 0.02
+1.35 ± 0.02
+Table 8: Step-wise training loss on Qwen2.5-7B-Instruct (2 seeds, mean±std).
+Method
+200
+400
+600
+800
+1000
+1200
+1400
+1600
+QLoRA
+1.19 ± 0.01
+1.17 ± 0.00
+1.16 ± 0.01
+1.15 ± 0.00
+1.14 ± 0.01
+1.11 ± 0.01
+1.11 ± 0.01
+1.09 ± 0.01
+NormScale
+1.34 ± 0.01
+1.23 ± 0.00
+1.21 ± 0.01
+1.21 ± 0.00
+1.21 ± 0.01
+1.20 ± 0.01
+1.20 ± 0.01
+1.19 ± 0.01
+LearnThresh
+1.34 ± 0.01
+1.23 ± 0.00
+1.21 ± 0.01
+1.21 ± 0.00
+1.21 ± 0.01
+1.20 ± 0.01
+1.20 ± 0.01
+1.19 ± 0.01
+1800
+2000
+2200
+2400
+2600
+2800
+3000
+QLoRA
+1.08 ± 0.00
+1.06 ± 0.00
+1.06 ± 0.01
+1.05 ± 0.00
+1.04 ± 0.02
+1.04 ± 0.01
+1.02 ± 0.00
+NormScale
+1.19 ± 0.01
+1.19 ± 0.00
+1.19 ± 0.01
+1.20 ± 0.00
+1.19 ± 0.02
+1.20 ± 0.01
+1.18 ± 0.00
+LearnThresh
+1.19 ± 0.01
+1.19 ± 0.00
+1.19 ± 0.01
+1.20 ± 0.00
+1.19 ± 0.02
+1.20 ± 0.01
+1.18 ± 0.00
+Table 9: Step-wise training loss on Qwen2.5-72B-Instruct (1 seed, sparse logging at steps 1500 /
+2000 / 2500 / 3000).
+Method
+1500
+2000
+2500
+3000
+QLoRA
+1.08
+1.04
+0.96
+0.90
+NormScale
+1.12
+1.09
+1.08
+1.07
+LearnThresh
+1.12
+1.09
+1.08
+1.07
+Reading the trajectories.
+Three observations across scales. First, the BQ–QLoRA training-loss
+gap exists at every scale: 0.12 nats on 1.5B, 0.16 nats on 7B, 0.17 nats on 72B (at step 3000), all in
+the same direction. Second, NormScale and LearnThresh are point-wise indistinguishable within seed
+variance—neither variant fits training better, which is expected since they share the same hypothesis
+class up to a per-layer scalar threshold. Third, at 72B the gap is larger in absolute terms but the
+test-set Avg favors BQ by 3 pts (Table 1); the wider train/test gap at scale is consistent with the
+regularization-vs-capacity argument in Theorem 1, where BQ’s bounded hypothesis class becomes
+increasingly favorable as the unconstrained class grows.
+15
+
+
+E
+STE Variant Ablation
+We evaluate STE variants on Qwen2.5-7B-Instruct (4-bit NF4, rank 16, 3,000 steps, α = 32, single
+seed). Each variant differs from NormScale in exactly one of (i) the forward scaling rule, (ii) the STE
+backward, (iii) the binarization threshold, or (iv) the initialization of s.
+Variant definitions.
+All variants share the binary forward ∆W = s c sign(B∗−τB) sign(A∗−τA)
+with U(−0.5, 0.5) latent initialization and FP32 latent updates; unless stated otherwise, c = γ =
+α/√rdin, τA = τB = 0, and s0 = 0.
+• NormScale (main paper). Norm-preserving scaling c = γ with the clipped STE, which replaces
+the (zero) sub-gradient of sign by ∂sign(x)/∂x ≈1[|x| ≤1].
+• StdScale. As NormScale but with the standard LoRA scaling c = α/r in place of γ.
+• ScaledSTE. As NormScale but with the triangular STE ∂sign(x)/∂x ≈max(0, 1 −|x|).
+• LearnThresh (main paper). As NormScale but with learnable per-matrix thresholds τA, τB,
+updated jointly with A∗, B∗, s; the STE mask is centered at the threshold, 1[|x −τ| ≤1]. Allows
+asymmetric binarization ( ˜Aij = +1 when A∗
+ij > τA).
+• ScaleInit0.1. As NormScale but with s0 = 0.1 instead of 0. Violates the soft-start invariant of
+Proposition 1.
+Table 10: STE variants on Qwen2.5-7B-Instruct (single seed, 3,000 steps, α = 32). Avg = mean of
+{MMLU, ARC-C, HellaSwag, TQA, GSM8K}; Avg∗excludes TQA.
+Method
+WT-PPL↓
+MMLU
+ARC-C
+HellaSwag
+TQA
+GSM8K
+Avg
+Avg∗
+QLoRA
+10.47
+70.70
+60.84
+79.43
+59.56
+69.45
+68.00
+70.11
+NormScale
+9.65
+72.43
+63.82
+79.54
+61.16
+72.25
+69.84
+72.01
+StdScale
+9.64
+72.31
+63.65
+79.36
+61.89
+71.57
+69.76
+71.72
+ScaledSTE
+9.66
+72.53
+63.99
+79.57
+61.32
+72.40
+69.96
+72.12
+ScaleInit0.1
+28693.71
+25.51
+25.94
+26.05
+47.33
+0.00
+24.97
+19.38
+LearnThresh
+9.71
+72.26
+64.93
+79.76
+60.34
+72.18
+69.89
+72.28
+The four non-divergent variants (NormScale / StdScale / ScaledSTE / LearnThresh) fall within
+0.07 PPL and 0.20 Avg-points of one another, so the design space is robust to the choice of scaling
+rule, STE backward, and threshold. ScaleInit0.1 catastrophically diverges (PPL ∼28,000) because
+s0 = 0.1 violates Proposition 1: at step 0 every adapted layer already carries a random full-rank
+perturbation ∆W = 0.1 γ ˜B ˜A of Frobenius norm ≈0.1 α√dout (≈190 on a Qwen2.5-7B query
+projection), applied before any gradient signal, and training does not recover from it. We adopt
+NormScale and LearnThresh as the two main-paper representatives.
+Table 11: Per-task evaluation time (seconds) for STE-variant ablation on Qwen2.5-7B.
+Method
+wikitext
+mmlu
+arc_c
+hellaswag
+tfqa
+gsm8k
+total
+QLoRA
+252
+667
+186
+1271
+47
+4874
+2h 02m
+NormScale
+256
+670
+188
+1288
+48
+5798
+2h 17m
+StdScale
+255
+669
+187
+1287
+48
+6150
+2h 23m
+ScaledSTE
+256
+671
+186
+1287
+47
+5847
+2h 18m
+ScaleInit0.1
+257
+664
+187
+1279
+47
+7468
+2h 45m
+LearnThresh
+256
+671
+189
+1287
+48
+6143
+2h 23m
+F
+Scale Gate Dynamics Ablation
+The scale gate s (initialized to 0) is central to BQ-LoRA’s soft-start mechanism. We investigate
+whether alternative dynamics for s—monotonic constraints, oscillating modifiers, or alternating
+grow/decay schedules—can improve upon the default free-gradient baseline. All experiments use
+Qwen2.5-7B-Instruct, 4-bit NF4, rank 16, 5,000 Alpaca samples, 1,000 steps, in the preliminary
+16
+
+
+configuration (α = 1 for BQ-LoRA, warmup 100 steps). WT-PPL in this appendix comes from
+the preliminary in-house evaluation (4-bit base: 10.37), not from the lm-evaluation-harness word
+perplexity of the main tables. Best is the lowest WT-PPL over the periodic evaluations during training,
+Alp PPL is Alpaca validation perplexity capped at 50, and Commit. is the fraction of latent weights
+with |w| > 0.5.
+F.1
+Monotonic decay
+s0 = 0.04 (paper’s converged value), apply si+1 = β min(sprev, si) with β < 1. All decay rates
+produce adapter death (Table 12).
+Table 12: Monotonic decay from s0 = 0.04.
+β
+WT-PPL
+Best
+Alp PPL
+sfinal
+Commit.
+0.999
+10.37
+10.22
+50.0
+0.014
+0.016
+0.995
+10.37
+10.22
+50.0
+0.0003
+0.009
+0.99
+10.37
+10.22
+50.0
+∼0
+0.006
+F.2
+Monotonic growth
+si+1 = β max(sprev, si) with β ≥1. β = 1.0 achieves best PPL 10.04, β = 1.005 diverges
+(Table 13).
+Table 13: Monotonic growth from s0 = 0.
+β
+WT-PPL
+Best
+Alp PPL
+sfinal
+Commit.
+1.0 (max only)
+10.17
+10.04
+14.2
+0.037
+0.021
+1.001
+10.22
+10.05
+8.4
+0.072
+0.019
+1.005
+81,033
+10.07
+50.0
+1.659
+0.016
+F.3
+Oscillating scale modifier
+seff(t) = s(t)(1 + A env(t) sin(2πt/P)).
+Damped envelope 1/(1 + t/τ) achieves PPL 9.95,
+marginally above the free baseline 9.94 (Table 14).
+Table 14: Oscillating scale modifier.
+Variant
+WT-PPL
+Best
+Alp PPL
+sfinal
+Commit.
+Damp A=0.5, P=200
+10.07
+9.95
+12.5
+∼0
+0.024
+Damp A=0.5, P=300
+10.09
+9.96
+12.2
+∼0
+0.024
+Grow A=0.3, P=200
+10.12
+9.99
+12.1
+∼0
+0.024
+F.4
+Alternating grow/decay (“breathing”)
+Alternate s ←β↑max(sprev, s) and s ←β↓min(sprev, s). Net drift β↑β↓determines stability.
+Table 15: Alternating grow/decay with ratchet.
+β↑/β↓
+Net
+WT-PPL
+Best
+Alp
+sfinal
+1.1 / 0.9
+0.99
+10.33
+10.14
+50.0
+0.0002
+1.25 / 0.8
+1.00
+10.10
+9.96
+11.0
+0.004
+1.5 / 0.67
+1.005
+11.17
+9.93
+3.3
+0.043
+2.0 / 0.5
+1.00
+10.08
+9.95
+9.6
+0.016
+3.0 / 0.33
+0.99
+10.31
+10.10
+50.0
+0.004
+2.0 / 0.8
+1.60
+(diverged, s →1035)
+17
+
+
+F.5
+Summary
+Table 16: Best result per dynamics family.
+Family
+Best PPL
+∆vs. free
+Verdict
+Free (baseline)
+9.94
+—
+Optimal
+Oscillation (damped)
+9.95
++0.01
+Comparable
+Breathing (net= 1)
+9.95
++0.01
+Comparable
+Mono grow (β=1.0)
+10.04
++0.10
+Slightly worse
+Mono decay (all)
+10.22
++0.28
+Adapter death
+Across 30+ configurations spanning five families, no schedule ends training below the free-gradient
+baseline. The 1.5/0.67 breathing schedule reaches a lower minimum during training (9.93) but ends
+at 11.17. We therefore keep the zero-initialized, freely learned gate.
+G
+Rank and Step Ablation
+G.1
+Rank ablation
+At rank 8 the BQ–QLoRA gap widens. At rank 32 QLoRA degrades (PPL 10.48 →11.89) while
+BQ remains stable. The r=32 NormScale GSM8K (61.4) is likely a single-seed outlier; LearnThresh
+at r=32 achieves 73.2.
+Table 17: Rank ablation on Qwen2.5-7B-Instruct. Avg = mean of {MMLU, ARC-C, Hella, TQA,
+GSM8K}; Avg∗excludes TQA.
+Rank
+Method
+PPL
+MMLU
+ARC-C
+Hella
+TQA
+GSM8K
+Avg
+Avg∗
+r=8
+QLoRA
+10.48
+70.79
+60.41
+79.40
+59.27
+69.90
+67.95
+70.13
+NormScale
+9.98
+72.35
+64.51
+79.86
+61.63
+74.98
+70.67
+72.93
+LearnThresh
+9.99
+72.54
+64.68
+79.96
+61.24
+71.80
+70.04
+72.25
+r=32
+QLoRA
+11.89
+70.87
+61.69
+79.71
+59.80
+68.31
+68.08
+70.15
+NormScale
+10.04
+72.05
+62.80
+79.70
+57.83
+61.41
+66.76
+68.99
+LearnThresh
+10.04
+71.68
+63.23
+79.59
+61.03
+73.24
+69.75
+71.94
+G.2
+Step ablation
+At 1,000 steps QLoRA leads on PPL (9.74), MMLU and HellaSwag, while BQ already leads on
+ARC-C, TQA-MC2, GSM8K and both averages. From 1,000 to 3,000 steps (Table 1, 7B) QLoRA’s
+PPL degrades from 9.74 to 10.39 and its MMLU from 73.10 to 70.47, whereas BQ’s PPL improves
+(10.95 →9.87 for NormScale, 10.05 →9.86 for LearnThresh): longer training overfits the FP16
+adapter but not the binary one.
+Table 18: Step ablation on Qwen2.5-7B-Instruct (1,000 steps, single seed).
+Method
+PPL
+MMLU
+ARC-C
+Hella
+TQA
+GSM8K
+Avg
+Avg∗
+QLoRA
+9.74
+73.10
+62.54
+80.14
+61.70
+66.79
+68.85
+70.64
+NormScale
+10.95
+72.24
+64.93
+79.45
+62.32
+70.74
+69.94
+71.84
+LearnThresh
+10.05
+72.35
+65.19
+79.64
+62.06
+71.19
+70.09
+72.09
+H
+Update geometry: Qwen2.5 vs. LLaMA-2
+To understand why BQ-LoRA leads on Qwen2.5 but not uniformly on LLaMA-2 (Table 2), we
+reconstruct the adapter updates ∆W of every adapted projection from trained 7B checkpoints of both
+families (Alpaca, 3,000 steps, α = 32; 112 modules on Qwen2.5-7B, 128 on LLaMA-2-7B) and
+18
+
+
+measure three quantities per module: the participation ratio, the top-1 energy share σ2
+max/∥∆W∥2
+F ,
+and the relative update size ∥∆W∥F /∥Wbase∥F .
+Table 19: Geometry of trained 7B adapter updates (mean over modules). The isotropic floor of the
+top-1 share at r = 16 is 1/r = 0.0625.
+Family
+Method
+PR (of 16)
+Top-1 share
+∥∆W∥F /∥Wbase∥F
+mean |s|
+Qwen2.5-7B
+QLoRA
+8.07
+0.526
+0.077
+–
+NormScale
+15.92
+0.079
+0.162
+0.0052
+LLaMA-2-7B
+QLoRA
+8.36
+0.505
+0.064
+–
+NormScale
+15.97
+0.072
+0.215
+0.0086
+The mechanism is family-general.
+QLoRA concentrates about half of the update energy in a
+single direction on both families (top-1 share 0.51–0.53), consistent with its participation ratio of
+about 8/16. BQ-LoRA is near-isotropic on both (0.072–0.079, within 15–26% of the floor 1/r):
+binary signs under one scalar gate cannot allocate energy unevenly across directions, which is the
+implicit regularizer of §3.
+The demand on it is not.
+Under BQ-LoRA, where the direction is constrained and the gate is
+the only free magnitude, LLaMA-2 learns 1.65× larger gates and 1.33× larger relative updates
+than Qwen2.5. Under QLoRA, where directions are free, both families use small, concentrated
+updates, slightly smaller on LLaMA-2 (0.064 vs. 0.077), which rules out a naive “LLaMA-2 needs
+larger updates” explanation. Dynamic-rank training points the same way: QDyLoRA’s selected
+rank is r∗= 4 on all three seeds, while BQ-DyLoRA keeps r∗= 16 on two of three (Table 3);
+concentrated FP16 updates truncate cheaply, whereas near-isotropic binary updates spread energy
+over all r directions. Our interpretation is that instruction-tuning a strongly pretrained base (Qwen2.5,
+18T tokens) is largely a re-weighting of existing behavior, for which bounded isotropic updates are
+a good prior, whereas LLaMA-2 (2T tokens) needs more new behavior, which concentrated FP16
+directions (QLoRA, LoftQ) can inject more directly. This matches the mixed LLaMA-2 aggregates.
+I
+Adapter bit-width
+To test whether one bit is the right precision rather than a lucky point, we generalize the sign quantizer
+to a b-bit symmetric uniform grid inside the identical framework, varying only the quantizer. For
+b = 1 it is sign(·); for b > 1, with ∆= 2−(b−1),
+q(x) = clamp
+ round(x/∆), −2b−1, 2b−1 −1
+
+· ∆,
+so b = 2 gives {−1, −0.5, 0, +0.5} and b = 4 gives 16 levels from −1 to +0.875. The full 2b
+codebook is used, so storage is exactly b bits per parameter (a ternary grid would carry log2 3 = 1.58
+bits in 2 bits of storage). The backward pass is the clipped STE, which at b = 1 is identical to
+NormScale’s |x| ≤1 mask; a self-test verifies that the b = 1 path reproduces sign(·), so the 1-bit
+row is NormScale re-measured under the same protocol and seeds. Latent initialization, the soft start,
+rank, α, data, steps and evaluation are held fixed (Qwen2.5-7B, Alpaca, 3 seeds).
+Table 20: Adapter bit-width on Qwen2.5-7B (Alpaca, 3 seeds, mean±std). Storage in KB; Avg =
+mean of the four task metrics.
+Precision
+KB
+bits/param
+PPL↓
+MMLU
+ARC-C
+Hella
+TQA
+Avg
+1-bit (NormScale)
+1303
+1.03
+9.91 ± 0.22
+72.35 ± 0.10
+63.94 ± 0.36
+79.65 ± 0.24
+60.97 ± 0.54
+69.23
+2-bit
+2388
+1.94
+9.92 ± 0.05
+72.75 ± 0.22
+62.63 ± 0.09
+79.96 ± 0.34
+59.96 ± 1.20
+68.83
+4-bit
+5150
+4.18
+9.83 ± 0.02
+72.73 ± 0.03
+62.97 ± 0.76
+80.10 ± 0.11
+59.05 ± 0.72
+68.71
+Quality is not monotone in bit-width. One bit leads on ARC-C (+1.0–1.3) and TQA (+1.0–1.9), ties
+2-bit on PPL (4-bit’s −0.08 lies within 1-bit’s seed spread), and trails only on MMLU (−0.4) and
+HellaSwag (−0.3 to −0.45), giving the highest average of the three at 1.8–4× less storage. Training
+cost does not depend on b, since the latents are FP32 for every bit-width.
+19
+
+
+J
+Training cost
+We profile training under identical conditions: Qwen2.5-7B NF4 base, r = 16 on {q, k, v, o}, batch
+4× sequence length 1024, AdamW, gradient checkpointing, a single A100-80GB, and 50 measured
+steps after 10 warm-up steps.
+Table 21: Training cost vs. QLoRA on Qwen2.5-7B.
+Method
+Peak mem (GB)
+Step time (ms)
+Min / 1k steps
+Trainable params
+Optimizer state
+QLoRA
+14.26
+1079
+18.0
+10.09 M
+77 MB
+NormScale
+14.26
+1108 (+2.7%)
+18.5
+10.09 M (+112 scales)
+77 MB
+LearnThresh
+14.26
+1121 (+3.8%)
+18.7
+10.09 M (+336 scalars)
+77 MB
+BQ-LoRA’s FP32 latents occupy the same memory as QLoRA’s adapter weights, the optimizer state
+is identical, and peak memory is dominated by components shared across methods (the quantized
+base, activations and logits). The only measurable overhead is 2.7–3.8% step time from the sign
+and STE operations. The 13–16× reduction therefore applies to inference-time adapter storage and
+serving, not to training.
+K
+Implementation Details
+Hardware.
+A100-80GB (Ablations), H200-141GB (dataset ablation, 1.5B/7B/70B/72B).
+Hyperparameters.
+LR 2 × 10−4 with linear warmup over 300 steps, AdamW, weight decay 0.01,
+α = 32 for every method in the final runs (QLoRA scaling α/r, BQ-LoRA scaling γ = α/√rdin;
+only the preliminary training-dynamics runs of Appendix F used α = 1 for BQ-LoRA), global
+gradient-norm clipping 1.0, batch size 4× accum 4 (8 × 2 for the BQ-DyLoRA runs, the same
+effective batch), max sequence length 128, 3,000 steps, dropout 0.05. Latent weights initialized
+U(−0.5, 0.5); FP32 adapter forward.
+Common pitfalls (and fixes).
+1. Custom perplexity loops over short non-overlapping chunks inflate WikiText-2 perplexity
+by ∼3 points; we report the lm-evaluation-harness wikitext word perplexity.
+2. GSM8K uses the stock lm-evaluation-harness gsm8k task (8-shot, full chain-of-thought
+exemplars, strict-match). Custom formats that keep only the final number in the exemplars
+or cap generation at 64 tokens suppress chain-of-thought and are not comparable.
+3. For Qwen and LLaMA tokenizers, pad_token = eos_token; padding must be masked to
+−100 in labels or the model learns to predict EOS at every padding position.
+4. Leaving use_cache=False on during model.generate() causes O(N 2) KV recomputa-
+tion.
+5. BitsAndBytes-quantized layers do not expose base_layer.weight.shape;
+use
+out_features / in_features.
+6. When combining LoRA with gradient checkpointing on the base model,
+call
+model.enable_input_require_grads().
+20

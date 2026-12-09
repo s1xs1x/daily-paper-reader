@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-09 ~ 2026-12-08</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-09</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 31 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 17 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>20</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-08 06:59:53 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-09 04:53:32 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期精读20篇、速读11篇共31篇，重点集中在量化方向，其中《SoScale》与《JointQ》以9.0分并列最高。最值得关注的是FP4量化的二阶尺度搜索，以及联合尺度与整数优化的LLM量化思路，二者都指向更精细的量化策略设计。普通读者可以先从这两篇高分精读入手，再顺着AutoQS了解自动化量化策略的落地路径。</p>
+<p>今日筛选17篇论文（精读6篇、速读11篇），聚焦模型压缩与低比特推理。最值得关注的是BiLSTM情感分类器面向CPU部署的嵌入感知剪枝、蒸馏与量化（10.0分），以及TempQuant自适应温度量化（8.0分）。普通读者可优先看前者的部署思路，再结合BitPrefill等低比特加速工作判断落地可行性。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">20 篇</strong>
+    <strong class="dpr-home-dashboard-count">6 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SoScale: Second-Order Scale Search for FP4 Quantization">SoScale: Second-Order Scale Search for FP4 Quantization</span></li><li><span class="dpr-home-dashboard-paper-title" title="JointQ: Joint Scale-and-Integer Quantization for Large Language Models">JointQ: Joint Scale-and-Integer Quantization for Large Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="WM-Quant: Rollout-Aware Post-Training Quantization for JEPA-Style World Models">WM-Quant: Rollout-Aware Post-Training Quantization for JEPA-Style World Models</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Where the Weights Are: Embedding-Aware Pruning, Distillation, and Quantization of BiLSTM Sentiment Classifiers for CPU Deployment">Where the Weights Are: Embedding-Aware Pruning, Distillation, and Quantization of BiLSTM Sentiment Classifiers for CPU Deployment</span></li><li><span class="dpr-home-dashboard-paper-title" title="TempQuant: Learning Adaptive Temperatures for Quantized Language Models">TempQuant: Learning Adaptive Temperatures for Quantized Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="BQ-LoRA: Binary-Quantized Low-Rank Adapters as Implicit Regularizers for Parameter-Efficient Fine-Tuning">BQ-LoRA: Binary-Quantized Low-Rank Adapters as Implicit Regularizers for Parameter-Efficient Fine-Tuning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>20</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>6</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,7 +94,7 @@
     <strong class="dpr-home-dashboard-count">11 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AutoQS: Automated Quantization Strategy Design with Large Language Models">AutoQS: Automated Quantization Strategy Design with Large Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Joint Activation and Weight Quantization for Learned Image Compression">Joint Activation and Weight Quantization for Learned Image Compression</span></li><li><span class="dpr-home-dashboard-paper-title" title="Theoretical and Empirical Analysis of Sparse Convolution">Theoretical and Empirical Analysis of Sparse Convolution</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SoU-RHS: Bayesian Structured Sparsity for Compact Architecture Recovery in CNNs">SoU-RHS: Bayesian Structured Sparsity for Compact Architecture Recovery in CNNs</span></li><li><span class="dpr-home-dashboard-paper-title" title="BitPrefill: W1.58A4 Tensor-Core Acceleration for Compute-Bound LLM Prefill">BitPrefill: W1.58A4 Tensor-Core Acceleration for Compute-Bound LLM Prefill</span></li><li><span class="dpr-home-dashboard-paper-title" title="Exploring the Potential of Ultra-Low-Bit Inference on LLM Accelerators">Exploring the Potential of Ultra-Low-Bit Inference on LLM Accelerators</span></li></ul>
   </div>
   <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>11</strong></span></div>
 </section>

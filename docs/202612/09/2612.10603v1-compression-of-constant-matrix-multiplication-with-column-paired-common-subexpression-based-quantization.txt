@@ -1,0 +1,2352 @@
+Compression of Constant Matrix Multiplication with Column-Paired
+Common Subexpression-based Quantization
+Emre Bilgilia,∗, Arda Yurdakula
+aComputer Engineering Department, Boğaziçi University, 34342 , Istanbul, Türkiye
+A R T I C L E I N F O
+Keywords:
+quantization
+common subexpression elimination
+compression
+clustering
+A B S T R A C T
+Post-Training Quantization (PTQ) is widely used to reduce the memory and latency cost of Artificial
+Intelligence (AI) applications. A common approach is to define a target datatype and quantize the
+parameters to the target value range. The compression ratio of the model is determined by the selected
+datatype and cannot be tuned. In this study, a Common Subexpression Elimination (CSE)-based
+codebook-style quantization method is proposed for the matrix multiplication layers of a model. The
+constant matrices are quantized to increase the number of common subexpressions, thereby improving
+the compression ratio. Codebook style allows tuning the compression ratio via two parameters. It offers
+flexible datatype selection, from unconventional to conventional, for the quantized form. The proposed
+method achieves similar accuracy compared to Int8 and one of the state-of-the-art data types, NF4, in
+classification models. But it yields a Mean-Squared Error (MSE) that is 3× lower and a Peak Signal-
+to-Noise Ratio (PSNR) that is 4× higher compared to NF4 for time prediction and image restoration
+models at similar compression ratios. It also achieves a 77%–87% compression ratio for a 32-bit-
+trained baseline model with less than 1% accuracy loss in the same experiments.
+1. Introduction
+Artificial Intelligence (AI) applications consume an
+enormous amount of energy from training to inference. The
+green AI has emerged due to the resulting damage to the
+environment. Many methods have already been researched
+and implemented to make AI applications environmentally
+sustainable [1, 2]. For example, shrinking model sizes,
+utilizing low-bit data types, and leveraging existing trained
+models as a guide are some of the methods employed to
+reduce energy consumption [3]. Quantization and compres-
+sion play a crucial role in green AI studies [4, 5].
+Quantization is one of the key approaches for reducing
+the size, computation, and energy costs of AI applications.
+It reduces the bitwidth of the weights and activation values.
+The studies aim to maintain an acceptable accuracy while
+shrinking the data type [6, 7, 8]. They are grouped under two
+topics: Post-Training Quantization (PTQ) and Quantization-
+Aware Training (QAT). Although PTQ reduces accuracy
+more than QAT in many cases, it remains a valuable option
+because its computational cost is relatively lower [9]. Prepar-
+ing and deploying a large number of models amplifies the
+importance of cost reduction [10].
+The Common Subexpression Elimination (CSE) tech-
+nique is used by compilers to reduce computational cost. The
+idea behind it is to reuse the intermediate representations
+This research did not receive any specific grant from funding agencies
+in the public, commercial, or not-for-profit sectors. The first author was
+supported by the Scientific and Technological Research Council of Türkiye
+(TÜBİTAK) [2211-A National PhD Scholarship Programme]. The funding
+source had no involvement in the study design; in the collection, analysis,
+and interpretation of data; in the writing of the report; or in the decision to
+submit the article for publication.
+∗Corresponding author.
+emre.bilgili@bogazici.edu.tr (E. Bilgili)
+ORCID(s): 0000-0003-2341-5180 (E. Bilgili); 0000-0001-7132-0042 (A.
+Yurdakul)
+[11]. Redundant operations are eliminated to reduce pro-
+gram code size and speed up execution. Inference is a series
+of mathematical operations that can exploit the concept of
+CSE [12]. The models are usually trained with 32-bit and 64-
+bit floating-point values. Duplicate parameters occur with
+low probability within those value ranges. However, quan-
+tization increases the likelihood of parameter duplication. A
+common subexpression search method can be applied to the
+quantized matrices [13].
+CSE produces an operation graph that shows the order
+of calculations for the intermediate representations and fi-
+nal results. Quantization is applied before CSE to improve
+efficiency, as it generates a set of potential CSE graphs to
+construct [14, 15]. Then, a search is performed to explore the
+most efficient graph [16]. As long as the models grow, run-
+ning extensive search algorithms becomes infeasible [17].
+For this reason, heuristic algorithms are developed to ex-
+plore a valuable solution in minimal search time. The matri-
+ces are sliced into regions to shrink the search space [18, 19].
+In a region, the maximum size of common subexpressions
+is limited to narrow the possibilities [20]. In this way, the
+search time is shortened. The efficiency of quantization and
+CSE derives from how they are applied to the matrices. A
+well-connected combination leads to fewer reductions in the
+accuracy and maximized compression [21].
+In this study, a CSE-aware quantization approach, namely
+AxRy, is developed to prevent underutilization for matrix
+multiplication layers in the models. It achieves compression
+by representing each matrix entry in exactly one two-term
+common subexpression and limiting the total number of
+two-term common subexpressions. Minimal degradation in
+the accuracy of non-quantized models is established by
+incorporating CSE and codebook quantization. A codebook
+holds the CSE-quantized values, which can be implemented
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 1 of 16
+arXiv:2612.10603v1  [cs.AR]  7 Dec 2026
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+by conventional or unconventional native datatypes available
+on the target hardware.
+AxRy compresses matrices as a result of the quantiza-
+tion and CSE. The compression ratio is adjusted by two
+parameters, which can also be used to tune the accuracy of
+the matrix multiplication. Depending on the requirements of
+the application, the user can trade off between compression
+and accuracy. The proposed method is compared with the
+8-bit Int8 and 4-bit NF4 datatypes [22]. It achieves similar
+accuracy to NF4 across the classification models but out-
+performs NF4 in the prediction and restoration models at
+similar compression rates. In addition, Int8 and NF4 produce
+a single compression ratio, whereas the proposed method
+allows adjustment of the compression ratio. Moreover, AxRy
+does not restrict the datatype of the parameters, enabling
+flexible hardware deployment. The type can be selected
+from any available datatype. The details are explained in the
+Sections 3 and 4.
+The rest of the paper is organized as follows. The utilized
+ideas are explained and sampled in Section 2. The proposed
+method is explained and discussed in Section 3. The Exper-
+iments are explained and commented on in Section 4. The
+study is concluded in Section 5.
+2. Related Work
+2.1. Quantization
+Quantization is one of the common operations to reduce
+the cost of Deep Learning applications in terms of power
+consumption, latency, and storage size [23]. It refers to
+mapping the number set of the weights to a narrower number
+set [24]. The data type of the model may be converted to a
+lower-precision data type. The aim is to shrink the model
+size, which reduces the storage size, latency, and power
+consumption in some cases. Accuracy is affected by the
+precision change [25]. Depending on the model, precision
+reduction is tolerable [26]. So, a bit size is selected by con-
+sidering the requested accuracy and other parameters such as
+storage size, latency, and power consumption. Quantization
+can be discussed in terms of the quantization stage, mapping
+function, and hardware deployment properties.
+2.1.1. Quantization Stage
+Quantization is performed during training, which is
+called QAT, or after training, which is called PTQ. The
+training process is modified to train weights with the target
+data type in QAT [27]. Quantized weights help to shrink the
+accuracy loss caused by low precision. In addition, the gra-
+dient vectors are quantized to reduce the power consumption
+of the training process [28]. On the other hand, the weights
+are trained with 32-bit and 64-bit floating points in PTQ. The
+weights are quantized to the target data type after training
+[29]. PTQ produces a result in a shorter time but with
+more sacrifice in accuracy. QAT increases computational
+complexity but provides higher accuracy than PTQ with the
+same data type in most cases [30]. In some models, PTQ
+provides similar accuracy to the original weights with an
+8-bit data type, while QAT provides similar accuracy with a
+4-bit data type [31].
+2.1.2. Mapping
+Mapping functions are constructed on a group of prop-
+erties, and all aim to maintain accuracy with the lowest
+possible reduction [32]. The value range of the weights is
+scaled into the value range of the target data type using
+a linear or nonlinear function. The linear function may be
+shifted depending on the positive and negative maximum
+values, or the positive and negative sides are scaled with
+different linear functions [33]. Besides, some intervals in the
+value range may affect accuracy more than others. Those
+intervals can be mapped to wider regions, and the remaining
+intervals can be mapped to narrower regions with a nonlinear
+function [34].
+The target data type defines the possible value range
+and distribution for the weights. Although the weights are
+trained with 32-bit floating points, the weights usually occur
+in a small value range [35]. The data distribution differs
+from application field to model type. Custom data types are
+constructed to provide more precision and accuracy for this
+narrow range. Some of them aim to present a wider value
+range, while others provide more precision for the values
+around zero [36]. The best-fitting data type is searched to
+keep the accuracy loss as minimal as possible.
+Some layers or neurons play a more critical role in the
+accuracy in some cases. For this reason, those critical places
+and their activations may be implemented with larger data
+types [37]. The implementation is updated with data type
+conversions across those layers. Although data type conver-
+sion adds a computation overhead, it is preferred to reduce
+accuracy loss. Using small data types for less important
+layers still benefits in terms of latency and memory size [38].
+2.1.3. Hardware
+The deployed hardware performs inference with its com-
+putational units. It forms the main bottleneck in realizing the
+benefits of quantization. If the quantized data type does not
+exist on the hardware, the weights need to be converted to a
+data type that exists on the hardware. For this reason, some
+data types may not improve latency and power consumption
+[39]. Activation data type should also be considered in terms
+of latency, power consumption, and memory. Larger data
+types may provide higher accuracy, but they consume more
+resources. Reducing the bit size by selecting a small data
+type reduces the storage size and memory usage [40]. In
+addition, eliminating a subset of values in the target data type
+may create more duplicated values for further reuse [41].
+2.1.4. Codebook
+Codebook quantization is a quantization type that con-
+structs an intermediate representation for a given data [42].
+A codebook is usually generated using a clustering method
+applied to the data. The data is mapped to the cluster centers
+to create codewords. The data entries are replaced with
+indicators for the codewords. The data is encoded, and the
+data size is reduced if the indicators consist of fewer bits than
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 2 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+the original data type. The data must be decoded for use in
+an application [43].
+Encoding-decoding mechanism can be applied to both
+scalar values and higher dimensional vectors [44]. The suc-
+cess ratio of the quantization is typically measured by the
+Mean Squared Error (MSE). The success rate, compression
+size, and codebook generation time are studied to be im-
+proved. Clustering methods, evolutionary algorithms, and
+neural network-based approaches are examples of techniques
+that are utilized to construct quantization codebooks [45, 46,
+47].
+2.2. Common Subexpression Elimination
+The Common Subexpression Elimination (CSE) is a
+term that refers to the removal of redundant operations. The
+duplicated operations, which are guaranteed to produce the
+same result, are eliminated to reduce the operation cost. The
+result of a subexpression is calculated once and reused for
+the subsequent occurrences [48]. The compilers search for
+common subexpressions in the intermediate representations
+in the code. They aim to maximize the number of common
+subexpressions [49]. Also, the algorithm procedures and
+data presentations are rearranged by developers to maximize
+common operations. The code size is reduced, and the exe-
+cution is sped up by eliminating redundant operations [50].
+If the application is deployed on customizable hardware, the
+area and power consumption are minimized [51].
+Constant Matrix Multiplication (CMM) is one area that
+can utilize CSE. For example, binary matrices are used
+for Advanced Encryption Standard (AES) in [52] and [53].
+Since the values are in the 0-1 set, multiplication is not
+required. The common subexpressions are searched in the
+equations of the result vector elements. If a group of ele-
+ments in the same columns occurs in multiple rows, they
+are replaced with additional indicators. The matrices are
+extended to include the indicators. The resulting matrices are
+analyzed in terms of gate delay and area. The results show
+that implementation with CSE reduces area and delay by up
+to 30% for the chosen matrices.
+Canonical Signed Digit (CSD) representation is applied
+on the matrix elements to replace the integer multiplication
+with a series of additions and subtractions in [54]. The
+equations for the result vector elements, which are integers,
+are rewritten with the CSDs. A layer-wise depth-first search
+algorithm is applied to the equations. The CSDs form the
+first layer. Each consecutive layer combines some of the
+expressions from the previous layer. A result vector element
+is produced at the last layer. Three-operand adders and
+subtractors are used to build the adder tree. The Field-
+Programmable Gate Array (FPGA) synthesis results show
+a reduction in resource usage and an increase in throughput.
+The search algorithm is applied to a CNN model in [55]. The
+model is quantized to the fixed-point datatype to maintain
+accuracy. The results show that the CSE can be utilized in
+FPGA implementation to reduce resource consumption and
+increase frames per second.
+A CNN model is constructed and retrained for 16-bit
+quantization in [56]. Some values in the 16-bit range are
+not used to increase the number of common subexpressions.
+The values are split into 4-bit values and processed in the
+proposed common subexpression units. The results show an
+important reduction in the filters and fully connected layers
+in terms of area, delay, and power consumption.
+2.3. Matrix Compression Formats
+Pruning produces sparse matrices. Ignoring zeros during
+inference reduces the computational complexity. The matrix
+compression formats are used to eliminate operations with
+zero elements [57]. Those formats usually compress non-
+zero elements into several one-dimensional arrays. Indicator
+arrays are used to realize the row and column indices of
+the elements. Processing the arrays performs matrix mul-
+tiplication without data loss. Decompression to the two-
+dimensional form is not required. The storage size and
+latency are reduced as zero elements are not recorded and
+processed [58].
+The Compressed Sparse Row (CSR), Compressed Sparse
+Column (CSC), and Common Coordinate (COO) formats
+compress the matrix into three arrays named row, column,
+and data arrays [59]. Those formats do not prioritize any
+area or data balance in the matrix. They are generalized for
+all sparse matrices regardless of zero-element distribution.
+Extended versions of those formats are produced for two
+main reasons. The first reason is utilizing parallel processing.
+The formats are manipulated to fit on multi-core hardware.
+For example, CSR2 format divides the one-dimensional
+arrays into a set of equal-sized blocks [60]. Each block is
+processed by a different core to accelerate the multiplication.
+Slicing the main arrays into blocks requires adding several
+indicator arrays to the format, but the resulting size overhead
+is negligible compared to the gain in speed. VCSR format
+is built on the CSR2 format for GPUs [61]. The rows are
+reordered to fit the same number of rows in each block.
+Zero elements are appended to the shorter rows in a block
+to make the rows the same length. The elements in each row
+are reordered to improve data access. The results show an
+8% improvement in terms of latency compared to the prior
+method HOLA [62].
+The second reason for extending existing matrix com-
+pression formats is to utilize local or global data dupli-
+cations. Some complex formats are constructed on CSR
+and other basic formats to increase the compression ratio
+through duplicated data. For example, CSX format focuses
+on consecutively repeated elements in each row [63]. It
+compresses those groups with run-length encoding. Each
+group is shown with a few indicator elements. Blocked Com-
+pressed Common Coordinate format divides the original
+matrix into equal rectangles [64]. The blocks are marked
+with indicators, but the blocks containing only zero ele-
+ments do not receive an indicator. So, empty blocks are not
+recorded. The inside of a block can be shown in the COO or
+CSR format. CSE idea and a matrix compression format are
+combined in [65]. Two-element common subexpressions are
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 3 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+Algorithm 1: Matrix Quantization Pseudocode.
+Input: Matrix 𝐓, 𝑐𝐴, 𝑐𝑅.
+Output: Quantized Matrix.
+1 quantizedMatrix ←EmptyCopy(𝐓)
+2 quantizedColumnPairs ←EmptyMatrix(𝑁, 𝑁)
+// Initialization Phase.
+3 columnList ←MatrixPartition(𝐓)
+4 for 𝑘←0 to 𝑁−1 do
+5
+for 𝑙←𝑘+ 1 to 𝑁do
+6
+elementPairs ←PairElements(columnList [𝑘], columnList [𝑙])
+// Clustering Phase.
+7
+angleList, radiusList ←PolarTransform(elementPairs)
+8
+angleClusters ←Clustering(angleList, 𝑐𝐴)
+9
+radiusClusters ←Clustering(radiusList, 𝑐𝑅)
+10
+angleCenters ←Centers(angleClusters)
+11
+radiusCenters ←Centers(radiusClusters)
+// Mapping Phase.
+12
+quantizedAngles ←AngleQuantization(angleList, angleCenters)
+13
+quantizedRadii ←RadiusQuantization(radiusList, radiusCenters)
+14
+quantizedElementPairs ←Reconstruction(quantizedAngles, quantizedRadii)
+15
+quantizedColumnPairs [𝑘][𝑙] ←quantizedElementPairs
+// Quantization Phase.
+16 columnPairList ←SelectColumPairs(quantizedColumnPairs, 𝐓)
+17 Update(columnPairList, quantizedMatrix)
+18 return quantizedMatrix
+searched in the columns of the quantized matrices. The CSR
+format is extended to record the explored subexpressions.
+They are written into four auxiliary arrays to be processed.
+The constructed compression format reduces the storage
+size compared to the CSR format with the help of CSE.
+Processing auxiliary arrays to perform matrix multiplication
+reduces the latency compared to the CSR. Performance
+depends on the number of explored subexpressions.
+3. The Proposed Method
+The method for obtaining a matrix quantized in AxRy
+format consists of the Initialization, Clustering, Mapping
+and Quantization phases. The algorithm is presented in
+Algorithm 1, and explained with a running toy example. Def-
+initions, formulas, and algorithms are introduced through the
+explanation. The Initialization phase is exemplified in Figure
+1.
+Let 𝐓be an 𝑀× 𝑁matrix, where 𝑀is the row number
+and 𝑁is the column number (Figure 1(a)). Let 𝐭𝑗be the 𝑗𝑡ℎ
+column in 𝐓(Figure 1(b), line 3 of Algorithm 1).
+The Initialization phase consists of two steps. In the first
+step, a set of column pairs is formed. In the second step,
+an element pair set is prepared for each column pair. Their
+definitions are given as follows:
+Definition 1. A column pair is defined as the matching of
+two different column vectors, (𝐭𝑘, 𝐭𝑙) of 𝐓, where 𝑘and 𝑙
+indicate the column indices (Figure 1(c)).
+T (M x N)
+...
+...
+Matrix
+a)
+b)
+c)
+d)
+t1,e
+t2,e
+t3,e
+t4,e
+t5,e
+t6,e
+t7,e
+t8,e
+t9,e
+t10,e
+t1,f
+t2,f
+t3,f
+t4,f
+t5,f
+t6,f
+t7,f
+t8,f
+t9,f
+t10,f
+Point 1:
+Point 2:
+Point 3:
+Point 4:
+Point 5:
+Point 6:
+Point 7:
+Point 8:
+Point 9:
+Point 10:
+t1 t2 t3
+tN-2 tN-1 tN
+ta tb
+tc td
+te tf
+te
+tf
+Figure 1: The initialization of the proposed method: a) Matrix
+multiplication layer weight extraction. b) Picking a matrix. c)
+Dividing the matrix into column vectors. d) Pairing the column
+vectors. e) Pairing the elements in a column pair.
+Note that 𝐓contains 𝑁(𝑁−1)
+2
+column pairs. Among them,
+only 𝑁
+2 column pairs must be picked to cover the matrix 𝐓.
+Definition 2. The elements in the same row of a column pair
+are defined as an element pair. It is indicated with (𝑡𝑖,𝑘, 𝑡𝑖,𝑙),
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 4 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+Mapped Circle of Angle Values
+r̃1
+r̃2
+2D Points for (te, tf) 
+1
+1
+2
+2
+3
+-3
+-2
+-1
+3
+-3
+-2
+-1
+X
+Y
+a)
+b)
+Mapped Line of Radius Values
+r1
+r2
+r3
+...
+r10
+a1
+a2
+a3
+...
+a10
+0
+0
+π
+π/2
+-π/2
+1
+2
+3
+4
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
+Clustered Angle Values
+c)
+Clustered Radius Values
+0
+π
+π/2
+-π/2
+Angle Quantization Points
+d)
+Radius Quantization Points
+ã1
+ã2
+ã3
+Lookup Table:
+ã1
+ã2
+ã3
+r̃1
+r̃2
+×
+=
+(ã 1, r̃ 1)
+(ã 1, r̃ 2)
+(ã 2, r̃ 1)
+(ã 2, r̃ 2)
+(ã 3, r̃ 1)
+(ã 3, r̃ 2)
+ 
+Figure 2: The clustering and mapping procedure in a column pair: a) 2-dimensional point construction. b) Extracting angle and
+radius values. c) Clustering the angle and radius values for given cluster numbers. d) Calculating the cluster centers.
+where 𝑘and 𝑙indicate the column indices and 𝑖indicates the
+row index.
+A column pair contains 𝑀element pairs, where 𝑀= 10
+in the toy example (Figure 1(d), line 6 of Algorithm 1). The
+element pairs of (𝐭𝑒, 𝐭𝑓) are labeled as colored points from 1
+to 10.
+The Clustering phase is performed separately for each
+column pair. Its explanation is illustrated on a single column
+pair (𝐭𝑒, 𝐭𝑓) using Figure 2 since the procedure is the same
+for all column pairs. The Clustering phase consists of three
+steps. In the first step, angle and radius values of the element
+pairs are calculated and listed. In the second step, the angle
+and radius lists are partitioned into clusters. In the third step,
+cluster centers are calculated.
+Let an element pair (𝑡𝑖,𝑘, 𝑡𝑖,𝑙) be a two-dimensional Carte-
+sian coordinate, where 𝑡𝑖,𝑘is the X-axis value and 𝑡𝑖,𝑙is the
+Y-axis value.
+Definition 3. Polar coordinates of an element pair, (𝑡𝑖,𝑘, 𝑡𝑖,𝑙)
+is defined as (𝑎𝑖, 𝑟𝑖), which are calculated as follows:
+𝑎𝑖=
+⎧
+⎪
+⎪
+⎪
+⎨
+⎪
+⎪
+⎪⎩
+arctan(
+𝑡𝑖,𝑙
+𝑡𝑖,𝑘),
+𝑡𝑖,𝑘> 0,
+arctan(
+𝑡𝑖,𝑙
+𝑡𝑖,𝑘) + 𝜋,
+𝑡𝑖,𝑘< 0,
+𝑡𝑖,𝑙≥0
+arctan(
+𝑡𝑖,𝑙
+𝑡𝑖,𝑘) −𝜋,
+𝑡𝑖,𝑘< 0,
+𝑡𝑖,𝑙< 0
+𝜋
+2 ,
+𝑡𝑖,𝑘= 0,
+𝑡𝑖,𝑙> 0
+−𝜋
+2 ,
+𝑡𝑖,𝑘= 0,
+𝑡𝑖,𝑙< 0
+(1)
+and
+𝑟𝑖=
+√
+𝑡2
+𝑖,𝑘+ 𝑡2
+𝑖,𝑙.
+(2)
+A column pair contains 𝑀element pairs meaning that
+there are 𝑀angles and 𝑀radii (Figure 2(a)).
+Definition 4. The angle list and radius list of the matrix 𝐓
+are defined as 𝐴and 𝑅, respectively. For each column pair
+(𝐭𝑘, 𝐭𝑙), its angle list and radius list, 𝐴𝑘,𝑙and 𝑅𝑘,𝑙, contain all
+𝑀angles and 𝑀radii, respectively (line 7 of Algorithm 1).
+The angle list is a unit circle. The radius list is a line which
+is bounded by with maximum and minimum positive values
+that appear in the list.
+In Figure 2(b) 𝐴𝑒,𝑓and 𝑅𝑒,𝑓are shown for the element
+pairs of Figure 2(a). The angle and radius lists are separately
+clustered as shown in Figure 2(c) and lines 8 and 9 of
+Algorithm 1. Note that the numbers of clusters in the 𝐴𝑘,𝑙
+and 𝑅𝑘,𝑙lists have to be provided as constant inputs, 𝑐𝐴and
+𝑐𝑅to Algorithm 1. In Figure 2(c), these numbers are given
+as (3, 2) for (𝑐𝐴, 𝑐𝑅). A column pair is represented with a
+lookup table constructed by 𝑐𝐴+ 𝑐𝑅elements as shown in
+Figure 2(d).
+Definition 5. The set of centers for the clusters over 𝐴and
+𝑅are defined as 𝐶𝐴
+𝑘,𝑙and 𝐶𝑅
+𝑘,𝑙. Then,̃ 𝑎𝑛and̃ 𝑟𝑚represent
+a center in 𝐶𝐴
+𝑘,𝑙and 𝐶𝑅
+𝑘,𝑙, respectively (lines 10 and 11 of
+Algorithm 1).
+The set of centers for the clusters over 𝐴𝑘,𝑙and 𝑅𝑘,𝑙are
+defined as 𝐶𝐴
+𝑘,𝑙and 𝐶𝑅
+𝑘,𝑙. Then,̃ 𝑎𝑛and̃ 𝑟𝑚represent a center
+in 𝐶𝐴
+𝑘,𝑙and 𝐶𝑅
+𝑘,𝑙, respectively (lines 10 and 11 of Algorithm
+1). Note that the sizes of 𝐶𝐴
+𝑘,𝑙and 𝐶𝑅
+𝑘,𝑙are equal to 𝑐𝐴and
+𝑐𝑅, respectively.
+In Figure 2(d), the cluster centers are identified with
+black stars. They are used to quantize every point in Fig-
+ure 2(a) in the Mapping phase, which is a single step:
+Each element in its polar form, (𝑎𝑖, 𝑟𝑖), is replaced with its
+corresponding cluster centers,̃ 𝑎𝑛∈𝐶𝐴
+𝑘,𝑙and̃ 𝑟𝑚∈𝐶𝑅
+𝑘,𝑙
+(Figure 3(a), lines 12 and 13 of Algorithm 1). Note that the
+procedure forms a codebook, which has to be converted back
+to Cartesian coordinates to be used in matrix multiplication
+as shown in Figure 3(b) and line 14 of Algorithm 1. In this
+figure, the quantization coordinates are demonstrated with
+empty stars. The rectangles are filled with gradient colours.
+The left edge colour is the same as the angle cluster colour,
+and the right colour is the same as the radius cluster colour.
+The Quantization Phase consists of column pair se-
+lection and replacement steps. Algorithm 1 quantizes all
+column pairs, but 𝑁
+2 of them have to be selected to exactly
+cover 𝐓. Then, the algorithm ends by representing matrix 𝐓
+with the selected column pairs (line 17 of Algorithm 1).
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 5 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+Algorithm 2: Select Column Pairs Pseudocode.
+Input: Matrix 𝐓, quantizedColumnPairs.
+Output: columnPairList.
+1 𝐐←EmptyMatrix(𝑁, 𝑁)
+2 columnPairList ←EmptyList()
+3 for 𝑘←0 to 𝑁−1 do
+4
+for 𝑙←𝑘+ 1 to 𝑁do
+5
+𝐐[𝑖][𝑗] ←CalculateQ(𝐓, quantizedColumnPairs [𝑖][𝑗])
+6 for 𝑘←0 to 𝑁
+2 do
+7
+(𝑖, 𝑗) ←IndexMinimum(𝐐)
+8
+columnPairList.append((𝑖, 𝑗))
+9
+for 𝑛←0 to 𝑁do
+10
+𝐐.clear((𝑖, 𝑛))
+11
+𝐐.clear((𝑗, 𝑛))
+12
+𝐐.clear((𝑛, 𝑖))
+13
+𝐐.clear((𝑛, 𝑗))
+14 return columnPairList
+Angle and Radius Quantization
+a1 -> ã1
+a2 -> ã2
+a3 -> ã2
+a4 -> ã3
+a5 -> ã3
+a6 -> ã3
+a7 -> ã3
+a8 -> ã1
+a9 -> ã1
+a10 -> ã1
+(a1, r1)
+(a2, r2)
+(a3, r3)
+(a4, r4)
+(a5, r5)
+(a6, r6)
+(a7, r7)
+(a8, r8)
+(a9, r9)
+(a10, r10)
+(ã1, r̃2)
+(ã2, r̃1)
+(ã2, r̃2)
+(ã3, r̃1)
+(ã3, r̃2)
+(ã3, r̃2)
+(ã3, r̃1)
+(ã1, r̃1)
+(ã1, r̃1)
+(ã1, r̃2)
+r1 -> r̃2
+r2 -> r̃1
+r3 -> r̃2
+r4 -> r̃1
+r5 -> r̃2
+r6 -> r̃2
+r7 -> r̃1
+r8 -> r̃1
+r9 -> r̃1
+r10 -> r̃2
+b)
+a)
+Quantization Groups
+1
+1
+2
+2
+3
+-3
+-2
+-1
+3
+-3
+-2
+-1
+X
+Y
+(ã1, r̃1)
+(ã2, r̃1)
+(ã2, r̃2)
+(ã3, r̃2)
+(ã3, r̃1)
+(ã1, r̃2)
+Figure 3: The quantization of the matrix elements: a) Angle
+and radius quantization. b) Quantization of the points.
+3.1. Implementation Details
+For the clustering in lines 8 and 9 of Algorithm 1, the
+K-Means algorithm is used [66], as exact solutions can be
+obtained in polynomial time on one-dimensional data [67]
+and ring data [68].
+The column pair selection function at line 16 of Al-
+gorithm 1 is implemented as a greedy algorithm, which is
+presented in Algorithm 2. This algorithm uses a distance
+metric between quantized and original matrix entries to
+prioritize the column pairs:
+Definition 6. Quantization distance matrix 𝐐is an 𝑁× 𝑁
+matrix that records all 𝑄𝑘,𝑙combinations, which is defined
+as follows:
+𝑄𝑘,𝑙=
+𝑀
+∑
+𝑖=1,𝑘≠𝑙
+|𝑡𝑖,𝑘−̃ 𝑡𝑖,𝑘| + |𝑡𝑖,𝑙−̃ 𝑡𝑖,𝑙|, ∀(𝐭𝑘, 𝐭𝑙).
+(3)
+Here,̃ 𝑡represents the quantized version of an element 𝑡. Note
+that, 𝑄𝑘,𝑙is defined for a column pair (𝐭𝑘, 𝐭𝑙). 𝐐is symmetric
+because 𝑄𝑖,𝑗equals to 𝑄𝑗,𝑖. However, its main diagonal is not
+defined because it is neither generated nor used.
+𝐐contains 𝑁2 −𝑁entries, but as the matrix is symmet-
+ric, only half of them are sufficient for Algorithm 2. Using
+it, 𝑁
+2 column pairs are selected by prioritizing those with the
+lowest 𝑄𝑘,𝑙. This selection is exemplified in Figure 4, which
+shows a 𝐐matrix for 𝑁= 6. In part (a), 11 is the minimum
+value of 𝐐. Its indices are selected to form the first column
+pair, (𝐭3, 𝐭5). The rows and columns using these indices are
+cleaned to finish the first iteration as shown in Figure 4(b).
+The minimum value among the remaining values is 13. Its
+indices point the next column pair, (𝐭1, 𝐭2). After cleaning,
+the used columns and rows are cleaned as shown in Figure
+4(c); the remaining columns are paired: (𝐭4, 𝐭6). Since the
+matrix is empty, the process finished. This algorithm ensures
+that all columns are paired, and each column is used exactly
+once. The final column pair list consists of (𝐭3, 𝐭5), (𝐭1, 𝐭2),
+and (𝐭4, 𝐭6).
+The procedure concludes as the resulting quantized ma-
+trix is filled with the selected quantized column pairs in the
+replacement step (line 17 in Algorithm 1).
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 6 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+𝐐=
+⎡
+⎢
+⎢
+⎢
+⎢
+⎢
+⎢⎣
+−
+13
+47
+24
+19
+43
+13
+−
+56
+52
+12
+23
+47
+56
+−
+61
+𝟏𝟏
+91
+24
+52
+61
+−
+46
+85
+19
+12
+𝟏𝟏
+46
+−
+43
+43
+23
+91
+85
+43
+−
+⎤
+⎥
+⎥
+⎥
+⎥
+⎥
+⎥⎦
+→
+(a) Initial 𝐐.
+⎡
+⎢
+⎢
+⎢
+⎢
+⎢
+⎢⎣
+−
+𝟏𝟑
+−
+24
+−
+43
+𝟏𝟑
+−
+−
+52
+−
+23
+−
+−
+−
+−
+−
+−
+24
+52
+−
+−
+−
+85
+−
+−
+−
+−
+−
+−
+43
+23
+−
+85
+−
+−
+⎤
+⎥
+⎥
+⎥
+⎥
+⎥
+⎥⎦
+→
+(b) 𝐐after the first iteration.
+⎡
+⎢
+⎢
+⎢
+⎢
+⎢
+⎢⎣
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+−
+𝟖𝟓
+−
+−
+−
+−
+−
+−
+−
+−
+−
+𝟖𝟓
+−
+−
+⎤
+⎥
+⎥
+⎥
+⎥
+⎥
+⎥⎦
+.
+(c) 𝐐after the second iteration.
+Figure 4: Column pairing with three iterations on an example 𝐐.
+3.2. The Size of the Compressed Matrix After the
+Quantization
+Let̃ 𝐓represent the AxRy-quantized version of matrix
+𝐓. Recall that each column pair is represented with a lookup
+table containing 𝑐𝐴+ 𝑐𝑅elements (Figure 2(d)). As there
+are 𝑀rows in the matrix, those elements are referenced
+𝑀times for each pair (Figure 3(a)). Then, the number of
+elements to represent each column pair, 𝑆𝑝𝑎𝑖𝑟, is given as,
+𝑆𝑝𝑎𝑖𝑟= 𝑀+ 𝑐𝐴+ 𝑐𝑅.
+(4)
+A matrix contains 𝑁
+2 column pairs. Since the columns do
+not preserve the original order, 𝑁elements are required
+to record the order. So, the size of̃ 𝐓in terms of elements
+becomes
+𝑆𝑞𝑢𝑎𝑛𝑡𝑖𝑧𝑒𝑑= [𝑁
+2 (𝑀+ 𝑐𝐴+ 𝑐𝑅)] + 𝑁.
+(5)
+See that the size of the original matrix 𝐓is 𝑀𝑁. Then,
+the percentage of the size of the AxRy-quantized matrix
+compared to the original matrix,
+𝑆𝑞𝑢𝑎𝑛𝑡𝑖𝑧𝑒𝑑
+𝑆𝑜𝑟𝑖𝑔𝑖𝑛𝑎𝑙, is labeled as
+𝛼𝑒𝑙𝑒𝑚𝑒𝑛𝑡, and given as
+𝛼𝑒𝑙𝑒𝑚𝑒𝑛𝑡=
+[ 𝑁
+2 (𝑀+ 𝑐𝐴+ 𝑐𝑅)] + 𝑁
+𝑀𝑁
+× 100%
+=𝑀+ 𝑐𝐴+ 𝑐𝑅+ 2
+2𝑀
+× 100%.
+(6)
+Equation (6) shows that the element-wise compressed size
+ratio does not depend on 𝑁, but is defined by 𝑀, 𝑐𝐴, and 𝑐𝑅.
+Thus, the compression is effective when 𝑀≫𝑐𝐴+ 𝑐𝑅. For
+very high numbers of 𝑀, the element-wise compressed size
+converges to 50% of the original one, as each column pair
+contains two columns. As shown in Figure 5, Int8 and NF4
+datatypes have the same number of elements because they do
+not use a lookup table to represent multiple element groups
+with a single element. The proposed method has slightly
+more than half as many elements as Int8 and NF4 due to
+Equation (6).
+Similar computations are also carried out over bit widths,
+𝜔. The proposed method does not impose restrictions on
+the angle and radius datatypes. They can be selected from
+any conventional or custom datatypes. Then, their bitwidths,
+𝜔𝐶𝐴and 𝜔𝐶𝑅, are decided by the user. The lookup table size
+is determined by 𝑐𝐴and 𝑐𝑅. Let 𝑣denote a pointer indicating
+0
+2000
+4000
+6000
+8000
+10000
+Dimension N of N × N Matrix
+0
+20
+40
+60
+80
+100
+Element Number (106)
+NF4
+Int8
+(cA, cR) = (4, 4)
+(cA, cR) = (8, 8)
+(cA, cR) = (12, 12)
+0.5x
+0.5x
+NF4
+Int8
+(cA, cR) = (12, 12)
+(cA, cR) = (8, 8)
+(cA, cR) = (4, 4)
+Figure 5: Element-wise compressed size comparison for a group
+of configurations on square matrices.
+an element (̃𝑎,̃ 𝑟) in the lookup table. Hence, the size of the
+indicators, 𝜔𝑣, is given as
+𝜔𝑣= ⌈log2(𝑐𝐴× 𝑐𝑅)⌉.
+(7)
+Using 𝜔𝑣, 𝜔𝐶𝐴, and 𝜔𝐶𝑅, the number of bits to show a
+column pair, 𝑠𝑝𝑎𝑖𝑟, is calculated as
+𝑠𝑝𝑎𝑖𝑟= 𝑀𝜔𝑣+ 𝑐𝐴𝜔𝐶𝐴+ 𝑐𝑅𝜔𝐶𝑅.
+(8)
+Recall that the order of 𝑁columns is recorded with 𝑁num-
+bers. The bit width of the column indices, 𝜔𝑁, is calculated
+as
+𝜔𝑁= ⌈log2 𝑁⌉.
+(9)
+Thus, the equation for the bit size of the compressed matrix
+becomes
+𝑠𝑞𝑢𝑎𝑛𝑡𝑖𝑧𝑒𝑑= [𝑁
+2 (𝑀𝜔𝑣+𝑐𝐴𝜔𝐶𝐴+𝑐𝑅𝜔𝐶𝑅)]+𝑁𝜔𝑁. (10)
+Let 𝜔𝑡be the size of an element of matrix 𝐓. Then, the bit
+size of the original matrix is 𝑀𝑁𝜔𝑡. Thus, the percentage
+of the total bits of the AxRy-quantized matrix compared to
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 7 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+0
+2000
+4000
+6000
+8000
+10000
+Dimension N of N × N Matrix
+0
+100
+200
+300
+400
+500
+600
+700
+800
+Storage Size (Mb)
+0.5x
+0.125x
+0.125x
+0.25x
+Int8
+(cA, cR) = (12, 12)
+NF4
+(cA, cR) = (8, 8)
+(cA, cR) = (4, 4)
+Figure 6: Bit-wise compressed size comparison for a group of
+configurations on square matrices, where 𝜔𝐶𝐴= 𝜔𝐶𝑅= 32.
+the original matrix, 𝑠𝑞𝑢𝑎𝑛𝑡𝑖𝑧𝑒𝑑
+𝑠𝑜𝑟𝑖𝑔𝑖𝑛𝑎𝑙, is labeled as 𝛼𝑏𝑖𝑡, and given as
+𝛼𝑏𝑖𝑡=
+[ 𝑁
+2 (𝑀𝜔𝑣+ 𝑐𝐴𝜔𝐶𝐴+ 𝑐𝑅𝜔𝐶𝑅)] + 𝑁𝜔𝑁
+𝑀𝑁𝜔𝑡
+× 100%
+=(𝑀𝜔𝑣+ 𝑐𝐴𝜔𝐶𝐴+ 𝑐𝑅𝜔𝐶𝑅) + 2𝜔𝑁
+2𝑀𝜔𝑡
+× 100%.
+(11)
+Effectively, 𝑐𝐴and 𝑐𝑅are selected as small numbers com-
+pared to 𝑀. So, 𝜔𝑣appears as a small number, too. Let
+assume that 𝜔𝑡, 𝜔𝐶𝐴, and 𝜔𝐶𝑅are at most 𝜔𝑡. When 𝑀and
+𝑁gets very large, the ratio approaches to 𝜔𝑣
+2𝜔𝑡+ log 𝑁
+𝑀𝜔𝑡. To
+visualize its effect, three AxRy configurations are plotted
+in Figure 6 along with Int8 and NF4 datatypes to com-
+pare bit-wise compressed sizes on square matrices, where
+𝑁∈[1, 10000] and 𝜔𝐶𝐴= 𝜔𝐶𝑅= 32. The first AxRy
+configuration example, (𝑐𝐴, 𝑐𝑅) = (12, 12), shows similar
+performance with NF4 since 𝜔𝑣= 8 and also NF4 requires
+8 bits to show an element pair. They yield a storage size of
+nearly half of the Int8 configuration. The remaining AxRy
+examples, (𝑐𝐴, 𝑐𝑅) = (8, 8) and (𝑐𝐴, 𝑐𝑅) = (4, 4), produce
+smaller sizes than NF4 as their 𝜔𝑣are equal to 6 and 4
+respectively. The storage sizes of the related matrices are
+37.5% and 25% of the Int8 implementations, respectively.
+This gap is due to the fact that Int8 represents every element
+pair with 16 bits.
+3.3. Design Space Exploration
+In a realistic usecase, the designers may provide the
+maximum amount of storage size as a threshold, and re-
+quest the optimum 𝑐𝐴and 𝑐𝑅values instead of running all
+configurations one by one in Figure 7, which shows the
+number of possible configurations to explore for a given
+𝛼𝑏𝑖𝑡. This figure reveals that even though the ratio increases
+linearly, the number of possible configurations increases
+exponentially.
+To limit the search space, upper and lower thresholds can
+be imposed in line with the requirements of the target system.
+8
+10
+12
+14
+16
+bit (%)
+0
+100
+200
+300
+400
+500
+Number of Configurations
+Figure 7: The number of configurations achieving up to the
+given 𝛼𝑏𝑖𝑡for a 1000 × 1000 matrix, where 𝜔𝑡= 32.
+The smallest size matrix after compression with AxRy is
+achieved at (𝑐𝐴, 𝑐𝑅) = (4, 4). Here, 𝛼𝑏𝑖𝑡= 6.3%. So, this
+configuration constitutes the lowest bound. For 𝛼𝑏𝑖𝑡= 14,
+there are 269 configurations. For 𝛼𝑏𝑖𝑡= 12, there are 91
+configurations. If the search range is restricted to 𝛼𝑏𝑖𝑡=
+[12, 14], then it is sufficient to search only 269 −91 = 178
+different configurations.
+Further reduction in the overall search time can be
+achieved by running the Clustering Phase only once and
+reusing it all other configurations in the search space.
+Definition 7. Let 𝜙denote the set of 𝑐𝐴configurations.
+Similarly, let 𝜌denote the set of 𝑐𝑅configurations.
+The number of possible configurations to be searched are
+|𝜙|×|𝜌|. However, the Clustering Phase for multiple config-
+urations can be completed in |𝜙|+|𝜌| steps instead of |𝜙|×|𝜌|
+steps, as clustering in each dimension is done separately at
+each dimension as shown in Figure 2(c). Say, |𝜙| = 3, |𝜌| =
+2. Then, there will be three clustering phases for ∀𝑐𝐴∈𝜙
+and two clustering phases for ∀𝑐𝑅∈𝜌. Note that there are
+|𝜙| × |𝜌| lookup tables which can be formed by matching
+every 𝑐𝐴∈𝜙with every 𝑐𝑅∈𝜌. Then, the remaining steps
+of Algorithm 1 can be carried out for each configuration
+separately. The configuration with the best success metric
+is selected to quantize the matrix 𝐓.
+4. Experiments and Results
+The constructed models and used datasets are explained
+in Section 4.1. The effects of 𝑐𝐴and 𝑐𝑅selection over the
+quantization distance and accuracy are analyzed. The size
+and accuracy are compared with the Int8 and NF4 datatypes.
+The runtime of the proposed method is analyzed in Section
+4.4.
+4.1. Experiment Setup
+A set of experiments is conducted using four different
+Deep Learning tasks to analyze the effects of quantization
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 8 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+on both the matrix itself and matrix multiplication. The
+purpose of the multiple model bases and data selections is
+to demonstrate the effects of quantization across different
+domains and model types.
+The ConvNeXtV2-Atto model is the smallest one in
+the second generation of the ConvNeXt, autoencoder-based
+image classifier series [69]. A pretrained sample is acquired
+from the Timm library [70]. It consists of 3.4 × 106 pa-
+rameters and 25 matrix-multiplication layers, as it is an
+autoencoder-based model. It is trained with the CIFAR10
+dataset [71]. It contains 10 classes, with 50000 training and
+10000 test images distributed equally. 24 of 25 matrices are
+quantized because the last layer has 10 rows corresponding
+to the 10 classes of the CIFAR10 dataset. The quantized
+layers form 88.3% of the model.
+A simple Multi-Layer Perceptron (MLP) model is trained
+with the Human Activity Recognition Trondheim (HARTH)
+dataset [72]. It is time-series data from the Internet of
+Things (IoT) domain. Two three-axial accelerometers are
+attached to the thighs and lower backs of 22 subjects. Their
+activities are recorded at 50 samples per second over two
+hours. The axis values of both accelerometers are grouped
+to prepare the data for the model. A five-second window is
+slid with one-second steps. A window contains 1500 values
+as five-second window × 50 samples × two accelerometers
+× three axes = 1500. 37727 inputs are created in this way.
+Activities are labeled with twelve actions. Similar actions
+are merged because the dataset is imbalanced and contains
+fewer samples from those classes. The resulting eight classes
+are used to build a three-layered MLP model. It consists of
+2 × 105 elements. The last layer is not quantized because it
+contains only eight rows, equal to the number of classes. The
+quantized layers form 99.6% of the model.
+A simplified version of the PatchTST transformer model,
+comprising two transformer encoder blocks, is constructed
+for time-series prediction in the third experiment [73]. The
+model consists of 3×105 elements, including a convolutional
+patch embedding layer, two stacked Transformer encoder
+blocks, and a final linear projection layer. Four matrices from
+each encoder block and the final layer, a total of 9 matrices,
+are quantized. Those layers form 94.3% of the model. The
+ETTm2 dataset from the ETT-small set is used to build
+the prediction model [74]. Load and oil temperatures are
+measured at an electrical transformer, with seven attributes
+sampled every 15 minutes. A sliding window with a 128-
+sample length and a 4-sample stride is applied to collect
+input and output samples. The first 96 samples are used for
+the look-back, and the next 32 are used for prediction. Since
+some sensors are temporarily broken, some attributes are
+not recorded for some hours. Up to 48 consecutive missing
+samples are interpolated between the start and end values in
+an attribute. Longer missing sequences are ignored from the
+sample collection. 11414 samples are collected and split in a
+4:1 ratio for training and testing. The values are normalized
+to the 0-1 range, and Mean Squared Error (MSE) is used to
+measure accuracy.
+The same architecture as the ETT Prediction model is
+used in the fourth experiment on the OpenPhoto image re-
+construction dataset [75]. The layers are enlarged to improve
+the accuracy, so the number of parameters is increased to
+106. The input images are tiled and fed to the model. So,
+the convolutional patch embedding layer is replaced with a
+linear projection layer that maps each flattened patch vector
+into the hidden dimension. It is followed by two encoder
+blocks and a final projection layer. Including the first layer,
+a total of 10 matrices are quantized. Those layers form
+99.5% of the model. The OpenPhoto dataset consists of 4500
+training and 500 test images. Each image has its original and
+damaged versions. The accuracy is measured using the Peak
+Signal-to-Noise Ratio (PSNR) between the reconstructed
+image and its original.
+4.2. Analysis of Quantization Distance and
+Accuracy
+The success of quantization is measured in two ways: the
+distance between the original and quantized matrices and the
+deviation in the results. The experiments are performed on
+(𝜙, 𝜌) ∈([4, 12], [4, 12]) range. The smallest 𝑐𝐴is selected
+as 4 because every element pair can appear in exactly one of
+the four different Cartesian quadrants. Though the smallest
+𝑐𝑅can be 1, the minimum 𝑐𝑅in the experiments is selected
+as 4 to match with 𝑐𝐴.
+The quantization distance of a matrix, 𝐷𝐓is calculated
+as follows:
+𝐷𝐓=
+𝑀
+∑
+𝑖=1
+𝑁
+∑
+𝑗=1
+|𝑡𝑖,𝑗−̃ 𝑡𝑖,𝑗|
+(12)
+The quantization distance of a model is the sum of 𝐷𝐓values
+of all quantized layers. 𝜔𝐶𝐴and 𝜔𝐶𝑅are set to 32 bits in
+the AxRy form. The quantization distance results are shown
+in Figure 8. The results ensure that, for any configuration
+pair, the quantization distance decreases when either 𝑐𝐴or
+𝑐𝑅is incremented by one. The tendency of the quantization
+distance shows that the angle parameter is more significant
+than the radius parameter. The worst results occur in the
+row where 𝑐𝐴= 4. Increasing 𝑐𝐴dramatically reduces the
+quantization distance, while increasing 𝑐𝑅slightly reduces
+it.
+The accuracy results for the CIFAR10 ConvNeXtV2-
+Atto model and HARTH MLP model are shown in Figure 9.
+They show a similar tendency to the quantization distance
+results. Increasing 𝑐𝐴yields better results than increasing
+𝑐𝑅. However, the values do not form a smooth curve. Incre-
+menting 𝑐𝐴or 𝑐𝑅slightly reduces accuracy at some points.
+The MSE results for the ETT Prediction model are shown in
+Figure 10. MSE values are expected to be lower for better
+results. The results show a similar slope with quantization
+distance values of the model. They improve significantly by
+increasing 𝐴, and minor fluctuations occur through changing
+𝑅. The PSNR results for the OpenPhoto Restoration model
+are shown in Figure 11. The results form increasing and
+fluctuating values from (𝑐𝐴, 𝑐𝑅) = (4, 4) to (𝑐𝐴, 𝑐𝑅) =
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 9 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+24000
+32000
+40000
+48000
+56000
+64000
+Quantization Distance
+30000
+40000
+50000
+a) CIFAR10 ConvNeXtV2-Atto Model Quantization Distance Results
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+750
+1000
+1250
+1500
+1750
+2000
+Quantization Distance
+750
+1000
+1250
+1500
+1750
+b) HARTH MLP Model Quantization Distance Results
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+2000
+2500
+3000
+3500
+4000
+4500
+Quantization Distance
+2000
+3000
+4000
+c) ETT Prediction Model Quantization Distance Results
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+6000
+8000
+10000
+12000
+14000
+16000
+Quantization Distance
+8000
+10000
+12000
+14000
+d) OpenPhoto Restoration Model Quantization Distance Results
+Figure 8: The model quantization distance results for (𝜙, 𝜌) ∈([4, 12], [4, 12]).
+(12, 12). In this model, increasing 𝑐𝑅improves the results
+around 𝑐𝑅= 8.
+Incrementing 𝑐𝐴or 𝑐𝑅by one ensures that the quan-
+tization distance decreases. However, the success metric
+(accuracy, MSE, or PSNR) does not improve at some in-
+crements. The reason for this discrepancy is that two con-
+secutive configurations may construct different quantization
+points. Some neurons are more effective than others, and
+quantization does not change the parameter values equally.
+For this reason, the success metric results do not form a
+smooth curve as occurs in the quantization distance results.
+The angle and radius parameters contribute equally to the
+compression size. However, both the quantization distance
+and success metric results indicate that the angle parameter
+dominates the radius parameter in determining quantization
+success. This is due to the fact that shifting the radius of a
+point only changes the magnitudes of its 𝑥and 𝑦components
+of an element pair, whereas changing the angle may change
+their signs after clustering. Hence, better results are obtained
+when 𝑐𝐴> 𝑐𝑅.
+4.3. Compressed Size and Accuracy Evaluation
+The proposed method is compared with the Int8 and
+NF4 datatypes from the bitsandbytes quantization library
+[22] on the models in Section 4.1. The matrix multiplication
+layers of the models are quantized with Int8, NF4, and five
+AxRy configurations with different 𝜔𝑣values. The smallest
+AxRy configuration is selected as (𝑐𝐴, 𝑐𝑅) = (4, 4) whereas
+the largest AxRy configuration is found automatically by
+the design exploration method explained in Section 3.3 so
+that the selected configuration remains in the 8% range
+of the baseline configuration. The achieved success scores
+for all configurations are given in Table 1. This table also
+shows that in some cases, quantization removes a portion
+of the noise. In AxRy configurations, accuracy surpasses
+the baseline, yielding better results. In the CIFAR10 Atto
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 10 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+Table 1
+The Success Metrics Results.
+Test
+(Metric)
+Baseline
+Int8
+NF4
+Performance
+Optimized AxRy
+AxRy
+(𝑐𝐴, 𝑐𝑅) = (4, 4)
+CIFAR10
+(Accuracy)
+84.51%
+84.61%
+84.49%
+84.65%
+(𝑐𝐴, 𝑐𝑅) = (12, 8)
+81.59%
+HARTH
+(Accuracy)
+94.75%
+94.70%
+94.58%
+94.83%
+(𝑐𝐴, 𝑐𝑅) = (12, 5)
+90.33%
+ETT
+(MSE)
+0.079
+0.246
+0.251
+0.085
+(𝑐𝐴, 𝑐𝑅) = (12, 11)
+0.136
+OpenPhoto
+(PSNR)
+24.47
+4.89
+5.38
+22.6
+(𝑐𝐴, 𝑐𝑅) = (12, 10)
+17.33
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+81.6
+82.4
+83.2
+84.0
+Accuracy (%)
+82.5
+83.0
+83.5
+84.0
+a) CIFAR10 ConvNeXtV2-Atto Model Accuracy Results
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+88.5
+90.0
+91.5
+93.0
+94.5
+Accuracy (%)
+91
+92
+93
+94
+b) HARTH MLP Model Accuracy Results
+Figure 9: The accuracy results for (𝜙, 𝜌) ∈([4, 12], [4, 12]).
+model, (𝑐𝐴, 𝑐𝑅) = (12, 8) configuration reaches 84.65%
+accuracy, and Int8 reaches 84.61% while the baseline is
+84.51%. In the HARTH MLP model, (𝑐𝐴, 𝑐𝑅) = (12, 5)
+configuration reaches 94.83% while the baseline is 94.75%.
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+0.090
+0.105
+0.120
+0.135
+0.150
+Mean Squared Error
+0.09
+0.10
+0.11
+0.12
+0.13
+ETT Prediction Model Mean Squared Error Results
+Figure 10: The MSE results for (𝜙, 𝜌) ∈([4, 12], [4, 12]).
+In other experiments, the best (𝑐𝐴, 𝑐𝑅) configurations show
+performance close to the baseline models.
+Recall that 𝜔𝑣
+=
+4 for (𝑐𝐴, 𝑐𝑅)
+=
+(4, 4). At this
+configuration, success metric decreases by more than 2% in
+classification models and more than 20% in prediction and
+restoration models as shown in Table 1. This is due to the fact
+that the CIFAR10 Atto and HARTH MLP models produce
+a single classification score for each input image while the
+ETT Prediction and OpenPhoto Restoration models con-
+struct a group of values as the outputs. Construction models
+require greater precision, while classification models require
+less. Table 1 shows that the Int8 and NF4 datatypes show
+similar performance to the AxRy method in the classification
+models, but their performance weakens in the construction
+models.
+While measuring the compressed model sizes, it has to
+be recalled that the Int8 and NF4 datatypes include scaling
+factors and offsets [22]. Another important thing to mention
+is that the layers without matrix multiplications are not
+quantized. Figures 12 and 13 present the sizes of the models
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 11 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Angle Values
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Radius Values
+18
+19
+20
+21
+22
+Peak Signal-to-Noise Ratio (dB)
+18
+19
+20
+21
+22
+OpenPhoto Restoration Model Peak Signal-to-Noise Ratio Results
+Figure 11: The PSNR results for (𝜙, 𝜌) ∈([4, 12], [4, 12]).
+with respect to 𝛼𝑒𝑙𝑒𝑚𝑒𝑛𝑡and 𝛼𝑏𝑖𝑡. In all figures, 𝛼𝑒𝑙𝑒𝑚𝑒𝑛𝑡
+baseline and
+𝛼𝑏𝑖𝑡
+baseline are given as 100% since it is not compressed.
+The element sizes of Int8 and NF4 are calculated by
+counting the elements in their quantized forms. The sizes
+of the AxRy forms are calculated using Equation (5). The
+results are shown in Figure 12. The compressed sizes of
+Int8 and NF4 slightly exceed the original form in terms of
+element count due to the scaling factors and offsets. They
+also do not compress element-wise because each element is
+referenced by a single indicator. However, AxRy configura-
+tions exhibit more than 30% compression compared to the
+baseline.
+The model sizes in terms of bits are calculated using
+the checkpoint files excluding the metadata. Int8 is 8 bits,
+and NF4 is 4 bits. As those methods add scaling factors to
+the quantized layers, their respective compressed models are
+not exactly one-fourth or one-eighth of the original models,
+which are obtained after training with single precision float-
+ing point numbers. The results are shown in Figure 13. In all
+experiments, the NF4 datatype shows similar performance
+to the Int8 datatype while compressing 8% to 10% more
+than the baseline. The Int8 and NF4 datatypes reduce data
+resolution because their bit sizes are limited to 8 and 4
+bits, respectively. On the other hand, the target datatype is
+set to 32-bit floating point in AxRy for the experiments.
+In classification models, NF4 takes place between AxRy
+configurations. NF4 achieves lower accuracy than slightly
+larger-sized AxRy configurations though the compression
+amounts are similar. In the prediction and restoration mod-
+els, NF4 yields an MSE that is 3× higher and a PSNR that
+is 4× lower than AxRy at a similar size. AxRy achieves
+compressed size ratios of 12% for the restoration model and
+18% for the prediction model, while sacrificing 13% MSE
+and 10% PSNR. Int8 provides performance similar to NF4
+but at the cost of more than 1.5x the model size in all cases.
+Table 2
+The Average Runtime Percentage of the Phases for a Single
+Configuration.
+Models
+CIFAR10
+HARTH
+ETT
+OpenP.
+Runtime
+1 h
+10 min
+50 s
+7 min
+Clustering
+Phase
+90%
+82%
+60%
+87%
+Remaining
+Phases
+10%
+18%
+40%
+13%
+Table 3
+The Average Runtime of the Design Space Exploration Method
+for (𝜙, 𝜌) = ([4 −12], [4 −12]).
+Models
+CIFAR10
+HARTH
+ETT
+OpenP.
+Without
+Reuse
+81 h
+8 h
+67 min
+9.5 h
+With
+Reuse
+24 h
+5 h
+36 min
+3 h
+Optimized
+Unoptimized
+30%
+37%
+53%
+32%
+4.4. Design Space Exploration for Execution Time
+In this section, the runtime of the design space explo-
+ration method explained in Section 3.3 is evaluated. For this
+purpose, an AMD Ryzen 7 350 Laptop CPU equipped with
+dual-channel 24 GB 8000 MT/s RAM is used. The program
+is divided into ten processes to speed up execution of the
+Clustering Phase.
+The first runtime experiment is performed on each model
+to measure the time duration of the Clustering Phase and
+the remaining phases on a single configuration. The average
+time ratios of the phases in the overall runtime for a single
+configuration are listed in Table 2. The results show that
+the cluster center calculation takes the most time. Therefore,
+reusing the set of center can save significant time during
+configuration search on a given 𝜙× 𝜌relation.
+The second runtime experiment is realized over (𝜙, 𝜌) =
+([4 −12], [4 −12]). Here, there are 9 × 9 = 81 different
+configurations. Recall that 1D-clustering explained in Sec-
+tion 3.3 reduces this phase to 9 + 9 = 18 iterations while
+the remaining phases are executed for 81 times. Hence, the
+results for the given 𝜙×𝜌relation on the specified benchmark
+tests are listed in Table 3. It can be seen that the design
+space exploration runtime can be reduced to 30%-53% of the
+unoptimized version.
+5. Conclusion
+In this study, a quantization method, AxRy, is proposed
+to utilize the CSE concept in CMM. The compression ratio
+is adjusted using the 𝑐𝐴and 𝑐𝑅parameters. It provides an
+adjustable compression compared to single-result Int8 and
+NF4 datatypes. It broadens hardware deployment options,
+since any available datatype on the hardware market can be
+used for the quantized form of the matrix. It outperforms the
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 12 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+68
+70
+72
+74
+element (%)
+82
+83
+84
+85
+Accuracy (%)
+(cAcR): (4 4)
+(cAcR): (7 4)
+(cAcR): (7 8)
+(cAcR): (12 8)
+(cAcR): (12 12)
+. . .
+. . .
+a) CIFAR10 ConvNeXtV2-Atto model
+95
+100 105
+Baseline
+Int8
+NF4
+54
+56
+58
+60
+62
+64
+element (%)
+90
+91
+92
+93
+94
+95
+Accuracy (%)
+(cAcR): (4 4)
+(cAcR): (6 5)
+(cAcR): (12 5)
+(cAcR): (8 9)
+(cAcR): (12 12)
+. . .
+. . .
+b) HARTH MLP model
+95
+100 105
+Baseline Int8
+NF4
+60
+62
+64
+66
+68
+70
+element (%)
+0.05
+0.10
+0.15
+0.20
+0.25
+Mean Squared Error
+(cAcR): (4 4)
+(cAcR): (8 4)
+(cAcR): (12 5)
+(cAcR): (12 9)
+(cAcR): (12 11)
+. . .
+. . .
+c) ETT Prediction model
+95
+100 105
+Baseline
+Int8
+NF4
+52
+54
+56
+58
+element (%)
+5
+10
+15
+20
+25
+Peak Signal-to-Noise Ratio
+(cAcR): (4 4)
+(cAcR): (7 4)
+(cAcR): (12 5) (cAcR): (12 10)
+(cAcR): (12 12)
+. . .
+. . .
+d) OpenPhoto Restoration model
+95
+100 105
+Baseline
+Int8
+NF4
+Figure 12: The element-wise compression results for the models.
+20
+25
+30
+35
+bit (%)
+82
+83
+84
+85
+Accuracy (%)
+(cAcR): (4 4)
+(cAcR): (7 4)
+(cAcR): (7 8)
+(cAcR): (12 8)
+(cAcR): (12 12)
+NF4
+Int8
+. . .
+. . .
+a) CIFAR10 ConvNeXtV2-Atto model
+95
+100 105
+Baseline
+10
+15
+20
+25
+bit (%)
+90
+91
+92
+93
+94
+95
+Accuracy (%)
+(cAcR): (4 4)
+(cAcR): (6 5)
+(cAcR): (12 5)
+(cAcR): (8 9)
+(cAcR): (12 12)
+NF4
+Int8
+. . .
+. . .
+b) HARTH MLP model
+95
+100 105
+Baseline
+15
+20
+25
+30
+bit (%)
+0.05
+0.10
+0.15
+0.20
+0.25
+Mean Squared Error
+(cAcR): (4 4)
+(cAcR): (8 4)
+(cAcR): (12 5)
+(cAcR): (12 9)
+(cAcR): (12 11)
+NF4
+Int8
+. . .
+. . .
+c) ETT Prediction model
+95
+100 105
+Baseline
+10
+15
+20
+25
+bit (%)
+5
+10
+15
+20
+25
+Peak Signal-to-Noise Ratio
+(cAcR): (4 4)
+(cAcR): (7 4)
+(cAcR): (12 5)
+(cAcR): (12 10)
+(cAcR): (12 12)
+NF4
+Int8
+. . .
+. . .
+d) OpenPhoto Restoration model
+95
+100 105
+Baseline
+Figure 13: The bit-wise compression results for the models.
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 13 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+results of the time prediction and image restoration models
+by achieving 3× lower MSE and 4× higher PSNR. The pro-
+posed method and NF4 achieve similar accuracy, but in all
+models, the proposed method provides higher compression
+rates than NF4. It yields 77%–87% compression within less
+than 1% accuracy loss compared to the baseline, but the
+compression ratios can be increased at the cost of more
+success metric reduction.
+References
+[1] Yuyi Mao, Xianghao Yu, Kaibin Huang, Ying-Jun Angela Zhang, and
+Jun Zhang. Green edge AI: A contemporary survey. Proceedings of
+the IEEE, 112(7):880–911, 2024.
+[2] Saurabhsingh Rajput and Tushar Sharma. Benchmarking emerging
+deep learning quantization methods for energy efficiency. In 2024
+IEEE 21st International Conference on Software Architecture Com-
+panion (ICSA-C), pages 238–242. IEEE, 2024.
+[3] Defu Liu, Yixiao Zhu, Zhe Liu, Yi Liu, Changlin Han, Jinkai Tian,
+Ruihao Li, and Wei Yi. A survey of model compression techniques:
+past, present, and future. Frontiers in Robotics and AI, Volume 12,
+2025.
+[4] Abdulaziz Tabbakh, Lisan Al Amin, Mahbubul Islam, GM Iqbal Mah-
+mud, Imranul Kabir Chowdhury, and Md Saddam Hossain Mukta.
+Towards sustainable AI: a comprehensive framework for green AI.
+Discover Sustainability, 5(1):408, 2024.
+[5] Zhuo Li, Hengyi Li, and Lin Meng. Model compression for deep
+neural networks: A survey. Computers, 12(3):60, 2023.
+[6] Shriyank Somvanshi, Md Monzurul Islam, Gaurab Chhetri, Ro-
+hit Chakraborty, Mahmuda Sultana Mimi, Sawgat Ahmed Shuvo,
+Kazi Sifatul Islam, Syed Javed, Sharif Ahmed Rafat, Anandi Dutta,
+and Subasish Das. From tiny machine learning to tiny deep learning:
+A survey. ACM Comput. Surv., 58(7), December 2025.
+[7] Ji Lin, Wei-Ming Chen, Yujun Lin, John Cohn, Chuang Gan, and
+Song Han.
+MCUNet: Tiny deep learning on IoT devices.
+In
+H. Larochelle, M. Ranzato, R. Hadsell, M.F. Balcan, and H. Lin, edi-
+tors, Advances in Neural Information Processing Systems, volume 33,
+pages 11711–11722. Curran Associates, Inc., 2020.
+[8] Ji Lin, Wei-Ming Chen, Han Cai, Chuang Gan, and Song Han.
+Memory-efficient patch-based inference for tiny deep learning.
+In
+M. Ranzato, A. Beygelzimer, Y. Dauphin, P.S. Liang, and J. Wort-
+man Vaughan, editors, Advances in Neural Information Processing
+Systems, volume 34, pages 2346–2358. Curran Associates, Inc., 2021.
+[9] Jiawei Yang, Zhongbo Li, Zeqin Feng, and Yongqiang Xie. A survey
+on neural network quantization.
+In Proceedings of the 2025 6th
+International Conference on Computer Information and Big Data
+Applications, CIBDA ’25, pages 384–394, New York, NY, USA,
+2025. Association for Computing Machinery.
+[10] Sasha Luccioni, Yacine Jernite, and Emma Strubell. Power hungry
+processing: Watts driving the cost of AI deployment? In Proceed-
+ings of the 2024 ACM Conference on Fairness, Accountability, and
+Transparency, FAccT ’24, pages 85–99, New York, NY, USA, 2024.
+Association for Computing Machinery.
+[11] Bryan Kwan and Denis Onen.
+Enhancing common subexpression
+elimination algorithms. In 2025 IEEE International Symposium on
+Circuits and Systems (ISCAS), pages 1–5, 2025.
+[12] Gaurav Verma, Yashi Gupta, Abid M. Malik, and Barbara Chapman.
+Performance evaluation of deep learning compilers for edge inference.
+In 2021 IEEE International Parallel and Distributed Processing
+Symposium Workshops (IPDPSW), pages 858–865, 2021.
+[13] Mingzhen Li, Yi Liu, Xiaoyan Liu, Qingxiao Sun, Xin You, Hailong
+Yang, Zhongzhi Luan, Lin Gan, Guangwen Yang, and Depei Qian.
+The deep learning compiler: A comprehensive survey. IEEE Trans-
+actions on Parallel and Distributed Systems, 32(3):708–727, 2020.
+[14] A. Kumar, I. Sharma, S. Vishwakarma, and L.K. Balyan. A novel
+technique for common sub-expression elimination for digital FIR
+filters using hit and miss transform. Applied Acoustics, 174:107793,
+2021.
+[15] Sudipta Bose, Arijit De, and Indrajit Chakrabarti. Area-delay-power
+efficient VLSI architecture of FIR filter for processing seismic sig-
+nal. IEEE Transactions on Circuits and Systems II: Express Briefs,
+68(11):3451–3455, 2021.
+[16] Teena Soni, V Krishna, A Kumar, and Manoj Kumar Panda. Design
+of multiplierless interpolated FIR filter bank using evolutionary tech-
+niques: a research survey. SN Computer Science, 6(6):643, 2025.
+[17] Jianhui Li, Zhennan Qin, Yijie Mei, Jingze Cui, Yunfei Song, Ciyong
+Chen, Yifei Zhang, Longsheng Du, Xianhang Cheng, Baihui Jin, Yan
+Zhang, Jason Ye, Eric Lin, and Dan Lavery. oneDNN graph compiler:
+A hybrid approach for high-performance deep learning compilation.
+In 2024 IEEE/ACM International Symposium on Code Generation
+and Optimization (CGO), pages 460–470, 2024.
+[18] Sebastián Villarroya and Peter Baumann.
+A survey on machine
+learning in array databases. Applied Intelligence, 53(9):9799–9822,
+2023.
+[19] Jay Hwan Lee, Yeonsoo Kim, Yonghyun Ryu, Wasuwee Sodsong,
+Hyunjun Jeon, Jinsik Park, Bernd Burgstaller, and Bernhard Scholz.
+Julia cloud matrix machine: Dynamic matrix language acceleration
+on multicore clusters in the cloud.
+In Proceedings of the 14th
+International Workshop on Programming Models and Applications
+for Multicores and Manycores, pages 1–10, 2023.
+[20] Jiatao Ding, Jiajia Chen, and Chip-Hong Chang. A new paradigm
+of common subexpression elimination by unification of addition
+and subtraction. IEEE Transactions on Computer-Aided Design of
+Integrated Circuits and Systems, 35(10):1605–1617, 2016.
+[21] Charalampos Eleftheriadis and Georgios Karakonstantis.
+Optimal
+adder-multiplexer co-optimization for time-multiplexed multiplier-
+less architectures.
+IEEE Transactions on Circuits and Systems I:
+Regular Papers, 70(9):3598–3611, 2023.
+[22] Tim Dettmers, Mike Lewis, Younes Belkada, and Luke Zettlemoyer.
+LLM.int8(): 8-bit matrix multiplication for transformers at scale.
+arXiv preprint arXiv:2208.07339, 2022.
+[23] Qi Qi, Yan Lu, Jiashi Li, Jingyu Wang, Haifeng Sun, and Jianxin
+Liao. Learning low resource consumption cnn through pruning and
+quantization. IEEE Transactions on Emerging Topics in Computing,
+10(2):886–903, 2022.
+[24] Firdaus Cortney. A survey on network quantization techniques for
+deep neural network compression. Authorea Preprints, 2024.
+[25] Amir Gholami, Sehoon Kim, Zhen Dong, Zhewei Yao, Michael W
+Mahoney, and Kurt Keutzer. A survey of quantization methods for
+efficient neural network inference. In Low-Power Computer Vision,
+pages 291–326. Chapman and Hall/CRC, 2022.
+[26] Ji Lin, Ligeng Zhu, Wei-Ming Chen, Wei-Chen Wang, and Song Han.
+Tiny machine learning: Progress and futures [feature]. IEEE Circuits
+and Systems Magazine, 23(3):8–34, 2023.
+[27] Markus Nagel, Marios Fournarakis, Yelysei Bondarenko, and Tijmen
+Blankevoort. Overcoming oscillations in quantization-aware training.
+In International Conference on Machine Learning, pages 16318–
+16330. PMLR, 2022.
+[28] Fartash Faghri, Iman Tabrizian, Ilia Markov, Dan Alistarh, Daniel M
+Roy, and Ali Ramezani-Kebrya. Adaptive gradient quantization for
+data-parallel SGD. In H. Larochelle, M. Ranzato, R. Hadsell, M.F.
+Balcan, and H. Lin, editors, Advances in Neural Information Process-
+ing Systems, volume 33, pages 3174–3185. Curran Associates, Inc.,
+2020.
+[29] Itay Hubara, Yury Nahshan, Yair Hanani, Ron Banner, and Daniel
+Soudry. Accurate post training quantization with small calibration
+sets. In International Conference on Machine Learning, pages 4466–
+4475. PMLR, 2021.
+[30] Jiaqi Zhang. Survey of quantization-aware training (QAT) applica-
+tions in deep learning quantization. In Proceedings of the 2025 In-
+ternational Symposium on Artificial Intelligence and Computational
+Social Sciences, AICSS ’25, pages 431–442, New York, NY, USA,
+2025. Association for Computing Machinery.
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 14 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+[31] Jahid Hasan. Optimizing large language models through quantization:
+A comparative analysis of PTQ and QAT techniques. arXiv preprint
+arXiv:2411.06084, 2024.
+[32] Tailin Liang, John Glossner, Lei Wang, Shaobo Shi, and Xiaotong
+Zhang. Pruning and quantization for deep neural network accelera-
+tion: A survey. Neurocomputing, 461:370–403, 2021.
+[33] Babak Rokh, Ali Azarpeyvand, and Alireza Khanteymoori. A com-
+prehensive survey on model quantization for deep neural networks.
+arXiv preprint arXiv:2205.07877, 2022.
+[34] Jingyong Cai, Masashi Takemoto, and Hironori Nakajo. A deep look
+into logarithmic quantization of model parameters in neural networks.
+In Proceedings of the 10th International Conference on Advances in
+Information Technology, pages 1–8, 2018.
+[35] Jeffrey Yu, Kartik Prabhu, Yonatan Urman, Robert M Radway, Eric
+Han, and Priyanka Raina. 8-bit transformer inference and fine-tuning
+for edge accelerators. In Proceedings of the 29th ACM International
+Conference on Architectural Support for Programming Languages
+and Operating Systems, Volume 3, pages 5–21, 2024.
+[36] Bita Darvish Rouhani, Ritchie Zhao, Ankit More, Mathew Hall,
+Alireza Khodamoradi, Summer Deng, Dhruv Choudhary, Marius
+Cornea, Eric Dellinger, Kristof Denolf, et al.
+Microscaling data
+formats for deep learning. arXiv preprint arXiv:2310.10537, 2023.
+[37] Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang, Wei-Ming Chen,
+Wei-Chen Wang, Guangxuan Xiao, Xingyu Dang, Chuang Gan, and
+Song Han.
+AWQ: Activation-aware weight quantization for on-
+device LLM compression and acceleration. Proceedings of Machine
+Learning and Systems, 6:87–100, 2024.
+[38] Mariam Rakka, Mohammed E. Fouda, Pramod Khargonekar, and
+Fadi Kurdahi.
+A review of state-of-the-art mixed-precision neural
+network frameworks.
+IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 46(12):7793–7812, 2024.
+[39] Soheil Hashemi, Nicholas Anthony, Hokchhay Tann, R Iris Bahar,
+and Sherief Reda. Understanding the impact of precision quantization
+on the accuracy and energy of neural networks. In Design, Automation
+& Test in Europe Conference & Exhibition (DATE), 2017, pages
+1474–1479. IEEE, 2017.
+[40] Pierre Stock, Armand Joulin, Rémi Gribonval, Benjamin Graham, and
+Hervé Jégou. And the bit goes down: Revisiting the quantization of
+neural networks. arXiv preprint arXiv:1907.05686, 2019.
+[41] Jan Klhufek, Miroslav Safar, Vojtech Mrazek, Zdenek Vasicek, and
+Lukas Sekanina.
+Exploring quantization and mapping synergy in
+hardware-aware deep neural network accelerators.
+In 2024 27th
+International Symposium on Design & Diagnostics of Electronic
+Circuits & Systems (DDECS), pages 1–6, 2024.
+[42] Ze-bin Wu and Jun-qing Yu. Vector quantization: a review. Frontiers
+of Information Technology & Electronic Engineering, 20(4):507–524,
+2019.
+[43] Pradeep Kumar, Rajendra Prashad Pandey, and Rajeev Kumar. Vector
+quantization with codebook and index compression. In 2016 Inter-
+national Conference System Modeling & Advancement in Research
+Trends (SMART), pages 49–52. IEEE, 2016.
+[44] Shay Snyder, Andrew Capodieci, David Gorsich, and Maryam Parsa.
+Hyperspace: A generalized framework for spatial encoding in hyper-
+dimensional representations. arXiv preprint arXiv:2604.15113, 2026.
+[45] Chuanxia Zheng and Andrea Vedaldi. Online clustered codebook.
+In 2023 IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 22741–22750. IEEE, 2023.
+[46] Francisco David Camacho-Gonzalez, Daniel Lima-López, Saúl
+Zapotecas-Martínez, and Leopoldo Altamirano-Robles.
+Vector
+quantization-driven image compression through multi-objective evo-
+lutionary algorithms. Expert Systems with Applications, 261:125512,
+2025.
+[47] Chieh-Fang Teng, Chen-Hsi Derek Wu, Andrew Kuan-Shiuan Ho,
+and An-Yeu Andy Wu. Low-complexity recurrent neural network-
+based polar decoder with weight quantization mechanism. In ICASSP
+2019 - 2019 IEEE International Conference on Acoustics, Speech and
+Signal Processing (ICASSP), pages 1413–1417, 2019.
+[48] Ahmed Liacha, Abdelkrim K Oudjida, Mohammed Bakiri, José Mon-
+teiro, and Paulo Flores. Radix-2r recoding with common subexpres-
+sion elimination for multiple constant multiplication. IET Circuits,
+Devices & Systems, 14(7):990–994, 2020.
+[49] David Monniaux and Cyril Six. Simple, light, yet formally verified,
+global common subexpression elimination and loop-invariant code
+motion. In Proceedings of the 22nd ACM SIGPLAN/SIGBED Interna-
+tional Conference on Languages, Compilers, and Tools for Embedded
+Systems, pages 85–96, 2021.
+[50] Subhabrata Roy and Abhijit Chandra. A triangular common subex-
+pression elimination algorithm with reduced logic operators in FIR
+filter. IEEE Transactions on Circuits and Systems II: Express Briefs,
+67(12):3527–3531, 2020.
+[51] Jagadeeswari M, Padmapriya S, and Selvaganesh M. ASIC and FPGA
+implementation of a novel BCSE algorithm based reconfigurable
+FIR filter for low power applications.
+In 2022 8th International
+Conference on Advanced Computing and Communication Systems
+(ICACCS), volume 1, pages 1488–1491, 2022.
+[52] Shen-Fu Hsiao, Ming-Chih Chen, and Chia-Shin Tu. Memory-free
+low-cost designs of advanced encryption standard using common
+subexpression elimination for subfunctions in transformations. IEEE
+Transactions on Circuits and Systems I: Regular Papers, 53(3):615–
+626, 2006.
+[53] Ning Wu, Xiaoqiang Zhang, Yunfei Ye, and Lidong Lan. Improving
+common subexpression elimination algorithm with a new gate-level
+delay computing method. In Proceedings of the World Congress on
+Engineering and Computer Science, volume 2, pages 23–25. WCECS,
+2013.
+[54] Martin Hardieck, Martin Kumm, Patrick Sittel, and Peter Zipf. Con-
+stant matrix multiplication with ternary adders. In 2018 25th IEEE In-
+ternational Conference on Electronics, Circuits and Systems (ICECS),
+pages 85–88. IEEE, 2018.
+[55] Stephen Tridgell, Martin Kumm, Martin Hardieck, David Boland,
+Duncan Moss, Peter Zipf, and Philip HW Leong. Unrolling ternary
+neural networks. ACM Transactions on Reconfigurable Technology
+and Systems (TRETS), 12(4):1–23, 2019.
+[56] Emmanouil Kavvousanos, Ioannis Kouretas, Vassilis Paliouras, and
+Thanos Stouraitis. A regularization approach to maximize common
+sub-expressions in neural network weights. In 2023 30th IEEE Inter-
+national Conference on Electronics, Circuits and Systems (ICECS),
+pages 1–4. IEEE, 2023.
+[57] Jianhua Gao, Weixing Ji, Fangli Chang, Shiyu Han, Bingxin Wei,
+Zeming Liu, and Yizhuo Wang. A systematic survey of general sparse
+matrix-matrix multiplication. ACM Computing Surveys, 55(12):1–36,
+2023.
+[58] Eric Qin, Geonhwa Jeong, William Won, Sheng-Chun Kao, Hy-
+oukjun Kwon, Sudarshan Srinivasan, Dipankar Das, Gordon E Moon,
+Sivasankaran Rajamanickam, and Tushar Krishna. Extending sparse
+tensor accelerators to support multiple compression formats. In 2021
+IEEE International Parallel and Distributed Processing Symposium
+(IPDPS), pages 1014–1024. IEEE, 2021.
+[59] Daniel Langr and Pavel Tvrdik. Evaluation criteria for sparse matrix
+storage formats.
+IEEE Transactions on parallel and distributed
+systems, 27(2):428–440, 2015.
+[60] Haodong Bian, Jianqiang Huang, Runting Dong, Yuluo Guo, Lingbin
+Liu, Dongqiang Huang, and Xiaoying Wang. A simple and efficient
+storage format for SIMD-accelerated SpMV.
+Cluster Computing,
+24:3431–3448, 2021.
+[61] Elmira Karimi, Nicolas Bohm Agostini, Shi Dong, and David Kaeli.
+Vcsr: An efficient gpu memory-aware sparse format. IEEE Transac-
+tions on Parallel and Distributed Systems, 33(12):3977–3989, 2022.
+[62] Markus Steinberger, Rhaleb Zayer, and Hans-Peter Seidel. Globally
+homogeneous, locally adaptive sparse matrix-vector multiplication
+on the gpu.
+In Proceedings of the International Conference on
+Supercomputing, pages 1–11, 2017.
+[63] Kornilios Kourtis, Vasileios Karakasis, Georgios Goumas, and Nec-
+tarios Koziris. CSX: an extended compression format for SpMV on
+shared memory systems. ACM SIGPLAN Notices, 46(8):247–256,
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 15 of 16
+
+
+Column-Paired Quantization for Constant Matrix Multiplication
+2011.
+[64] Yunquan Zhang, Shigang Li, Shengen Yan, and Huiyang Zhou.
+A cross-platform SpMV framework on many-core architectures.
+ACM Transactions on Architecture and Code Optimization (TACO),
+13(4):1–25, 2016.
+[65] Emre Bilgili and Arda Yurdakul.
+Common subexpression-based
+compression and multiplication of sparse constant matrices. IEEE
+Embedded Systems Letters, 16(2):82–85, 2024.
+[66] James B McQueen. Some methods of classification and analysis of
+multivariate observations. In Proceedings of 5th Berkeley Symposium
+on Mathematical Statistics and Probability, pages 281–297, 1967.
+[67] Allan Grønlund, Kasper Green Larsen, Alexander Mathiasen, Jes-
+per Sindahl Nielsen, Stefan Schneider, and Mingzhou Song.
+Fast
+exact k-means, k-medians and Bregman divergence clustering in 1D.
+arXiv preprint arXiv:1701.07204, 2017.
+[68] Tathagata Debnath and Mingzhou Song. Fast optimal circular cluster-
+ing and applications on round genomes. IEEE/ACM Transactions on
+Computational Biology and Bioinformatics, 18(6):2061–2071, 2021.
+[69] Sanghyun Woo, Shoubhik Debnath, Ronghang Hu, Xinlei Chen,
+Zhuang Liu, In So Kweon, and Saining Xie.
+ConvNeXt V2: Co-
+designing and scaling convnets with masked autoencoders. In Pro-
+ceedings of the IEEE/CVF conference on computer vision and pattern
+recognition, pages 16133–16142, 2023.
+[70] Ross Wightman.
+PyTorch image models.
+https://github.com/
+rwightman/pytorch-image-models, 2019.
+[71] Alex Krizhevsky.
+Learning multiple layers of features from tiny
+images. Technical report, University of Toronto, 2009.
+[72] Aleksej Logacjov, Kerstin Bach, Atle Kongsvold, Hilde Bremseth
+Bårdstu, and Paul Jarle Mork. HARTH: A Human Activity Recogni-
+tion Dataset for Machine Learning. Sensors, 21(23):7853, November
+2021.
+[73] Yuqi Nie, Nam H. Nguyen, Phanwadee Sinthong, and Jayant
+Kalagnanam. A time series is worth 64 words: Long-term forecasting
+with transformers. In International Conference on Learning Repre-
+sentations, 2023.
+[74] Haoyi Zhou, Shanghang Zhang, Jieqi Peng, Shuai Zhang, Jianxin
+Li, Hui Xiong, and Wancai Zhang.
+Informer: Beyond efficient
+transformer for long sequence time-series forecasting.
+CoRR,
+abs/2012.07436, 2020.
+[75] Mohammadreza Sabouri and Alireza Sepidbar.
+SUT-Crack.
+Mendeley
+Data,
+V6,
+https://data.mendeley.com/datasets/
+gsbmknrhkv/6, 2023.
+E. Bilgili et al.: Preprint submitted to Elsevier
+Page 16 of 16

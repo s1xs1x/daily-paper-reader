@@ -1,0 +1,1054 @@
+Where the Weights Are: Embedding-Aware Pruning,
+Distillation, and Quantization of BiLSTM Sentiment
+Classifiers for CPU Deployment
+Dharmendra Singh Chaudhary*, Bipin Kumar Marasini*, Kohinoor Dallakoti,
+Ramesh Kathayat, and Binod Sapkota†
+Dept. of Electronics and Computer Engineering, Thapathali Campus
+Institute of Engineering, Tribhuvan University, Kathmandu, Nepal
+{dharmendra.078bct016, bipin.078bct014, kohinoor.078bct020, ramesh.078bct034}@tcioe.edu.np
+bsapkota@tcioe.edu.np
+Abstract—Deep learning models perform well across many
+tasks, but they are computationally heavy and memory-hungry,
+which makes them difficult to deploy on edge devices such
+as phones and embedded boards. Model compression aims to
+make these models smaller and faster while keeping nearly
+the same accuracy, through pruning, knowledge distillation, and
+quantization. However, these techniques are usually evaluated in
+isolation and judged by proxies such as sparsity rather than by the
+file size and latency that deployment depends on. In this paper,
+we build a complete compression pipeline and evaluate it end to
+end, using sentiment analysis as the test case: a BiLSTM classifier
+with 1.45 million parameters, 88 percent of them in a word-
+embedding table, trained on two million Amazon reviews. Under
+one controlled protocol, we compare lottery-ticket pruning, five
+embedding-compression strategies, three distillation objectives,
+and four INT8 quantization paths. Pruning 97 percent of the
+recurrent and dense weights costs only 0.27 accuracy points
+but does not shrink the stored model, whereas reducing the
+vocabulary cuts model size 3.4 times for 0.14 points. Combined,
+the two cost almost double the sum of their individual costs,
+and distillation recovers only part of the loss. We also make
+bidirectional LSTMs exportable to ONNX, giving INT8 inference
+3.6 times faster than PyTorch’s own INT8. Finally, the simplest
+pipeline, vocabulary reduction followed by INT8 quantization,
+outperforms the full pipeline, producing a model 4.7 times smaller
+with nearly equal accuracy (94.14 versus 94.33 percent) and 0.90
+ms latency on a single CPU thread.
+Index Terms—model compression, embedding compression,
+knowledge distillation, quantization, lottery ticket pruning, re-
+current neural networks
+I. Introduction
+Deploying text classifiers on CPUs and edge devices requires
+reducing three costs at once: parameter count, on-disk footprint,
+and inference latency. Magnitude pruning under the Lottery
+Ticket Hypothesis (LTH) [1], [2], knowledge distillation (KD)
+[3], [4], and INT8 quantization [5] each address part of
+this problem and are well studied in isolation, mostly on
+convolutional and Transformer models whose parameters are
+spread across many similar layers. Much less attention is paid to
+*Dharmendra Singh Chaudhary and Bipin Kumar Marasini contributed
+equally to this work and are joint first authors.
+†Professor, Dept. of Electronics and Computer Engineering, Thapathali Cam-
+pus.
+a simpler question that determines which technique can help at
+all: where are the parameters of the model being compressed?
+For classifiers built on a learned token embedding, the answer
+is often uncomfortable for pruning-first pipelines. A vocabulary
+of 𝑉=20,000 tokens with dimension 𝑑=64 already holds 1.28M
+parameters before a single recurrent weight is counted. Pruning
+the recurrent and dense layers, the usual LTH target, can then
+drive sparsity arbitrarily high on a small fraction of the model
+while its dominant cost is untouched; and because standard
+checkpoint formats store pruned weights as dense tensors, high
+nominal sparsity does not shrink the file at all. Pruning surveys
+have already observed that reported compression is often not
+what is measured on disk or at run time [6], [7]; we show a
+concrete, architecture-driven instance of this gap and quantify
+how large it is.
+We run one controlled pipeline (Fig. 1) that applies pruning,
+embedding compression, distillation, and quantization to the
+same BiLSTM classifier, data split, and evaluation protocol, so
+that their costs and benefits can be compared directly and also
+combined. Our contributions are:
+• A parameter-budget analysis showing that unstructured
+pruning of a 1.45M-parameter BiLSTM to 97% sparsity is
+almost free in accuracy (−0.27 points) but cannot shrink the
+model, because pruning targets only 12% of the parameters
+(Section IV-B).
+• A
+controlled
+comparison
+of
+five
+embedding-
+compression strategies, identifying vocabulary reduction
+and post-training INT8 embedding quantization as the
+accuracy–size Pareto frontier (Section IV-C).
+• Evidence that compression stages do not compose
+additively: pruning and vocabulary reduction together cost
+0.79 points versus 0.41 expected from their solo costs, and
+KD recovers only part of the gap (Section IV-E).
+• A
+working
+ONNX
+deployment
+path
+for
+packed
+bidirectional
+LSTMs,
+using
+an
+exactly
+equivalent
+PackedSequence-free reformulation, that runs 3.6× faster
+than PyTorch dynamic INT8 at nearly the same size
+(Section IV-F).
+• An end-to-end control experiment showing that vo-
+arXiv:2612.11281v1  [cs.LG]  7 Dec 2026
+
+
+cabulary reduction plus INT8 quantization alone beats
+the full prune, distill, and quantize pipeline on accuracy,
+size, and latency, and the practical guidelines that follow
+(Section IV-G).
+II. Related Work
+Pruning: Frankle and Carbin [1] showed that iterative
+magnitude pruning (IMP) with weight rewinding uncovers
+sparse “winning tickets” that train to full accuracy; later
+work found that rewinding to an early iteration rather than
+initialization stabilizes this on harder tasks [2], and that learning-
+rate rewinding matches or exceeds weight rewinding [8]. For
+recurrent models, Narang et al. [9] pruned RNNs to roughly
+90% sparsity, and Wen et al. [10] showed that structured LSTM
+pruning must remove hidden units consistently across all gates
+and both weight matrices, which is relevant to the structured-
+pruning collapse we observe. For language models, movement
+pruning [11] and one-shot methods such as SparseGPT [12]
+prune Transformer weights, but in all of these the embedding
+matrix is usually excluded or reported separately. Blalock et
+al. [6] and Hoefler et al. [7] note that sparsity is often reported
+without the storage format or hardware needed to realize savings;
+our study measures this effect directly.
+Knowledge distillation: Soft-label KD [3] matches a
+temperature-softened teacher output; FitNets [4] additionally
+matches intermediate features; and attention-based feature dis-
+tillation (AFD) [13] learns which teacher–student layer pairs to
+match. For text, BERT has been distilled into BiLSTMs [14]
+and into smaller Transformers [15], [16]. These works distill
+into a dense student; we distill into a student that is both heavily
+pruned and uses a different vocabulary from its teacher, which
+changes what feature matching can do.
+Quantization: Jacob et al. [5] formalized affine INT8
+quantization and quantization-aware training (QAT); Gholami
+et al. [17] survey the space. INT8 has been applied to BERT [18]
+and to large language models [19]. Recurrent networks receive
+less attention, and as we show, framework support for static
+and QAT quantization of LSTMs is the binding constraint in
+practice.
+Embedding compression: Shu and Nakayama [20] com-
+press word embeddings by up to 98% with compositional
+codes; ALBERT [21] factorizes the embedding into a low-
+rank product; and tensor-train embeddings [22] compress it
+further. Deep Compression [23] and the survey of Cheng et
+al. [24] present pruning, quantization, and compact design as
+composable stages. We test that composability directly, and find
+that it holds only partly.
+Gap addressed: Prior work evaluates these families sepa-
+rately, on different models and data, and rarely reports on-disk
+size and latency alongside sparsity. To our knowledge, no study
+compares all four families, together with their combinations and
+controls, on one embedding-dominated recurrent model with
+disk-verified sizes and measured CPU latency.
+III. Methodology
+A. System Overview
+Fig. 1 shows the full system. Phase 1 trains a baseline that
+also serves as the distillation teacher. Phases 2 and 3 compress
+disjoint parameter groups: lottery-ticket pruning acts on the
+BiLSTM and dense weights, and embedding compression acts
+on the token table. Their winners are combined into one student,
+which Phase 4 distills from the teacher. Phase 5 quantizes
+the student to INT8 through PyTorch or, after a reformulation
+that removes PackedSequence, through ONNX Runtime [25].
+Phase 6 adds two controls: a no-KD control (the student
+architecture trained with cross-entropy only) and an equal-
+parameter control (the Phase 3 model alone, which has the
+same 430,209 parameters as the student but no pruning mask).
+B. Dataset and Preprocessing
+We use a class-balanced binary subsample of the Amazon
+review corpus [26]: 2,000,000 reviews, with four- and five-
+star reviews labeled positive, one- and two-star reviews labeled
+negative, and three-star reviews removed. The raw pool is 81.9%
+positive, so the majority class is undersampled to a 1:1 ratio.
+Fixed, stratified splits contain 1.4M training, 300K validation,
+and 300K test reviews. Text is tokenized with a SentencePiece
+unigram model [27] (character coverage 0.9995, NFKC normal-
+ization) trained on the training split, and sequences are padded
+or truncated to 170 tokens. At 𝑉=20,000 the mean true length
+is 45.2 tokens and 5.08% of reviews are truncated.
+C. Model Architecture
+The classifier (Fig. 2) is an embedding 𝐸∈R𝑉×𝑑(𝑑=64), two
+stacked BiLSTM layers [28] with 64 hidden units per direction,
+and a two-layer head 128 →64 →1 with ReLU, dropout 0.3,
+and a sigmoid output trained with binary cross-entropy LBCE.
+Sequences are packed by true length, and the classifier reads the
+final valid hidden state of each direction, 𝑧𝑖= [ℎ(2),→
+𝐿𝑖
+; ℎ(2),←
+1
+] ∈
+R128. The parameter count is
+𝑁(𝑉) =
+64𝑉
+|{z}
+embedding
++ 66,560 + 99,328
+|               {z               }
+BiLSTM 1, 2
++ 8,321
+|{z}
+head
+,
+(1)
+so 𝑁(20k) = 1,454,209, of which 88.0% is the embedding. All
+non-embedding layers together hold only 174,209 parameters
+(Fig. 2); this single fact bounds what pruning can achieve.
+D. Phase 2: Lottery-Ticket Pruning
+Let 𝜃denote the ten prunable weight matrices (input-to-
+hidden and hidden-to-hidden weights of both directions of both
+BiLSTM layers, and the two dense weights; 172,096 values)
+and 𝜃(0) their values at a fixed initialization. The embedding
+is excluded, because zeroing individual coordinates of token
+vectors changes neither the table’s shape nor its storage. At
+round 𝑟, global magnitude pruning keeps
+𝑚(𝑟)
+𝑘
+= 𝑚(𝑟−1)
+𝑘
+⊮
+
+|𝜃𝑘| > 𝜏𝑟
+
+,
+𝜃(𝑟)
+𝑘
+←𝜃(0)
+𝑘
+𝑚(𝑟)
+𝑘,
+(2)
+where 𝜏𝑟is the 𝛼𝑟-quantile of the surviving magnitudes, and
+survivors are rewound to initialization and retrained. To reach a
+
+
+Amazon reviews
+2M, class-balanced
+1.4M / 300K / 300K
+Tokenizer
+SentencePiece
+unigram, 𝐿≤170
+P1: Baseline
+Emb, 2×BiLSTM, FC
+𝑉=20k, 1.45M params
+P2: LTH pruning
+BiLSTM + FC weights
+IMP, rewind, 6 rounds
+P3: Embedding
+vocab 20k →4k
+(best of 5 candidates)
+Student
+430K params
+97% sparse
+P4: Distillation
+vanilla KD (𝑇=4),
+FitNets, AFD
+FP32
+student
+93.80%
+frozen teacher (logits / hidden states)
+(a) Training-time compression pipeline (P1–P4)
+PackedSequence-free
+reformulation
+2 uni-LSTMs +
+reverse gather
+ONNX export
+TorchScript exporter
+FP32 graph
+P5: ORT INT8
+dynamic quantization of
+LSTM, MatMul, Gemm
+(embedding kept fp32)
+CPU inference
+single thread
+batch size 1
+embedding-first route (skips P2 and P4): 94.14%, 1.24 MB, 0.90 ms
+(b) Deployment path (P5)
+Controls (P6)
+no-KD: student, BCE only
+equal-parameter: P3 model alone
+PyTorch INT8 (P5)
+dynamic, static PTQ, QAT
+Fig. 1. System architecture. (a) Training-time pipeline: the Phase 1 baseline is compressed along two disjoint parameter groups, recurrent/dense weights (P2) and
+the embedding table (P3); their combination is distilled from the frozen baseline (P4). (b) Deployment path (Section III-H): the trained FP32 model is rewritten
+without PackedSequence (exactly equivalent), exported to ONNX, quantized to INT8 with ONNX Runtime (P5), and run on a single CPU thread. The green path
+is the embedding-first route (equal-parameter control), which skips pruning and distillation and turns out to be the best configuration (Section IV-G).
+tokens 𝑡1, . . . , 𝑡𝐿, 𝐿≤170
+Embedding 𝑉× 64
+BiLSTM-1 64 →2×64
+BiLSTM-2 128 →2×64
+last valid state 𝑧∈R128
+FC 128 →64, ReLU
+FC 64 →1, sigmoid
+64𝑉
+66,560
+99,328
+0
+8,256
+65
+174,209
+non-emb.
+(P2 prunes
+172,096
+weights)
+Parameter budget, drawn to scale
+𝑉=20k
+embedding 1.28M (88.0%)
+174K (12.0%)
+𝑉=4k
+256K emb. (59.5%) + 174K (40.5%) = 430K
+Fig. 2. BiLSTM classifier with per-layer parameter counts. Orange layers are
+the Phase 2 pruning target; the green embedding is the Phase 3 target. Bottom:
+the parameter budget drawn to scale at 𝑉=20k and 𝑉=4k.
+cumulative sparsity schedule 𝑠𝑟∈{50, 70, 80, 90, 95, 97}%, the
+per-round fraction is
+𝛼𝑟= 𝑠𝑟−𝑠𝑟−1
+1 −𝑠𝑟−1
+,
+𝑠0 = 0.
+(3)
+Structured pruning removes whole output rows (hidden units)
+at 𝑠𝑟∈{50, 70, 90}%. Sparsity is verified by reloading saved
+tensors and counting zeros, and size is the measured file size.
+Pruning directly to 97% in one shot, without replaying the
+schedule, collapsed accuracy to chance, so every seed replays
+the full schedule.
+E. Phase 3: Embedding Compression
+We compare five candidates against the fp32 baseline table
+(5.12 MB): (i)–(ii) vocabulary reduction to 8,000 or 4,000
+tokens with a retrained tokenizer; (iii) ALBERT-style rank-16
+factorization 𝐸≈˜𝐸𝑊𝑝, ˜𝐸∈R𝑉×16 [21]; and (iv)–(v) post-
+training symmetric INT8 quantization of the table with one
+scale per tensor or per row:
+𝑠= max |𝑊|
+127
+,
+𝑊𝑞= clamp round(𝑊/𝑠), ±127,
+(4)
+dequantized as ˆ𝑊= 𝑠𝑊𝑞.
+F. Phase 4: Knowledge Distillation
+The student combines the 4,000-token embedding with the
+97%-sparse mask transferred from Phase 2; the mask is enforced
+by a forward hook so pruned weights remain exactly zero. The
+frozen baseline is the teacher. With student and teacher logits
+ℓ𝑆, ℓ𝑇and temperature 𝑇=4, vanilla KD [3] minimizes
+LKD = 𝜆𝑇2 BCE 𝜎(ℓ𝑆/𝑇), 𝜎(ℓ𝑇/𝑇) + (1 −𝜆) LBCE,
+(5)
+with 𝜆=0.5. FitNets [4] adds a hint loss ∥𝑊ℎ𝑧𝑆−𝑧𝑇∥2
+2 on
+the pooled features, with a learned 𝑊ℎ∈R128×128, to LBCE
+(unweighted sum). Because the student and teacher tokenize the
+same review differently, per-timestep matching would compare
+unrelated tokens; our AFD variant therefore attends from each
+student timestep to all teacher timesteps at both BiLSTM layers
+ℓ,
+𝐴ℓ= softmax
+
+(𝐻𝑆
+ℓ𝑃𝑆
+ℓ)(𝐻𝑇
+ℓ𝑃𝑇
+ℓ)⊤/
+√
+64
+
+,
+(6)
+LAFD = 𝛽
+2
+Í
+ℓ
+𝐻𝑆
+ℓ𝑃𝑆
+ℓ−𝐴ℓ𝐻𝑇
+ℓ𝑃𝑇
+ℓ
+2 + (1 −𝛽)LBCE,
+(7)
+where 𝐻ℓ∈R𝐿×128 are the layer-ℓhidden states, 𝑃ℓ∈R128×64
+are learned projections, the softmax runs over teacher positions,
+𝛽=0.5, and padded positions are masked. This is an adaptation
+of the attention mechanism of [13] to sequence misalignment,
+not a reimplementation of its layer-selection meta-network.
+
+
+G. Phase 5: INT8 Quantization
+We apply three PyTorch INT8 methods to the distilled student,
+all built on (4): dynamic quantization (weights offline, activation
+scales computed per batch), static post-training quantization
+(PTQ; activation ranges calibrated offline), and QAT with fake
+quantization and the straight-through estimator [5]. PyTorch’s
+quantizable LSTM, which static PTQ and QAT require, runs a
+Python loop per timestep and does not accept packed sequences,
+so QAT is fine-tuned on a 20,000-review subset for two epochs.
+H. Deployment Path (Fig. 1b)
+The lower lane of Fig. 1 turns a trained FP32 checkpoint into
+an INT8 model that runs on a CPU. It does not change training:
+it starts from a saved checkpoint and has four steps, from left to
+right.
+1) PackedSequence-free reformulation. During training, each
+BiLSTM reads its batch through pack_padded_sequence,
+which lets each direction process only the real tokens of each
+review. Neither PyTorch ONNX exporter can trace the resulting
+PackedSequence, so the trained model cannot be exported as
+is. We therefore rewrite each BiLSTM layer as two unidirectional
+LSTMs whose weights are copied unchanged from the trained
+layer. The forward LSTM reads the padded sequence directly;
+padding comes after the real tokens and the classifier reads the
+state at the last real token, so the padded steps cannot affect
+the output. The backward LSTM must start at each review’s
+last real token, not at the end of the padding. A per-row index
+gather therefore reverses only the first 𝐿𝑖positions of row 𝑖
+before the backward LSTM, and the same index maps its outputs
+back to their original positions for the next layer. Padding never
+enters the backward recurrence. The rewritten model matches
+the packed model to within 10−6 maximum logit difference,
+so the rewrite changes the graph’s structure but not what it
+computes.
+2) ONNX export. The rewritten FP32 model is exported to an
+ONNX graph with PyTorch’s TorchScript exporter, with inputs
+padded to the fixed length of 170 tokens. The graph contains
+only standard operators (Gather for the embedding lookup,
+LSTM, MatMul, and Gemm) and no PyTorch-specific code, so
+it can run without PyTorch installed.
+3) ONNX Runtime INT8 (P5). We apply ONNX Runtime’s
+dynamic quantization [25] to the LSTM, MatMul, and Gemm
+operators. Their weights are stored as INT8 using (4), and
+activation scales are computed at run time from each input, so
+no calibration data is needed. The embedding (Gather) stays
+in fp32 by default; Section IV-G also reports a variant in which
+it is quantized.
+4) CPU inference. The quantized graph is run by ONNX Run-
+time on one CPU thread with batch size 1, which approximates
+a single request on a small device. Latency is the mean, p50, and
+p95 over 300 runs, and accuracy is measured on the full 300K
+test set.
+Two routes enter this lane. The grey arrow brings in the
+full-pipeline student (pruned, 4k vocabulary, distilled). The
+green arrow brings in the Phase 3 model directly, skipping
+pruning and distillation; this is the equal-parameter control, and
+50
+60
+70
+80
+90
+97
+Target sparsity of BiLSTM + dense weights (%)
+93.9
+94.0
+94.1
+94.2
+94.3
+94.4
+Test accuracy (%)
+dense baseline 94.33
+structured 90%: 50.00 (chance)
+selected knee, 97%
+3-seed 94.06 ± 0.05
+Unstructured (magnitude)
+Structured (whole units)
+Fig. 3. Accuracy versus sparsity of the BiLSTM and dense weights (embedding
+untouched); single-seed sweep, with the three-seed mean at the selected 97%
+knee. The shaded band is the baseline mean ± std. Structured pruning at 90%
+falls off the axis to chance accuracy.
+it gives the best result in the study (94.14%, 1.24 MB, 0.90 ms;
+Section IV-G). The dashed box at the lower left lists what is
+evaluated outside this lane for comparison: the Phase 6 controls
+and the three PyTorch INT8 methods described above.
+I. Experimental Setup
+All runs use one machine (AMD Ryzen 7 6800HS, 16 GB
+RAM, NVIDIA RTX 3050 4 GB) and PyTorch [29]. Training
+uses Adam [30] (learning rate 10−3, batch 1024, no weight
+decay or gradient clipping) with early stopping on validation loss
+(patience 3); KD runs use the same criterion with a 20-epoch
+cap. Final configurations are trained with three seeds (42, 13,
+1337) and reported as mean ± standard deviation; exploratory
+sweeps use seed 42, and every caption states which applies.
+We report test accuracy, F1, ROC-AUC, measured file size, and
+single-thread CPU latency at batch size 1 (mean, p50, p95 over
+300 runs).
+IV. Results and Discussion
+A. Baseline
+The baseline reaches 94.33 ± 0.03% accuracy, 94.31 ± 0.05%
+F1, and 98.58 ± 0.01% ROC-AUC over three seeds, at 5.82 MB
+on disk, and trains in 545 s (8–9 epochs). These are the reference
+numbers for every cost reported below.
+B. Pruning: Sparsity Is Not a Size Metric
+Unstructured pruning is very tolerant (Fig. 3): accuracy stays
+between 94.04% and 94.26% over the whole 50–97% sweep,
+and the 97% knee costs only 0.27 points (94.06 ± 0.05%,
+three seeds). Structured pruning holds at 50% and 70% but
+collapses to exactly chance (50.00%) at 90%. Since we did not
+test sparsities between 70% and 90%, the collapse point is only
+bracketed; the exact-chance outcome is consistent with whole
+gates being removed without the gate-consistent grouping of
+[10].
+Accuracy is not the problem; size is. Pruning targets 172,096
+of 1,454,209 parameters (11.8%), so even a perfect sparse format
+could only shrink the model from 5.82 MB toward the 5.12 MB
+
+
+TABLE I
+Embedding compression candidates (seed 42, except Baseline and
+Vocab 4k: three-seed means)
+Candidate
+Table size
+Ratio
+Accuracy (%)
+Baseline (20k, fp32)
+5.12 MB
+1.0×
+94.33
+Vocab 8k
+2.05 MB
+2.5×
+94.33
+Vocab 4k (selected)
+1.02 MB
+5.0×
+94.19 ± 0.05
+Rank-16 factorization
+1.28 MB
+4.0×
+94.21
+INT8 PTQ, per-tensor
+1.28 MB
+4.0×
+94.32
+INT8 PTQ, per-row
+1.36 MB
+3.8×
+94.32
+embedding, a 12% ceiling. With dense tensors, a finalized
+pruned checkpoint is exactly baseline size (5.82 MB). Our saved
+checkpoint was in fact larger (7.18 MB, +23%) because the
+pruning mask was serialized next to the unfinalized weights.
+This is an avoidable implementation choice, but an easy one to
+miss when sparsity is the only metric reported. Takeaway: for
+embedding-dominated models, sparsity percentages overstate
+compression, and file size should be measured, not inferred.
+C. Embedding Compression: The Dominant Lever
+Table I and Fig. 4 compare the five candidates. The Pareto
+frontier is vocabulary 8k →INT8 per-tensor →vocabulary
+4k. Rank-16 factorization and per-row INT8 are dominated
+by per-tensor INT8, which matches their size and beats their
+accuracy without any retraining. Vocabulary 4k gives the largest
+reduction, 5× on the table and 3.4× on the whole model (5.82
+to 1.73 MB), for 0.14 points.
+Outcome of Table I: The main outcome is that the
+embedding, unlike the recurrent weights, can be compressed
+with almost no loss of accuracy. Every candidate shrinks the
+5.12 MB table by 2.5–5×, removing 3.1–4.1 MB, and every
+candidate stays within 0.14 points of the baseline (94.19–
+94.33%). The 97% pruning of Section IV-B removed no bytes
+from the stored model. Because accuracy hardly varies, the
+choice among candidates depends on size and on whether
+retraining is needed. Row by row: (i) Vocabulary 8k loses
+no accuracy at 2.5×. (ii) Per-tensor INT8 reaches 4× for 0.01
+points and needs no retraining, which makes it the cheapest
+option to apply. (iii) Per-row INT8 has the same accuracy as
+per-tensor but is slightly larger, because it stores one scale
+per token (0.08 MB), so per-row scaling brings no benefit
+here. (iv) Rank-16 factorization also reaches 4× but loses 0.12
+points and requires retraining. (v) Vocabulary 4k gives the most
+compression, 5×, for 0.14 points. Vocabulary reduction and
+INT8 change different things (the number of rows and the bits
+per value), so they can be combined.
+We select vocabulary reduction for the student because it is the
+most aggressive frontier point and because it keeps the study’s
+compression axes separate: vocabulary in Phase 3, sparsity in
+Phase 2, and numeric precision in Phase 5. Reducing 𝑉does
+not change any matrix dimension downstream of the lookup, so
+this choice compresses storage, not compute. The two levers are
+also complementary: Section IV-G applies INT8 to the reduced
+table as well.
+1
+1.5
+2
+3
+4
+5
+Embedding table size (MB, log scale)
+94.10
+94.15
+94.20
+94.25
+94.30
+94.35
+94.40
+Test accuracy (%)
+Pareto
+frontier
+Baseline 20k fp32
+Vocab 8k
+Vocab 4k (3 seeds)
+Rank-16 factorized
+INT8 per-tensor
+INT8 per-row
+Fig. 4. Accuracy versus embedding table size for the five candidates (Table I).
+The dashed line is the Pareto frontier; the error bar is the three-seed std of Vocab
+4k.
+TABLE II
+Distillation objectives on the same pruned, 4k-vocabulary student
+Seed 42
+3 seeds
+Objective
+Acc. (%)
+F1 (%)
+Epochs
+Acc. (%)
+Vanilla KD
+93.96
+93.92
+20
+93.83 ± 0.10
+FitNets
+93.74
+93.70
+20
+93.70 ± 0.03
+AFD (ours, adapted)
+88.72
+88.29
+4
+—
+D. Distillation: Simpler Objectives Suffice
+Table II compares the three objectives on the identical
+pruned, 4k-vocabulary student. Vanilla KD is best in the single-
+seed sweep; over three seeds it reaches 93.83 ± 0.10% and
+FitNets 93.70 ± 0.03%, a 0.13-point gap within seed noise.
+AFD trails by 5.24 points and is early-stopped at epoch 4
+(patience 3), converging quickly to a much worse optimum. AFD
+computes its attention map from the student’s own hidden states,
+which a 97%-sparse recurrence has already degraded, so the
+objective may be matching noise. We ran AFD with one untuned
+configuration (𝛽=0.5, learning rate 10−3), so this is evidence
+about our sequence-attention variant at this compression level,
+not about attention-based distillation in general.
+E. Compression Stages Do Not Compose Additively
+If pruning and embedding compression cost accuracy inde-
+pendently, their combination should cost 0.14 + 0.27 = 0.41
+points. Trained without a teacher, the combined architecture
+costs 0.79 points (93.54 ± 0.02%, three seeds), almost double
+(Fig. 5). Estimating the interaction term as Δint = 𝑎both −𝑎emb −
+𝑎prune+𝑎base from the four three-seed means gives −0.38 points,
+with a standard error of 0.05 points propagated from the per-
+arm standard deviations, so the effect is many times larger than
+seed noise (with 𝑛=3 per arm, this is indicative rather than a
+formal test). The mechanism is a change of denominator: the
+same 97% mask removes 166,933 weights, which is 11.5% of
+the 1.45M-parameter baseline but 38.8% of the 430K-parameter
+small-vocabulary model. KD recovers 0.29 points, leaving a net
+cost of 0.50 points (93.83 ± 0.10%). Takeaway: a pipeline
+validated stage by stage can underestimate its combined cost by
+
+
+−0.8
+−0.6
+−0.4
+−0.2
+0.0
+Accuracy change vs. baseline (points, 3-seed mean ± std)
+Embedding only (vocab 4k)
+Pruning only (97%)
+Additive expectation
+Combined, no KD
+Combined + vanilla KD
+−0.14
+−0.27
+−0.41
+−0.79
+−0.50
+interaction −0.38
+KD recovers +0.29
+Fig. 5. Accuracy change relative to the baseline (three-seed means ± std). The
+combined architecture is 0.38 points worse than the additive expectation; vanilla
+KD recovers 0.29 points of the 0.79-point cost.
+TABLE III
+INT8 quantization of the distilled student (single-thread CPU, batch
+1, 300 runs)
+Acc.
+Size
+Latency (ms)
+Method
+(%)
+(MB)
+mean / p50 / p95
+FP32 (PyTorch)
+93.80
+1.73
+7.40 / 7.13 / 8.86
+Dynamic INT8 (PyTorch) 93.71
+1.21
+3.90 / 3.80 / 4.43
+Static PTQ†
+90.55
+1.28
+86.14 / 85.68 / 90.62
+QAT, 20k reviews†
+92.72
+1.28
+88.53 / 86.76 / 97.34
+ONNX Runtime INT8
+93.80
+1.24
+1.08 / 1.01 / 1.72
+†Uses PyTorch’s quantizable LSTM: per-timestep Python loop, no sequence
+packing (all 170 steps processed).
+a factor of two, so the compression stages must be evaluated
+jointly.
+F. Quantization and Deployment
+Table III and Fig. 6 compare the quantization paths on the
+distilled student (FP32: 93.80%, 1.73 MB). PyTorch dynamic
+INT8 loses 0.09 points and shrinks the file by 30%. Static PTQ
+(90.55%) and QAT (92.72%) are both less accurate and about
+12× slower than FP32, because the quantizable LSTM they
+require runs a Python loop per timestep and cannot use packing,
+so it processes all 170 padded steps instead of only each review’s
+real tokens (45.2 on average at𝑉=20k). These two causes cannot
+be separated with our setup, so the static PTQ and QAT rows
+reflect the PyTorch implementation as much as the quantization
+method.
+With the PackedSequence-free rewrite, ONNX Runtime INT8
+matches the FP32 accuracy (93.80%) at 1.24 MB and runs
+in 1.08 ms, which is 3.6× faster than PyTorch dynamic INT8
+even though it processes all 170 padded timesteps rather than
+only the real tokens. At hidden size 64 and batch size 1, per-
+call framework overhead, not recurrent arithmetic, dominates
+latency, so a compiled runtime matters more than avoiding
+padded computation.
+G. End-to-End: The Full Pipeline Does Not Beat Doing Less
+Table IV and Fig. 7 follow one checkpoint chain through
+every stage. The full pipeline (97% pruning, 4k vocabulary,
+vanilla KD, ONNX INT8) reduces size 4.7× (5.82 to 1.24 MB)
+for 0.53 points relative to the three-seed baseline. However, the
+equal-parameter control, which uses the same 4k-vocabulary
+90
+91
+92
+93
+94
+Test accuracy (%)
+FP32 (PyTorch)
+Dynamic INT8 (PyTorch)
+Static PTQ †
+QAT, 20k reviews †
+ONNX Runtime INT8
+93.80
+93.71
+90.55
+92.72
+93.80
+1
+3
+10
+30
+100
+CPU latency, batch 1 (ms, log)
+7.40 ms
+3.90 ms
+86.14 ms
+88.53 ms
+1.08 ms
+Fig. 6. Accuracy (left) and CPU latency (right, log scale; dot is the mean, bar
+spans p50–p95) of the quantization paths in Table III. Hollow markers (†) are
+confounded by the lack of sequence packing.
+TABLE IV
+End-to-end summary. One checkpoint chain: seed 42 up to Vocab 4k,
+seed 13 from Distilled onward (seed 42’s sweep checkpoint was not
+saved). ONNX rows are measured on the full 300K test set.
+Acc.
+AUC
+Size
+Latency
+Stage
+(%)
+(%)
+(MB)
+(ms)
+Baseline (𝑉=20k)
+94.31 98.58
+5.82
+—
+Pruned 97%‡
+94.08 98.45
+7.18
+—
+Vocab 4k only
+94.13 98.51
+1.73
+—
+Pruned + 4k + KD‡
+93.80 98.40
+3.07
+—
++ PyTorch dyn. INT8
+93.71 98.39
+1.21
+3.90
++ ONNX INT8 (full pipeline) 93.80 98.39
+1.24
+1.08
++ ONNX INT8, emb. too∗
+93.79 98.40
+0.47
+0.92
+Pruned + 4k, no KD‡
+93.51 98.26
+3.07
+—
+Vocab 4k + ONNX INT8
+94.14 98.51
+1.24
+0.90
+‡Checkpoint stores unfinalized pruning state; finalized dense size is 5.82 MB
+(𝑉=20k) or 1.73 MB (𝑉=4k).
+∗Single run, not yet repeated across seeds.
+model without pruning or distillation and goes through the same
+ONNX INT8 path, reaches 94.14% at the same 1.24 MB and a
+lower 0.90 ms: it is better on all three axes. This follows from
+the earlier results. Pruning buys no storage (Section IV-B), the
+interaction penalty is real (Section IV-E), and distillation repays
+only part of it, so the full pipeline pays 0.34 points for nothing
+it can measure. Additionally, quantizing the embedding (adding
+Gather to the INT8 operators) brings the distilled model to
+0.47 MB (12.3× smaller) at 93.79% and 0.92 ms in a single run,
+which confirms that the embedding is where the remaining bytes
+are.
+Practical guidelines: For embedding-dominated text clas-
+sifiers deployed on CPUs, our results suggest the following
+order of operations: (1) measure the parameter budget before
+choosing a technique; (2) compress the embedding first, by
+reducing the vocabulary or quantizing the table, which needs no
+retraining; (3) use a compiled INT8 runtime rather than eager-
+mode quantization of recurrent layers; and (4) add pruning or
+distillation only if a sparse-aware storage format or a compute-
+bound target makes their savings measurable, and evaluate them
+jointly with the other stages.
+V. Limitations
+The findings above should be read with the following
+limitations in mind.
+
+
+0.5
+1
+2
+4
+8
+16
+On-disk model size (MB, log scale)
+93.6
+93.8
+94.0
+94.2
+94.4
+Test accuracy (%)
+Baseline
+Pruned 97%
+(larger on disk)
+Pruned + vocab 4k + KD
+same, no KD
+Vocab 4k only
+Vocab 4k + ONNX INT8
+(best: 94.14, 0.90 ms)
+Full pipeline + ONNX INT8
+(93.80, 1.08 ms)
+PyTorch INT8
++ INT8 embedding
+(single run)
+Embedding-first route
+Full pipeline (prune, KD)
+Fig. 7. Accuracy versus on-disk size (log scale) along the two routes of Fig. 1.
+The embedding-first route (green) reaches higher accuracy than the full pipeline
+(orange) at the same 1.24 MB, and with lower latency.
+• One model, one dataset, one task. All results come
+from a two-layer BiLSTM (hidden size 64) on binary
+sentiment classification of English Amazon reviews. Our
+main argument depends on the embedding holding most of
+the parameters (88% here). Models in which the embedding
+is a small share, such as large Transformer encoders,
+may respond to pruning differently. Whether the findings
+transfer to Transformers, multi-class or multilingual tasks,
+or large-vocabulary output layers is a hypothesis we have
+not tested.
+• Hardware and metrics. We measure on one laptop-class
+x86 CPU (AMD Ryzen 7 6800HS) as a proxy for edge
+hardware, not on ARM phones, microcontrollers, or other
+embedded boards. Latency is measured only at batch size 1
+on a single thread. Peak memory and energy are not
+measured, and file size stands in for memory footprint.
+• Statistical strength. Final configurations use three seeds,
+so the interaction estimate in Section IV-E is indicative
+rather than a formal significance test. The exploratory
+sweeps, the Table I candidates other than the baseline and
+Vocab 4k, the AFD run, and the embedding-inclusive and
+equal-parameter ONNX results are single runs. The end-
+to-end chain in Table IV combines checkpoints from two
+seeds.
+• Method coverage. The 97% pruning mask was found
+on the 20k-vocabulary model and transferred to the 4k
+student, not found again for it. Structured pruning was
+not gate-aware, and its collapse point is only known to
+lie between 70% and 90%. Pruned models were stored in
+dense formats, so we did not measure what a sparse storage
+format or sparse kernels could save. AFD was run with a
+single untuned configuration. QAT was fine-tuned on only
+a 20k-review subset, so its accuracy is a lower bound. The
+latency of static PTQ and QAT is confounded by PyTorch’s
+quantizable LSTM, which cannot use sequence packing.
+Compositional-code [20] and tensor-train [22] embeddings
+were not compared.
+• Tooling. The ONNX path relies on PyTorch’s legacy
+TorchScript exporter. The newer exporter traces our rewrite
+but triggers a shape-inference error in ONNX Runtime’s
+quantization preprocessing. The exported graph uses a
+fixed length of 170 tokens, so it does not benefit from
+short reviews.
+• Data provenance. The exact release version of the review
+corpus could not be confirmed from provenance metadata,
+and users of the derived splits should check the original
+terms of use.
+VI. Conclusion
+Where a technique’s target sits in the parameter budget
+determines how much it can achieve. In a BiLSTM sentiment
+classifier whose embedding holds 88% of the parameters,
+pruning the remaining layers to 97% sparsity is nearly free in
+accuracy but saves no storage, while reducing the vocabulary
+delivers most of the achievable compression. Pruning and
+embedding compression interact, costing almost twice the sum
+of their individual costs, and distillation recovers only part of the
+penalty. A PackedSequence-free reformulation makes bidirec-
+tional LSTMs exportable to ONNX, where INT8 inference runs
+3.6× faster than PyTorch dynamic quantization. Most impor-
+tantly for practitioners, vocabulary reduction followed by INT8
+quantization beats the full prune, distill, and quantize pipeline on
+accuracy, size, and latency. More broadly, compression stages
+should be measured together, and against deployment quantities
+such as file size and latency rather than proxies such as sparsity.
+Future work will repeat the embedding-inclusive and control
+results across seeds, add gate-aware structured pruning and
+compositional-code embeddings [20], re-derive pruning masks
+for the small-vocabulary model, and test whether the findings
+transfer to Transformer encoders and to GPU throughput targets.
+Code, trained models, raw metrics,and figure scripts are publicly
+available at
+https://github.com/Bipin-km/bilstm-sentiment-compression
+References
+[1] J. Frankle and M. Carbin, “The lottery ticket hypothesis: Finding sparse,
+trainable neural networks,” in Proc. Int. Conf. Learning Representations
+(ICLR), 2019.
+[2] J. Frankle, G. K. Dziugaite, D. M. Roy, and M. Carbin, “Linear mode
+connectivity and the lottery ticket hypothesis,” in Proc. Int. Conf. Machine
+Learning (ICML), 2020, pp. 3259–3269.
+[3] G. Hinton, O. Vinyals, and J. Dean, “Distilling the knowledge in a neural
+network,” arXiv preprint arXiv:1503.02531, 2015.
+[4] A. Romero, N. Ballas, S. E. Kahou, A. Chassang, C. Gatta, and
+Y. Bengio, “FitNets: Hints for thin deep nets,” in Proc. Int. Conf. Learning
+Representations (ICLR), 2015.
+[5] B. Jacob, S. Kligys, B. Chen, M. Zhu, M. Tang, A. Howard, H. Adam,
+and D. Kalenichenko, “Quantization and training of neural networks
+for efficient integer-arithmetic-only inference,” in Proc. IEEE Conf.
+Computer Vision and Pattern Recognition (CVPR), 2018, pp. 2704–2713.
+[6] D. Blalock, J. J. Gonzalez Ortiz, J. Frankle, and J. Guttag, “What is the
+state of neural network pruning?” in Proc. Machine Learning and Systems
+(MLSys), 2020.
+[7] T. Hoefler, D. Alistarh, T. Ben-Nun, N. Dryden, and A. Peste, “Sparsity
+in deep learning: Pruning and growth for efficient inference and training
+in neural networks,” J. Machine Learning Research, vol. 22, no. 241, pp.
+1–124, 2021.
+
+
+[8] A. Renda, J. Frankle, and M. Carbin, “Comparing rewinding and
+fine-tuning in neural network pruning,” in Proc. Int. Conf. Learning
+Representations (ICLR), 2020.
+[9] S. Narang, E. Elsen, G. Diamos, and S. Sengupta, “Exploring sparsity in
+recurrent neural networks,” in Proc. Int. Conf. Learning Representations
+(ICLR), 2017.
+[10] W. Wen, Y. He, S. Rajbhandari, M. Zhang, W. Wang, F. Liu, B. Hu,
+Y. Chen, and H. Li, “Learning intrinsic sparse structures within long short-
+term memory,” in Proc. Int. Conf. Learning Representations (ICLR),
+2018.
+[11] V. Sanh, T. Wolf, and A. M. Rush, “Movement pruning: Adaptive sparsity
+by fine-tuning,” in Advances in Neural Information Processing Systems
+(NeurIPS), vol. 33, 2020.
+[12] E. Frantar and D. Alistarh, “SparseGPT: Massive language models can
+be accurately pruned in one-shot,” in Proc. Int. Conf. Machine Learning
+(ICML), 2023.
+[13] M. Ji, B. Heo, and S. Park, “Show, attend and distill: Knowledge distillation
+via attention-based feature matching,” in Proc. AAAI Conf. Artificial
+Intelligence, 2021.
+[14] R. Tang, Y. Lu, L. Liu, L. Mou, O. Vechtomova, and J. Lin, “Distilling
+task-specific knowledge from BERT into simple neural networks,” arXiv
+preprint arXiv:1903.12136, 2019.
+[15] V. Sanh, L. Debut, J. Chaumond, and T. Wolf, “DistilBERT, a distilled
+version of BERT: Smaller, faster, cheaper and lighter,” arXiv preprint
+arXiv:1910.01108, 2019.
+[16] X. Jiao, Y. Yin, L. Shang, X. Jiang, X. Chen, L. Li, F. Wang, and
+Q. Liu, “TinyBERT: Distilling BERT for natural language understanding,”
+in Findings of the Association for Computational Linguistics: EMNLP
+2020, 2020, pp. 4163–4174.
+[17] A. Gholami, S. Kim, Z. Dong, Z. Yao, M. W. Mahoney, and K. Keutzer,
+“A survey of quantization methods for efficient neural network inference,”
+in Low-Power Computer Vision.
+Chapman and Hall/CRC, 2022, pp.
+291–326.
+[18] O. Zafrir, G. Boudoukh, P. Izsak, and M. Wasserblat, “Q8BERT:
+Quantized 8bit BERT,” in Proc. 5th Workshop on Energy Efficient
+Machine Learning and Cognitive Computing (EMC2-NeurIPS), 2019.
+[19] T. Dettmers, M. Lewis, Y. Belkada, and L. Zettlemoyer, “LLM.int8(): 8-
+bit matrix multiplication for transformers at scale,” in Advances in Neural
+Information Processing Systems (NeurIPS), vol. 35, 2022.
+[20] R. Shu and H. Nakayama, “Compressing word embeddings via deep com-
+positional code learning,” in Proc. Int. Conf. Learning Representations
+(ICLR), 2018.
+[21] Z. Lan, M. Chen, S. Goodman, K. Gimpel, P. Sharma, and R. Soricut,
+“ALBERT: A lite BERT for self-supervised learning of language repre-
+sentations,” in Proc. Int. Conf. Learning Representations (ICLR), 2020.
+[22] O. Hrinchuk, V. Khrulkov, L. Mirvakhabova, E. Orlova, and I. Oseledets,
+“Tensorized embedding layers,” in Findings of the Association for
+Computational Linguistics: EMNLP 2020, 2020, pp. 4847–4860.
+[23] S. Han, H. Mao, and W. J. Dally, “Deep compression: Compressing deep
+neural networks with pruning, trained quantization and Huffman coding,”
+in Proc. Int. Conf. Learning Representations (ICLR), 2016.
+[24] Y. Cheng, D. Wang, P. Zhou, and T. Zhang, “Model compression and
+acceleration for deep neural networks: The principles, progress, and
+challenges,” IEEE Signal Processing Magazine, vol. 35, no. 1, pp. 126–
+136, 2018.
+[25] ONNX Runtime developers, “ONNX Runtime: Cross-platform, high per-
+formance ML inferencing and training accelerator,” https://onnxruntime.
+ai, 2021.
+[26] J. Ni, J. Li, and J. McAuley, “Justifying recommendations using distantly-
+labeled reviews and fine-grained aspects,” in Proc. Conf. Empirical
+Methods in Natural Language Processing and Int. Joint Conf. Natural
+Language Processing (EMNLP-IJCNLP), 2019, pp. 188–197.
+[27] T. Kudo and J. Richardson, “SentencePiece: A simple and language
+independent subword tokenizer and detokenizer for neural text process-
+ing,” in Proc. Conf. Empirical Methods in Natural Language Processing
+(EMNLP): System Demonstrations, 2018, pp. 66–71.
+[28] S. Hochreiter and J. Schmidhuber, “Long short-term memory,” Neural
+Computation, vol. 9, no. 8, pp. 1735–1780, 1997.
+[29] A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury, G. Chanan, T. Killeen,
+Z. Lin, N. Gimelshein, L. Antiga et al., “PyTorch: An imperative
+style, high-performance deep learning library,” in Advances in Neural
+Information Processing Systems (NeurIPS), vol. 32, 2019.
+[30] D. P. Kingma and J. Ba, “Adam: A method for stochastic optimization,”
+in Proc. Int. Conf. Learning Representations (ICLR), 2015.

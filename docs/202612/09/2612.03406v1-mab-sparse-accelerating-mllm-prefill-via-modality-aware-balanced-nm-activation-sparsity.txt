@@ -1,0 +1,4045 @@
+MAB-Sparse: Accelerating MLLM Prefill via
+Modality-Aware Balanced N:M Activation Sparsity
+Yaoxin Yang1∗, Peng Ye34∗, Maosen Zhao21∗, Chenyu Huang1, Xudong Tan1, Jia Hao5, Tao Chen12†
+1College of Future Information Technology, Fudan University
+2Shanghai Innovation Institute
+3Shanghai Artificial Intelligence Laboratory
+4The Chinese University of Hong Kong
+5Zhangjiang Laboratory
+Abstract
+Multimodal large language models (MLLMs) process many
+visual and text tokens during prefill, making decoder linear
+layers a major inference bottleneck. N:M activation sparsity
+can reduce this cost, but existing methods overlook multi-
+modal activation characteristics. Our work presents the first
+systematic study of N:M activation sparsity for MLLM prefill
+and identifies two key challenges: visual and text tokens rely
+on different important channels, and important channels com-
+pete for a fixed retention budget within local groups. To this
+end, we propose MAB-Sparse, a Modality-Aware Balanced
+N:M Activation Sparsity framework. First, Modality-aware
+Channel Reordering (MCR) combines modality-specific acti-
+vation statistics with weight sensitivity to distribute important
+channels across local groups at three activation sites. Second,
+Head-aware Balanced Grouping (HBG) exploits head-level
+importance to construct stratified cross-head groups at shared
+within-head dimensions. Third, a fused CUDA packing ker-
+nel performs mapped reads, dynamic Top-N selection, and
+sparse packing for direct sparse-GEMM execution. Experi-
+ments on four MLLMs and nine multimodal benchmarks show
+that MAB-Sparse better preserves performance than existing
+methods under 2:4, 4:8, and 8:16 sparsity, while achieving up
+to 1.62× decoder-prefill speedup.
+Introduction
+Multimodal large language models (MLLMs) have made re-
+markable progress on complex multimodal tasks (Alayrac
+et al. 2022; Li et al. 2023a; Liu et al. 2023a). Unlike text-
+only LLMs, MLLMs must additionally process visual tokens
+produced by a vision encoder. A large number of visual to-
+kens are fed into the LLM decoder together with text tokens,
+substantially increasing the subsequent computational cost.
+In long-context scenarios involving high-resolution images,
+document pages, or multiple images, the visual sequence
+becomes even longer, further exacerbating this issue (Wang
+et al. 2024c; Li et al. 2024). Before decoding begins, MLLMs
+must process all input tokens at once during the prefill phase.
+Consequently, all these visual tokens participate in computa-
+tion at every decoder layer, making prefill a major component
+∗These authors contributed equally.
+†Corresponding author.
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+27.7%
+11.7%
+13.4%
+16.6%
+(b) Text-Visual Important Channel Overlap
+Figure 1: Text-visual activation differences in Qwen3-VL-
+8B-Instruct on the ShareGPT4V dataset. (a) t-SNE visual-
+ization of text-visual activations. (b) Overlap of text-visual
+important activation channels.
+of the overall inference cost. Reducing the computational cost
+of MLLM prefill is therefore a key challenge for efficient
+multimodal inference.
+Existing studies have reduced MLLM prefill inference
+costs from several perspectives, including efficient attention
+kernels, quantization, and visual-token compression (Dao
+2024; Wang et al. 2024a; Li et al. 2025; Chen et al. 2024c;
+Zhang et al. 2024; Yang et al. 2025). Beyond these optimiza-
+tions, the multimodal sequence must still pass through nu-
+merous dense linear projections at every decoder layer, mak-
+ing linear-layer computation an important remaining target
+for efficient prefill. N:M activation sparsity provides a natural
+way to address this cost: it imposes a structured sparsity con-
+straint on the input activations of linear layers, retaining only
+N important activations within every M consecutive chan-
+nels and thereby reducing linear-layer computation through
+sparse matrix multiplication kernels (Haziza et al. 2025).
+Most existing studies on N:M activation sparsity focus on
+the decoding phase or unimodal LLM inference (Wang et al.
+2024b; Liu et al. 2025; Haziza et al. 2025). More recently,
+Amber Pruner was the first to introduce N:M activation spar-
+sity for the LLM prefill phase (An et al. 2025a). However,
+Amber Pruner does not account for the characteristics of
+multimodal inputs in MLLMs, and directly transferring it to
+multimodal tasks causes performance degradation. Design-
+arXiv:2612.03406v1  [cs.AI]  2 Dec 2026
+
+
+Top 1%
+Top 5%
+Top 10%
+65
+70
+75
+80
+85
+(a) Varying Range of Important Channels
+82.93
+73.03
+68.37
+8:16
+4:8
+2:4
+72.5
+73.0
+73.5
+74.0
+74.5
+(b) Varying N:M Pattern
+74.24
+73.90
+73.03
+Average Retention Rate (%)
+Figure 2: Important-channel retention under native top-k on
+Qwen3-VL-8B-Instruct using ShareGPT4V. (a) Under 2:4
+sparsity, retention decreases as the range of important chan-
+nels expands from the top 1% to the top 10%. (b) For the
+top 5% channels at 50% density, retention falls as the local
+budget shrinks from 8:16 to 2:4, indicating intensified com-
+petition, while substantial losses persist across all patterns.
+ing N:M activation sparsity specifically for MLLM prefill
+therefore remains a problem that has not been systematically
+studied.
+To fill this gap, we analyze modality-specific activations in
+the MLLM decoder. Unlike text-only LLMs, MLLM prefill
+jointly carries text semantics and visual perception. As shown
+in Figure 1, text and visual tokens exhibit clearly separated
+activation distributions, while their high-importance chan-
+nels overlap only partially, indicating that modality-agnostic
+importance estimation cannot reliably preserve critical infor-
+mation from both modalities. Beyond these modality differ-
+ences, we further find that, under native contiguous grouping,
+the average retention of important channels across four acti-
+vation sites decreases as the evaluated range expands from the
+top 1% to the top 10% under 2:4 sparsity (Figure 2(a)). We at-
+tribute this trend to competition among important channels:
+each M-channel group provides only N retained positions,
+so clustered important channels compete and some are dis-
+carded. Figure 2(b) further supports this explanation. At the
+same 50% density, changing the pattern from 8:16 to 4:8 and
+2:4 reduces the local retention budget from eight positions
+to four and two, and retention decreases accordingly. Thus,
+smaller local budgets intensify competition; larger budgets
+alleviate it, although substantial important-channel loss re-
+mains. Therefore, N:M activation sparsity for MLLM prefill
+should combine modality-aware importance estimation with
+balanced grouping to mitigate important-channel competi-
+tion under limited local budgets.
+Based on these observations, we propose MAB-Sparse, a
+Modality-Aware Balanced N:M Activation Sparsity frame-
+work for MLLM prefill. MAB-Sparse performs offline bal-
+anced grouping and online dynamic packing across all four
+activation sites. Offline, for Attention Input, FFN Input,
+and FFN Intermediate, Modality-aware Channel Reordering
+(MCR) combines text and visual activation statistics with
+linear-layer weight sensitivity to estimate channel importance
+and constructs balanced reordered groups. By distributing
+high-importance channels from both modalities across lo-
+cal groups, MCR mitigates their competition for the fixed
+local Top-N budget. Attention Output exposes an explicit
+head-channel structure that enables importance balancing
+at head granularity. Head-aware Balanced Grouping (HBG)
+uses modality-aware head importance to construct stratified
+cross-head groups from channels at the same within-head
+dimension, drawn from heads at different importance levels,
+systematically dispersing channels associated with important
+heads across local groups to mitigate competition under the
+fixed local budget. Online, our CUDA packing kernel uses
+the offline balanced permutations to perform activation map-
+ping, local Top-N selection, and sparse packing, and directly
+feeds the packed results to sparse GEMM.
+We comprehensively evaluate MAB-Sparse on LLaVA-
+OneVision-1.5-8B, Qwen3-VL-8B, Qwen3-VL-32B, and
+Qwen3-VL-30B-A3B across general visual question answer-
+ing, OCR and document understanding, hallucination evalu-
+ation, long-context understanding, and complex multimodal
+reasoning. Experiments show that MAB-Sparse better pre-
+serves model performance under 2:4, 4:8, and 8:16 sparsity,
+while our sparse operator achieves up to 1.62× decoder-
+prefill speedup in practice.
+Our contributions are as follows:
+1. To the best of our knowledge, we present the first system-
+atic study of N:M activation sparsity for MLLM prefill
+and reveal two key issues: modality-dependent differences
+in important channels and competition among important
+channels under a fixed local sparsity budget.
+2. We propose MAB-Sparse. MCR evenly distributes im-
+portant channels from different modalities across lo-
+cal groups at three activation sites; HBG constructs
+importance-stratified cross-head groups for the head-
+structured Attention Output. We further design a CUDA
+packing kernel to achieve practical hardware acceleration.
+3. We comprehensively evaluate MAB-Sparse on four
+MLLMs spanning different architectures and scales
+across diverse multimodal benchmarks. Experiments
+show that MAB-Sparse better preserves model perfor-
+mance and that our sparse operator achieves up to 1.62×
+decoder-prefill speedup in practice.
+Related Work
+Multimodal Large Language Models. Multimodal large
+language models connect visual encoders to autoregressive
+language decoders. Flamingo (Alayrac et al. 2022) injects vi-
+sual context through gated cross-attention, BLIP-2 (Li et al.
+2023a) bridges frozen vision and language models with a Q-
+Former, and LLaVA (Liu et al. 2023a) uses projection-based
+visual instruction tuning. Qwen2-VL (Wang et al. 2024c) and
+LLaVA-OneVision (Li et al. 2024) further support arbitrary-
+resolution images, multiple images, and videos, but their
+longer visual sequences increase decoder cost. Existing effi-
+ciency work improves attention kernels with FlashAttention-
+2 (Dao 2024), adapts quantization to MLLMs through Q-
+VLM (Wang et al. 2024a) and MBQ (Li et al. 2025), or re-
+duces visual tokens through pruning, merging, and selection
+with FastV (Chen et al. 2024c), LLaVA-PruMerge (Shang
+et al. 2025), and SparseVLM (Zhang et al. 2024). These ap-
+proaches primarily optimize attention, representation preci-
+sion, or sequence length. Redundancy in decoder linear-layer
+activations during multimodal prefill remains less explored,
+
+
+motivating structured activation sparsity that preserves the
+original token stream.
+Activation Sparsity. Activation sparsity reduces input-
+dependent computation while retaining dense weights (Liu
+et al. 2023b; Lee et al. 2024; Song et al. 2023). ReLU
+Strikes Back (Mirzadeh et al. 2024), ProSparse (Song et al.
+2025), and Turbo Sparse (Song et al. 2024) induce intrin-
+sic FFN sparsity through training, while Q-Sparse (Wang
+et al. 2024b) applies trainable Top-K selection across ac-
+tivations. TEAL (Liu et al. 2025) performs training-free
+magnitude pruning and demonstrates sparse-kernel decod-
+ing acceleration. However, retraining requirements, irregular
+patterns, and a focus on autoregressive decoding complicate
+efficient prefill deployment. Structured N:M sparsity is more
+hardware-friendly because each local group retains exactly
+N of M values. Prior 2:4 activation sparsity (Haziza et al.
+2025) exploits intrinsic zeros in Squared-ReLU FFNs but
+assumes a sparsity-aware architecture. Amber Pruner (An
+et al. 2025a) extends training-free, weight-aware N:M acti-
+vation sparsity to text-LLM prefill. These methods do not
+account for modality-dependent activation statistics or the
+head structure of attention outputs in MLLMs. MAB-Sparse
+addresses this gap with modality-aware channel reordering,
+head-aware grouping, and fused sparse packing.
+Method
+Preliminaries
+Decoder activations. Consider an MLLM decoder layer that
+processes T prefill tokens, including both text and visual to-
+kens. Let X ∈RT ×D denote its input, where the layer index
+is omitted for clarity. Let A = Normattn(X) denote the At-
+tention Input. It is projected into Q, K, and V by Wq, Wk,
+and Wv, respectively. Their multi-head attention output is
+O = ConcatH
+h=1
+ Attnh(Q, K, V)
+
+. The output projection
+and residual connection yield Y = X+vec(O)W⊤
+o , whose
+normalized activation F = Normffn(Y) is the FFN Input.
+The gated FFN then computes
+Z = SiLU(FW⊤
+gate) ⊙
+ FW⊤
+up
+
+,
+X′ = Y + ZW⊤
+down.
+(1)
+Here, A, O, F, and Z correspond to the Attention Input,
+Attention Output, FFN Input, and FFN Intermediate sites
+in Figure 3, respectively. The first, third, and fourth sites
+are token-by-channel matrices. Before the output projec-
+tion, O ∈RT ×H×dh preserves an explicit multi-head layout,
+where D = Hdh. Our goal is to sparsify all four activations
+during prefill without retraining or modifying the decoder
+topology.
+N:M activation sparsity. For a linear transform Y =
+XW⊤, N:M activation sparsity partitions the input chan-
+nels into contiguous groups {Gg} of size M and retains N
+activations per group for each token. Given a binary mask
+B, the sparse activation eX satisfies
+eX = X ⊙B,
+X
+c∈Gg
+Bt,c = N,
+∀t, g.
+(2)
+Let PN:M(X, S) denote the local Top-N operator that selects
+the N channels with the largest scores in every M-channel
+group. This regular structure allows the resulting activations
+to be consumed by structured sparse matrix multiplication.
+MAB-Sparse
+As illustrated in Figure 3, MAB-Sparse separates offline bal-
+anced grouping from online dynamic packing across all four
+decoder activation sites. Offline importance estimates com-
+bine text and visual calibration statistics with weight sensitiv-
+ity. Modality-aware Channel Reordering (MCR) constructs
+balanced channel permutations for Attention Input, FFN In-
+put, and FFN Intermediate, whereas Head-aware Balanced
+Grouping (HBG) uses head-level importance to construct
+stratified cross-head groups for Attention Output. These four
+sites feed the Q/K/V, Output, Gate/Up, and Down projec-
+tions, respectively; all intervening decoder operations remain
+dense. At inference, a shared CUDA kernel maps each ac-
+tivation using its offline permutation, performs local Top-N
+selection, packs the retained values, and directly feeds them
+to sparse GEMM.
+Modality-aware Channel Reordering
+MCR applies to
+Attention Input, FFN Input, and FFN Intermediate. For a site
+s, let Xs ∈RT ×Ds denote its activation. We partition cal-
+ibration tokens into Ttext and Tvisual. The modality-specific
+second-moment statistic of channel c is
+Am
+s,c =
+1
+|Tm|
+X
+t∈Tm
+ Xs
+t,c
+2 ,
+m ∈{text, visual}. (3)
+Each site can be consumed by multiple projections:
+Wattn_in = {Wq, Wk, Wv}, Wffn_in = {Wgate, Wup},
+and Wffn_mid = {Wdown}.
+We use Norm(v) = v/ max{mean(v), ϵ}, with ϵ =
+10−12 for numerical stability. For consumer W, the channel-
+wise weight sensitivity is ωW
+s,c = ∥W:,c∥2
+2. We combine
+activation and weight sensitivity, normalizing each modality-
+consumer pair:
+U m,W
+s,c
+= Norm
+ Am
+s,cωW
+s,c
+
+,
+(4)
+The modality-aware channel importance is then
+Is,c =
+X
+W ∈Ws
+Norm
+ λU text,W
+s,c
++ (1 −λ)U visual,W
+s,c
+
+, (5)
+where λ ∈[0, 1] balances text and visual contributions. The
+separate normalization prevents a larger token population or
+weight scale from dominating the statistic, and the aggrega-
+tion lets one reordering serve every consumer of the site.
+Native
+contiguous
+groups
+can
+place
+several
+high-
+importance channels in the same local budget, making them
+competitive during Top-N selection. MCR instead constructs
+reordered groups by traversing channels in descending order
+of Is,c and assigning channel c to the non-full group with the
+smallest accumulated importance:
+g⋆(c) = arg
+min
+g: |Gg|<M
+X
+j∈Gg
+Is,j.
+(6)
+Expanding the completed reordered groups yields a static
+balanced permutation πs. It spreads high-importance chan-
+nels across local groups and is applied consistently to the
+
+
+hn
+…
+…
+…
+…
+Balanced
+permutation
+MAX
+Balanced 
+Permutation (BP)
+FFN Block
+FFN Input
+(dense)
+𝑾𝒖𝒑
+𝑾𝒈𝒂𝒕𝒆
+⊙
+FFN Intermediate
+(dense) 
+𝑾𝒅𝒐𝒘𝒏
+Prefill Layers
+Sort
+less important head
+Modality-aware Channel Reordering (MCR)
+offline
+online
+channel
+score
+channel
+score
+Channel importance 
+text
+visual
+input
+Attention Input 
+(dense)
+Token
+Channel
+𝑾𝒒
+𝑾𝒌
+𝑾𝒗
+Attention
+Attention Block
+Attention Input 
+(sparse)
+Attention Output 
+(dense)
+Head 1
+Head 2
+Head 3
+Head 4
+× × ×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+× ×
+×
+2:4 Group
+Attention Output 
+(sparse)
+FFN Input
+(sparse)
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+2:4 Group
+FFN Intermediate
+(sparse) 
+× ×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+×
+2:4 Group
+Next Layer 
+Input
+channel
+score
+Calibration Dataset
+text
+visual
+Weight Sensitivity
+1-λ
+⊕
+λ
+Reorder
+Native Groups
+Group 1
+Group 2
+Competitive×
+Reordered Groups
+Group 1
+Group 2
+Balanced √
+Head-aware Balanced Grouping (HBG)
+Balanced permutation (BP)
+Calibration Dataset
+Weight Sensitivity
+text 
+visual
+Head importance 
+Native Groups
+Competitive ×
+Group
+h1
+h8 h4
+h5
+Grouped Groups
+Balanced √
+Input 
+Activation
+Map
+Online Top-N
+Pack
+Sparse GEMM
+CUDA Kernel
+MCR
+HBG
+/
+MCR
+HBG
+/
+h6
+…
+…
+…
+h2 h3 h4
+h1
+…
+head
+score
+…
+…
+text 
+head score 
+h2 h3 h4
+h1
+hn
+hn
+…
+visual 
+head score 
+h2 h3 h4
+h1
+𝑾𝒐
+2:4 Group
+×
+×
+×
+×
+×
+×
+×
+× ×
+×
+×
+×
+×
+×
+×
+×
+BP
+MCR
+online
+MCR
+offline
+BP
+HBG
+online
+HBG
+offline
+BP
+MCR
+online
+MCR
+offline
+BP
+MCR
+online
+MCR
+offline
+Calibration 
+Dataset
+Calibration 
+Dataset
+Calibration 
+Dataset
+Calibration 
+Dataset
+Figure 3: Overview of MAB-Sparse (illustrated with 2:4 sparsity). Offline, MCR uses modality-aware channel importance to
+construct balanced channel groups for Attention Input, FFN Input, and FFN Intermediate; HBG uses modality-aware head
+importance to construct stratified cross-head groups for Attention Output, each comprising channels at the same within-head
+dimension from different importance strata to disperse channels associated with high-importance heads. Online, our CUDA
+kernel performs dynamic 2:4 packing at each activation site and directly feeds the results to sparse GEMM.
+activation and the input columns of its consumer weights.
+Equation 6 treats summed importance as group load; least-
+loaded assignment limits concentration while preserving M
+channels. The layer- and site-specific mapping is prompt-
+independent and reusable.
+For online selection, MCR also derives a shared per-
+channel weight sensitivity for the site’s consumers:
+γs,c =
+v
+u
+u
+tNorm
+ X
+W ∈Ws
+Norm
+ ωW
+s,c
+
+!
+.
+(7)
+The balanced permutation πs and sensitivity γs are passed
+to the shared online packing procedure described below.
+Head-aware Balanced Grouping
+Attention Output has
+a structured representation O ∈RT ×H×dh. HBG exploits
+this explicit (h, d) organization to model importance at head
+granularity. It constructs static cross-head groups that draw
+channels at a shared within-head dimension from different
+head-importance strata.
+For the output projection Wo, the weight sensitivity of
+channel (h, d) is
+γo
+h,d =
+r
+Norm
+(Wo):,(h,d)
+2
+2
+
+.
+(8)
+We use it to compute a sensitivity-weighted response for each
+head and modality:
+Jm
+h =
+1
+|Tm|dh
+X
+t∈Tm
+dh
+X
+d=1
+|Ot,h,d|γo
+h,d.
+(9)
+The modality-aware head importance takes the larger nor-
+malized response of the two modalities,
+Ihead
+h
+= max
+ Norm(Jtext
+h
+), Norm(Jvisual
+h
+)
+
+.
+(10)
+After sorting heads by Ihead
+h
+, HBG combines heads from
+different rank intervals and places their corresponding chan-
+nels into balanced four-channel base blocks Bo
+b. Each lo-
+cal N:M group concatenates q adjacent blocks, where
+q = M/4. Thus, 2:4, 4:8, and 8:16 grouping combines one,
+two, and four blocks, respectively.
+The resulting regular cross-head mapping πo covers each
+head-channel pair once and disperses channels associated
+with important heads across local groups, reducing repeated
+competition under the fixed Top-N budget. All heads remain
+in attention computation, while πo and γo are passed to the
+shared online packing procedure.
+CUDA Packing Kernel
+At inference, our CUDA kernel fuses the Map–Online Top-
+N–Pack path in Figure 3. Map turns offline MCR permuta-
+tions and HBG mappings into activation read addresses with-
+out materializing reordered activations. For mapped xt,c,
+Online Top-N computes St,c = |xt,c|γc and retains the N
+largest scores per token and group; γc = γs,c for MCR and
+γc = γo
+h,d, c = (h, d), for HBG. Pack writes selected val-
+ues and sparse metadata directly in the sparse-GEMM lay-
+out without materializing scores or masks. Consumer weight
+columns are reordered once offline with the same mapping,
+eliminating runtime inverse permutations.
+The packed Attention Input is reused by Q/K/V, and the
+packed FFN Input by Gate/Up; FFN Intermediate packing
+
+
+Model N:M
+Method
+DocVQA GQA
+MME
+MMMU MMStar MuirBench POPE TextVQA MathVista
+Avg.
+LLaVA-OneVision-1.5-8B
+–
+Dense
+97.06
+62.16 2249.7
+55.67
+68.50
+34.46
+89.11
+79.68
+69.5
+100.00%
+2:4
+Native Top-k
+90.64
+56.52 1951.4
+43.22
+53.86
+28.50
+88.11
+76.16
+55.5
+87.15%
+Wanda
+90.52
+56.57 1928.4
+43.67
+54.28
+28.50
+88.30
+76.06
+54.8
+87.08%
+Amber Pruner
+90.40
+56.35 1916.4
+42.44
+53.79
+27.27
+88.04
+75.61
+56.3
+86.40%
+MAB-Sparse
+92.37
+57.89 2071.9
+46.78
+57.28
+29.73
+88.77
+77.47
+59.0
+90.67%
+4:8
+Native Top-k
+92.85
+58.90 2048.3
+45.78
+58.18
+29.92
+88.37
+77.41
+63.2
+91.41%
+Wanda
+93.13
+59.11 2036.0
+47.11
+57.69
+30.81
+88.77
+77.94
+60.5
+91.59%
+Amber Pruner
+93.29
+58.45 2044.0
+48.56
+59.52
+29.15
+88.61
+77.78
+61.3
+91.66%
+MAB-Sparse
+93.97
+59.63 2137.3
+50.67
+61.92
+31.50
+89.02
+78.53
+63.1
+94.42%
+8:16
+Native Top-k
+94.09
+59.71 2081.1
+50.00
+60.84
+31.15
+88.62
+78.23
+62.9
+93.63%
+Wanda
+93.66
+60.05 2046.6
+50.22
+60.21
+30.62
+88.57
+78.14
+62.8
+93.20%
+Amber Pruner
+94.11
+59.92 2083.8
+49.56
+60.57
+31.31
+88.73
+78.10
+64.7
+93.89%
+MAB-Sparse
+94.78
+60.45 2164.6
+50.89
+62.70
+32.23
+89.00
+78.66
+64.2
+95.40%
+Qwen3-VL-8B
+–
+Dense
+95.50
+61.70 2364.5
+51.56
+63.18
+50.42
+88.79
+81.74
+64.5
+100.00%
+2:4
+Native Top-k
+90.90
+54.99 1976.7
+43.56
+48.95
+43.69
+87.61
+76.82
+47.5
+86.98%
+Wanda
+91.74
+55.30 2011.8
+40.56
+47.36
+41.77
+88.17
+76.35
+47.9
+86.02%
+Amber Pruner
+91.23
+55.24 2030.1
+44.22
+49.55
+42.50
+87.51
+76.57
+47.7
+87.29%
+MAB-Sparse
+92.79
+56.85 2134.8
+46.22
+53.35
+43.04
+88.24
+78.28
+52.3
+90.58%
+4:8
+Native Top-k
+93.51
+57.73 2155.9
+45.33
+51.55
+45.54
+88.18
+78.79
+51.0
+90.81%
+Wanda
+93.42
+57.60 2210.5
+44.67
+53.31
+44.46
+88.24
+78.61
+49.7
+90.72%
+Amber Pruner
+93.39
+58.01 2144.7
+45.78
+52.44
+45.42
+88.08
+78.13
+51.5
+91.00%
+MAB-Sparse
+94.07
+58.42 2241.8
+48.44
+55.90
+45.27
+88.49
+79.49
+55.3
+93.65%
+8:16
+Native Top-k
+93.66
+59.07 2234.0
+47.33
+54.72
+43.15
+88.07
+78.85
+51.5
+91.98%
+Wanda
+93.82
+58.61 2251.1
+46.22
+55.23
+44.69
+88.16
+78.36
+54.3
+92.61%
+Amber Pruner
+93.72
+58.86 2249.9
+47.22
+55.44
+43.58
+88.12
+78.72
+54.2
+92.67%
+MAB-Sparse
+94.41
+59.16 2252.6
+48.78
+56.61
+46.69
+88.86
+79.70
+56.8
+94.72%
+Table 1: Main results for LLaVA-OneVision-1.5-8B-Instruct and Qwen3-VL-8B-Instruct on nine multimodal benchmarks. Avg.
+is the average retention relative to Dense; bold and underlined values denote the best and second-best sparse results, respectively.
+is fused with the SwiGLU output. For Attention Output,
+encoding the HBG mapping in read addresses preserves the
+head-channel structure through regular cross-head access.
+Further kernel design details are provided in the Appendix.
+Experiments
+Experimental Setup
+Models and benchmarks. We evaluate MAB-Sparse on four
+MLLMs spanning different architectures and scales: LLaVA-
+OneVision-1.5-8B-Instruct (An et al. 2025b), Qwen3-VL-
+8B-Instruct, Qwen3-VL-32B-Instruct, and Qwen3-VL-30B-
+A3B-Instruct (Bai et al. 2025). We consider nine bench-
+marks: DocVQA (Mathew, Karatzas, and Jawahar 2021),
+GQA (Hudson and Manning 2019), MME (Fu et al. 2026),
+MMMU (Yue et al. 2024), MMStar (Chen et al. 2024b),
+MuirBench (Wang et al. 2025), POPE (Li et al. 2023b),
+TextVQA (Singh et al. 2019), and MathVista (Lu et al. 2024).
+All task evaluations are conducted with LMMS-Eval (Zhang
+et al. 2025).
+Baselines and sparsity settings. We compare against dense
+inference and three sparse baselines: Native Top-k, an
+activation-sparsity variant of Wanda (Sun et al. 2024), and
+Amber Pruner (An et al. 2025a). Since the original Wanda
+targets weight pruning, we adapt its weight-aware importance
+metric to select activations within each local N:M group. All
+sparse methods use 2:4, 4:8, and 8:16 sparsity.
+Implementation details. Following prior calibration-based
+MLLM compression studies (Wang et al. 2024a; Li
+et al. 2025), we use 2,048 multimodal samples from
+ShareGPT4V (Chen et al. 2024a), whose high-quality image-
+text pairs provide representative activation statistics for both
+modalities. Activation sparsity is applied only during decoder
+prefill, while autoregressive decoding remains dense. We use
+NVIDIA CUTLASS SparseGemm as the backend for BF16
+2:4 structured sparse matrix multiplication. Experiments are
+conducted on a single NVIDIA H200 GPU.
+Main Results
+8B models. Table 1 compares MAB-Sparse with existing
+methods on both 8B models. Across the two architectures
+and three sparsity patterns, MAB-Sparse improves aver-
+age retention over the strongest baseline by 2.63 percent-
+age points. Its advantage is largest under the restrictive 2:4
+budget, reaching 3.52 and 3.30 points on LLaVA-OneVision
+and Qwen3-VL, respectively. The gains are particularly pro-
+nounced on perception and reasoning benchmarks: relative
+to the strongest baseline, MAB-Sparse improves MME by
+120.5/104.7 points, MMStar by 3.00/3.80 points, and Math-
+Vista by 2.7/4.4 points on the two models under 2:4 sparsity.
+32B model. Table 2 summarizes average retention for
+
+
+Method
+2:4
+4:8
+8:16
+Native Top-k
+91.04%
+93.88%
+95.20%
+Wanda
+91.02%
+94.51%
+94.67%
+Amber Pruner
+91.07%
+93.88%
+95.06%
+MAB-Sparse
+95.02%
+96.36%
+97.04%
+Table 2: Average performance retention (%) for Qwen3-VL-
+32B-Instruct over nine multimodal benchmarks.
+Method
+2:4
+4:8
+8:16
+Native Top-k
+89.32%
+93.32%
+94.92%
+Wanda
+90.17%
+93.19%
+94.66%
+Amber Pruner
+90.02%
+93.58%
+94.48%
+MAB-Sparse
+92.57%
+95.19%
+96.19%
+Table 3: Average performance retention (%) for Qwen3-VL-
+30B-A3B-Instruct over nine multimodal benchmarks.
+Batch
+GQA
+POPE
+Decoder-prefill
+TTFT
+Decoder-prefill
+TTFT
+1
+×1.05
+×1.00
+×1.04
+×1.01
+2
+×1.28
+×1.10
+×1.36
+×1.26
+4
+×1.46
+×1.24
+×1.47
+×1.22
+8
+×1.58
+×1.36
+×1.59
+×1.37
+16
+×1.61
+×1.39
+×1.62
+×1.38
+Table 4: Inference speedup on Qwen3-VL-8B-Instruct using
+our 2:4 packing kernel and CUTLASS sparse GEMM. TTFT
+denotes time to first token.
+Qwen3-VL-32B over nine benchmarks; detailed results are
+provided in the Appendix. MAB-Sparse improves average re-
+tention over the strongest baseline by 2.55 percentage points
+and retains 95.02%–97.04% of dense performance, showing
+stronger sparsity tolerance than the 8B models. Under 2:4
+sparsity, its margin reaches 3.95 points. Moreover, its gains
+span diverse tasks: MAB-Sparse improves MMMU, MM-
+Star, MuirBench, and MathVista by 3.66, 3.66, 3.58, and
+3.30 points, respectively, demonstrating consistent effective-
+ness across multimodal capabilities at larger scale.
+MoE model. Table 3 reports average retention on Qwen3-
+VL-30B-A3B over nine benchmarks; detailed results are
+provided in the Appendix. MAB-Sparse retains 92.57%,
+95.19%, and 96.19% of dense performance under 2:4, 4:8,
+and 8:16 sparsity, exceeding the strongest baseline by 2.40,
+1.61, and 1.27 points, respectively. These consistent gains
+show that MAB-Sparse also applies to expert-routed MLLMs
+rather than being specific to dense architectures.
+Inference Speedup
+We benchmark 2:4 acceleration for Qwen3-VL-8B-Instruct
+in BF16 on one NVIDIA RTX 4090. Decoder-prefill covers
+decoder computation and KV-cache construction, whereas
+TTFT additionally includes visual encoding and multimodal
+input construction. With CUTLASS sparse GEMM and our
+fused packing kernel, batch size 16 achieves 1.61×/1.62×
+decoder-prefill speedups and 1.39×/1.38× TTFT speedups
+32
+64
+128
+256
+512
+1024
+2048
+4096
+Calibration-set Size
+55.0
+55.5
+56.0
+56.5
+57.0
+57.5
+58.0
+GQA Accuracy (%)
+Amber Pruner
+Amber Pruner
+Qwen3-VL-8B
+LLaVA-OneVision-1.5-8B
+Figure 4: Effect of calibration-set size on GQA accuracy
+under 2:4 activation sparsity.
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Modality Weight λ
+55.0
+55.5
+56.0
+56.5
+57.0
+GQA Accuracy (%)
+Qwen3-VL-8B
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Modality Weight λ
+56.0
+56.5
+57.0
+57.5
+58.0
+LLaVA-OneVision-1.5-8B
+MAB-Sparse
+Native Top-k
+Wanda
+Amber Pruner
+Figure 5: Effect of modality weight on GQA accuracy under
+2:4 activation sparsity.
+on GQA/POPE, respectively (Table 4). Larger batches im-
+prove sparse-GEMM utilization and amortize packing over-
+head; GPU memory limits the batch to 16. Batch-1 long-
+sequence speedups are provided in the Appendix.
+Calibration Robustness
+Calibration set size. We vary calibration size from 32 to
+4,096 on GQA under 2:4 sparsity for Qwen3-VL-8B-Instruct
+and LLaVA-OneVision-1.5-8B-Instruct, with fixed modality
+weights. Figure 4 shows stable accuracy across the sweep and
+consistent gains over Amber Pruner, indicating that modality-
+aware importance can be reliably estimated with limited cal-
+ibration data. With 2,048 samples, they reach 56.85% and
+57.89%, only 0.20 and 0.06 points below their optima. We
+therefore use 2,048 samples throughout to balance accuracy
+and offline calibration cost.
+Calibration data domain. We compare the default out-
+of-domain ShareGPT4V calibration data with the corre-
+sponding training sets of DocVQA, GQA, and TextVQA
+on Qwen3-VL-8B-Instruct under 2:4, 4:8, and 8:16 sparsity,
+testing whether balanced grouping depends on task-matched
+calibration. Across the evaluated settings in Table 5, the two
+sources differ by only 0.32 points on average and at most 0.70
+points. This small gap indicates that modality-aware impor-
+tance estimated from a generic multimodal corpus transfers
+across tasks without task-specific calibration.
+
+
+Task
+2:4
+4:8
+8:16
+OOD
+ID
+OOD
+ID
+OOD
+ID
+DocVQA
+92.79
+93.38
+94.07
+94.17
+94.41
+94.36
+GQA
+56.85
+57.55
+58.42
+58.88
+59.16
+59.48
+TextVQA
+78.28
+78.69
+79.49
+79.48
+79.70
+79.91
+Table 5: Effect of calibration-data domain on Qwen3-VL-
+8B-Instruct. OOD uses ShareGPT4V, while ID uses the cor-
+responding benchmark training set.
+Dataset
+w/o both
+w/ MCR
+w/ HBG
+MAB-Sparse
+GQA
+54.99
+55.98
+56.56
+56.85
+POPE
+87.61
+88.09
+88.02
+88.24
+TextVQA
+76.82
+77.76
+77.74
+78.28
+MMStar
+48.95
+49.65
+50.26
+53.35
+Table 6: Ablation of MCR and HBG on Qwen3-VL-8B under
+2:4 sparsity. w/o denotes Native Top-k without either module.
+Scoring
+GQA
+POPE
+TextVQA
+MMStar
+Act.
+56.50
+87.74
+78.12
+49.94
+Wgt.
+56.85
+88.24
+78.28
+53.35
+Table 7: Weight-sensitivity ablation on Qwen3-VL-8B under
+2:4 sparsity. Act. and Wgt. denote activation-only and weight-
+aware scoring, respectively.
+Ablation Study
+Modality weight. We sweep λ from 0.0 to 1.0 on GQA under
+2:4 sparsity for Qwen3-VL-8B and LLaVA-OneVision-1.5-
+8B with 2,048 calibration samples. Figure 5 provides two
+complementary signs of hyperparameter robustness. First,
+MAB-Sparse outperforms all three sparse baselines through-
+out the sweep. Second, its accuracy remains within 56.25%–
+56.85% and 57.06%–57.89% on the two models, corre-
+sponding to variations of only 0.60 and 0.83 points, respec-
+tively. Moreover, the single-modality endpoints, λ ∈{0, 1},
+underperform the best mixed-modality settings, confirming
+the benefit of jointly incorporating text and visual statistics
+in MCR. These small fluctuations demonstrate robustness to
+the modality weight without careful tuning of λ.
+Module ablation. We ablate MCR and HBG on Qwen3-
+VL-8B under 2:4 sparsity across GQA, POPE, TextVQA,
+and MMStar. As shown in Table 6, enabling MCR or HBG
+alone improves over w/o on every task, with average gains
+of 0.78 and 1.05 points, respectively. Combining both yields
+the best result on all four tasks and improves the average by
+2.09 points, including a 4.40-point gain on MMStar. These
+results validate MCR and head-aware cross-head balancing
+as effective and complementary.
+Weight sensitivity. We replace weight-aware scoring with
+activation-only scoring in both offline importance estimation
+and online Top-N selection. Table 7 reports Qwen3-VL-8B
+results under 2:4 sparsity. Weight-aware scoring improves all
+four tasks by 1.11 points on average, including a 3.41-point
+gain on MMStar, showing that activation magnitude alone
+cannot fully capture the downstream impact of each channel.
+Task
+Pooled
+Text-only
+Visual-only
+MAB-Sparse
+GQA
+56.30
+56.38
+56.50
+56.85
+POPE
+87.86
+88.03
+87.10
+88.24
+TextVQA
+78.06
+77.49
+77.69
+78.28
+MMStar
+48.99
+52.85
+50.28
+53.35
+Table 8: Ablation of modality-aware importance on Qwen3-
+VL-8B under 2:4 sparsity. Pooled estimates importance from
+combined text and visual tokens.
+Task
+Native Top-k
+Random
+MAB-Sparse
+GQA
+54.99
+55.20 ± 0.28
+56.85
+POPE
+87.61
+87.81 ± 0.35
+88.24
+TextVQA
+76.82
+77.03 ± 0.14
+78.28
+MMStar
+48.95
+48.63 ± 1.95
+53.35
+Table 9: Comparison of native, random, and importance-
+guided reordering on Qwen3-VL-8B under 2:4 sparsity. Ran-
+dom reports mean ± std over three seeds.
+Modality-aware importance. We assess whether MCR and
+HBG require modality-specific importance estimates. We re-
+place their separate text and visual statistics with a shared
+estimate from pooled tokens, or compute importance using
+only text or visual calibration tokens. As shown in Table 8,
+MAB-Sparse improves over Pooled by 1.38 points on aver-
+age and 4.36 points on MMStar. It also exceeds Text-only
+and Visual-only by 0.49 and 1.29 points on average, demon-
+strating that preserving distinct statistics for both modalities
+provides a more reliable importance signal.
+Random reordering. We compare Native Top-k, random
+reordering, and MAB-Sparse on Qwen3-VL-8B under 2:4
+sparsity. As shown in Table 9, Random improves GQA,
+POPE, and TextVQA by 0.20–0.21 points, indicating that
+channel dispersion can partially alleviate local competition.
+However, it degrades MMStar and has high variance there,
+while MAB-Sparse outperforms Random by 2.01 points on
+average. Random permutations may still cluster important
+channels; importance-guided balancing systematically sepa-
+rates them, yielding stronger and more stable gains.
+Conclusion
+In this work, we identify modality-dependent importance
+and local competition as key challenges for N:M activa-
+tion sparsity in MLLM prefill. We propose MAB-Sparse, a
+modality-aware balanced N:M activation sparsity framework
+that addresses them through balanced channel and cross-
+head grouping, with a fused CUDA kernel enabling sparse-
+GEMM execution. Experiments on four MLLMs and nine
+benchmarks show improved performance retention across
+multiple sparsity patterns and up to 1.62× decoder-prefill
+speedup, demonstrating the effectiveness of modality-aware
+balanced grouping for efficient multimodal inference.
+However, several limitations remain. MAB-Sparse cur-
+rently accelerates only decoder linear layers, leaving attention
+and visual encoding outside its optimization scope. More-
+over, our kernel evaluation focuses on 2:4 sparsity on a single
+GPU, and the method requires a one-time offline multimodal
+
+
+calibration step. Future work will extend the framework to
+complementary attention and visual-token optimizations, de-
+velop efficient kernels for broader sparsity patterns and hard-
+ware platforms, and investigate calibration-free importance
+estimation for additional multimodal architectures, modali-
+ties, and deployment scenarios.
+References
+Alayrac, J.-B.; Donahue, J.; Luc, P.; Miech, A.; Barr, I.;
+Hasson, Y.; Lenc, K.; Mensch, A.; Millican, K.; Reynolds,
+M.; et al. 2022. Flamingo: a visual language model for few-
+shot learning. Advances in neural information processing
+systems, 35: 23716–23736.
+An, T.; Cai, R.; Zhang, Y.; Liu, Y.; Chen, H.; Xie, P.; Chang,
+S.; Yao, Y.; and Wang, G. 2025a. Amber pruner: Leveraging
+n: M activation sparsity for efficient prefill in large language
+models. arXiv preprint arXiv:2508.02128.
+An, X.; Xie, Y.; Yang, K.; Zhang, W.; Zhao, X.; Cheng, Z.;
+Wang, Y.; Xu, S.; Chen, C.; Zhu, D.; et al. 2025b. Llava-
+onevision-1.5: Fully open framework for democratized mul-
+timodal training. arXiv preprint arXiv:2509.23661.
+Bai, S.; Cai, Y.; Chen, R.; Chen, K.; Chen, X.; Cheng, Z.;
+Deng, L.; Ding, W.; Gao, C.; Ge, C.; et al. 2025. Qwen3-vl
+technical report. arXiv preprint arXiv:2511.21631.
+Chen, L.; Li, J.; Dong, X.; Zhang, P.; He, C.; Wang, J.; Zhao,
+F.; and Lin, D. 2024a. Sharegpt4v: Improving large multi-
+modal models with better captions. In European Conference
+on Computer Vision, 370–387. Springer.
+Chen, L.; Li, J.; Dong, X.; Zhang, P.; Zang, Y.; Chen, Z.;
+Duan, H.; Wang, J.; Qiao, Y.; Lin, D.; et al. 2024b. Are we
+on the right way for evaluating large vision-language mod-
+els? Advances in Neural Information Processing Systems,
+37: 27056–27087.
+Chen, L.; Zhao, H.; Liu, T.; Bai, S.; Lin, J.; Zhou, C.;
+and Chang, B. 2024c. An image is worth 1/2 tokens af-
+ter layer 2: Plug-and-play inference acceleration for large
+vision-language models. In European Conference on Com-
+puter Vision, 19–35. Springer.
+Dao, T. 2024. Flashattention-2: Faster attention with better
+parallelism and work partitioning. In International Confer-
+ence on Learning Representations, volume 2024, 35549–
+35562.
+Fu, C.; Chen, P.; Shen, Y.; Qin, Y.; Zhang, M.; Lin, X.;
+Yang, J.; Zheng, X.; Li, K.; Sun, X.; et al. 2026. Mme: A
+comprehensive evaluation benchmark for multimodal large
+language models. Advances in Neural Information Process-
+ing Systems, 38.
+Haziza, D.; Chou, T.; Choudhary, D.; Wehrstedt, L.; Massa,
+F.; Yu, J.; Jeong, G.; Rao, S.; Labatut, P.; and Cai, J. 2025.
+Accelerating transformer inference and training with 2: 4
+activation sparsity. arXiv preprint arXiv:2503.16672.
+Hudson, D. A.; and Manning, C. D. 2019. Gqa: A new dataset
+for real-world visual reasoning and compositional question
+answering. In Proceedings of the IEEE/CVF conference on
+computer vision and pattern recognition, 6700–6709.
+Lee, J.-Y.; Lee, D.; Zhang, G.; Tiwari, M.; and Mirhoseini,
+A. 2024. Cats: Contextually-aware thresholding for sparsity
+in large language models. arXiv preprint arXiv:2404.08763,
+2(3): 4.
+Li, B.; Zhang, Y.; Guo, D.; Zhang, R.; Li, F.; Zhang,
+H.; Zhang, K.; Zhang, P.; Li, Y.; Liu, Z.; et al. 2024.
+Llava-onevision: Easy visual task transfer. arXiv preprint
+arXiv:2408.03326.
+Li, J.; Li, D.; Savarese, S.; and Hoi, S. 2023a. Blip-2: Boot-
+strapping language-image pre-training with frozen image en-
+coders and large language models. In International confer-
+ence on machine learning, 19730–19742. PMLR.
+Li, S.; Hu, Y.; Ning, X.; Liu, X.; Hong, K.; Jia, X.; Li,
+X.; Yan, Y.; Ran, P.; Dai, G.; et al. 2025. Mbq: Modality-
+balanced quantization for large vision-language models. In
+Proceedings of the Computer Vision and Pattern Recognition
+Conference, 4167–4177.
+Li, Y.; Du, Y.; Zhou, K.; Wang, J.; Zhao, X.; and Wen,
+J.-R. 2023b. Evaluating object hallucination in large vision-
+language models. In Proceedings of the 2023 conference on
+empirical methods in natural language processing, 292–305.
+Liu, H.; Li, C.; Wu, Q.; and Lee, Y. J. 2023a. Visual in-
+struction tuning. Advances in neural information processing
+systems, 36: 34892–34916.
+Liu, J.; Ponnusamy, P.; Cai, T.; Kim, Y.; Athiwaratkun, B.;
+et al. 2025. Training-free activation sparsity in large language
+models. In International Conference on Learning Represen-
+tations, volume 2025, 98302–98322.
+Liu, Z.; Wang, J.; Dao, T.; Zhou, T.; Yuan, B.; Song, Z.;
+Shrivastava, A.; Zhang, C.; Tian, Y.; Re, C.; et al. 2023b.
+Deja vu: Contextual sparsity for efficient llms at inference
+time. In International Conference on Machine Learning,
+22137–22176. PMLR.
+Lu, P.; Bansal, H.; Xia, T.; Liu, J.; Li, C.; Hajishirzi, H.;
+Cheng, H.; Chang, K.-W.; Galley, M.; and Gao, J. 2024.
+Mathvista: Evaluating mathematical reasoning of foundation
+models in visual contexts. In International Conference on
+Learning Representations, volume 2024, 23439–23554.
+Mathew, M.; Karatzas, D.; and Jawahar, C. 2021. Docvqa: A
+dataset for vqa on document images. In Proceedings of the
+IEEE/CVF winter conference on applications of computer
+vision, 2200–2209.
+Mirzadeh, I.; Alizadeh-Vahid, K.; Mehta, S.; Del Mundo,
+C. C.; Tuzel, O.; Samei, G.; Rastegari, M.; and Farajtabar,
+M. 2024. Relu strikes back: Exploiting activation sparsity
+in large language models. In International Conference on
+Learning Representations, volume 2024, 25378–25400.
+NVIDIA Corporation. 2026.
+CUTLASS: CUDA Tem-
+plates for Linear Algebra Subroutines. https://github.com/
+NVIDIA/cutlass.
+Shang, Y.; Cai, M.; Xu, B.; Lee, Y. J.; and Yan, Y. 2025.
+Llava-prumerge: Adaptive token reduction for efficient large
+multimodal models. In Proceedings of the IEEE/CVF Inter-
+national Conference on Computer Vision, 22857–22867.
+Singh, A.; Natarajan, V.; Shah, M.; Jiang, Y.; Chen, X.; Batra,
+D.; Parikh, D.; and Rohrbach, M. 2019. Towards vqa models
+
+
+that can read. In Proceedings of the IEEE/CVF conference
+on computer vision and pattern recognition, 8317–8326.
+Song, C.; Han, X.; Zhang, Z.; Hu, S.; Shi, X.; Li, K.; Chen,
+C.; Liu, Z.; Li, G.; Yang, T.; et al. 2025. Prosparse: Introduc-
+ing and enhancing intrinsic activation sparsity within large
+language models. In Proceedings of the 31st International
+Conference on Computational Linguistics, 2626–2644.
+Song, Y.; Mi, Z.; Xie, H.; and Chen, H. 2023. Powerinfer:
+Fast large language model serving with a consumer-grade
+gpu. arXiv preprint arXiv:2312.12456.
+Song, Y.; Xie, H.; Zhang, Z.; Wen, B.; Ma, L.; Mi, Z.; and
+Chen, H. 2024. Turbo sparse: Achieving llm sota perfor-
+mance with minimal activated parameters. arXiv preprint
+arXiv:2406.05955.
+Sun, M.; Liu, Z.; Bair, A.; and Kolter, Z. 2024. A simple
+and effective pruning approach for large language models.
+In International Conference on Learning Representations,
+volume 2024, 4942–4964.
+van der Maaten, L.; and Hinton, G. 2008. Visualizing Data
+Using t-SNE. Journal of Machine Learning Research, 9(86):
+2579–2605.
+Wang, C.; Wang, Z.; Xu, X.; Tang, Y.; Zhou, J.; and Lu, J.
+2024a. Q-vlm: Post-training quantization for large vision-
+language models. Advances in Neural Information Process-
+ing Systems, 37: 114553–114573.
+Wang, F.; Fu, X.; Huang, J. Y.; Li, Z.; Liu, Q.; Liu, X.; Ma,
+M. D.; Xu, N.; Zhou, W.; Zhang, K.; et al. 2025. Muirbench:
+A comprehensive benchmark for robust multi-image under-
+standing. In International Conference on Learning Repre-
+sentations, volume 2025, 62624–62650.
+Wang, H.; Ma, S.; Wang, R.; and Wei, F. 2024b. Q-sparse:
+All large language models can be fully sparsely-activated.
+arXiv preprint arXiv:2407.10969.
+Wang, P.; Bai, S.; Tan, S.; Wang, S.; Fan, Z.; Bai, J.; Chen,
+K.; Liu, X.; Wang, J.; Ge, W.; et al. 2024c.
+Qwen2-vl:
+Enhancing vision-language model’s perception of the world
+at any resolution. arXiv preprint arXiv:2409.12191.
+Yang, S.; Chen, Y.; Tian, Z.; Wang, C.; Li, J.; Yu, B.; and Jia,
+J. 2025. VisionZip: Longer is Better but Not Necessary in
+Vision Language Models. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 19792–19802.
+Yue, X.; Ni, Y.; Zhang, K.; Zheng, T.; Liu, R.; Zhang, G.;
+Stevens, S.; Jiang, D.; Ren, W.; Sun, Y.; et al. 2024. Mmmu:
+A massive multi-discipline multimodal understanding and
+reasoning benchmark for expert agi. In Proceedings of the
+IEEE/CVF conference on computer vision and pattern recog-
+nition, 9556–9567.
+Zhang, K.; Li, B.; Zhang, P.; Pu, F.; Cahyono, J. A.; Hu,
+K.; Liu, S.; Zhang, Y.; Yang, J.; Li, C.; et al. 2025. Lmms-
+eval: Reality check on the evaluation of large multimodal
+models. In Findings of the Association for Computational
+Linguistics: NAACL 2025, 881–916.
+Zhang, Y.; Fan, C.-K.; Ma, J.; Zheng, W.; Huang, T.; Cheng,
+K.; Gudovskiy, D.; Okuno, T.; Nakata, Y.; Keutzer, K.;
+et al. 2024. Sparsevlm: Visual token sparsification for ef-
+ficient vision-language model inference.
+arXiv preprint
+arXiv:2410.04417.
+
+
+Appendix
+Appendix Organization.
+A. Additional Observations
+A.1 Layer-wise Text–Visual Activation Differences
+A.2 Layer-wise Important-Channel Retention
+B. Additional Method Details
+B.1 Detailed MCR and HBG Construction
+B.2 CUDA Packing Kernel Design
+B.3 Effectiveness Analysis
+C. Additional Experiments
+C.1 Detailed Results on Large Models
+C.2 Detailed Experimental Settings
+C.3 Additional Speedup Results
+C.4 Additional Ablation Results
+D. Models and Datasets
+D.1 Models
+D.2 Datasets
+A
+Additional Observations
+A.1
+Layer-wise Text–Visual Activation
+Differences
+To examine whether the observation in Figure 1 of the main
+paper is specific to a particular model or decoder depth, we
+extend the analysis to Qwen3-VL-8B-Instruct and LLaVA-
+OneVision-1.5-8B-Instruct (Bai et al. 2025; An et al. 2025b)
+on ShareGPT4V (Chen et al. 2024a). We sample every six
+decoder layers, namely layers 0, 6, 12, 18, 24, and 30. At each
+layer, we use t-SNE (van der Maaten and Hinton 2008) to
+project 1,000 text-token and 1,000 visual-token activations
+from Attention Input.
+Computation details. We deterministically split the 2,048
+samples into 80% for importance statistics and 20% for visu-
+alization. For modality m, site s, and channel c, we compute
+the modality-specific importance
+Am
+s,c = Et∈Tm[(Xs
+t,c)2],
+Im
+s,c =
+X
+W ∈Ws
+Norm
+ Am
+s,c∥W:,c∥2
+2
+
+,
+Jρ
+s =
+|Cρ
+s,txt ∩Cρ
+s,vis|
+|Cρ
+s,txt ∪Cρ
+s,vis|.
+(11)
+where Norm denotes mean normalization and Cρ
+s,m contains
+the top ⌈ρDs⌉channels ranked by Im
+s,c. We report Jρ
+s with
+ρ = 0.1. For t-SNE, we sample at most 32 tokens per ex-
+ample until collecting 1,000 tokens per modality, reduce the
+Attention Input activations to 50 dimensions with PCA, and
+run t-SNE with perplexity 30 and random seed 0.
+As shown in Figures 6 and 7, text and visual tokens remain
+clearly distinguishable in activation space across the sam-
+pled layers of both architectures. Their important-channel
+sets also remain only partially shared, with the degree of
+overlap varying across layers and activation sites. Although
+some sites exhibit higher overlap at particular depths, the two
+modalities do not converge to an identical set of important
+channels throughout the decoder. These results confirm that
+the text–visual activation differences observed in Figure 1 of
+the main paper generalize across models and decoder depths,
+supporting modality-aware importance estimation.
+A.2
+Layer-wise Important-Channel Retention
+We further examine whether the important-channel compe-
+tition observed in Figure 2 of the main paper persists across
+models and decoder depths. We use the same two MLLMs
+and sample layers 0, 6, 12, 18, 24, and 30. For each layer, we
+retain the original contiguous channel order and average the
+retention of important channels over the four activation sites.
+Panel (a) fixes 2:4 sparsity and expands the evaluated range
+from the top 1% to the top 10% channels, whereas panel (b)
+fixes the top 5% channels and compares 8:16, 4:8, and 2:4 at
+the same 50% density.
+Computation details. We use four-fold cross-fitting so that
+the samples defining Cρ
+s,m and those measuring retention are
+disjoint. For a held-out token t, let BN:M
+t,c
+indicate whether
+channel c is selected by dynamic local Top-N using the
+weight-aware score |Xs
+t,c|γs,c in the original contiguous
+groups. Retention is the selection probability of the modality-
+specific important channels:
+Rρ,N:M
+s,m
+=
+1
+|Tm|
+X
+t∈Tm
+1
+|Cρ
+s,m|
+X
+c∈Cρ
+s,m
+BN:M
+t,c
+,
+Rℓ= 1
+8
+X
+s∈S
+X
+m∈{txt,vis}
+Rρ,N:M
+s,m
+.
+(12)
+where S contains the four activation sites. Each plotted value
+is Rℓfor the corresponding decoder layer ℓ.
+Figures 8 and 9 show consistent trends across all sampled
+layers of both models. Under 2:4 sparsity, retention decreases
+as more important channels must share the same fixed local
+budget. At a fixed top-5% range, reducing the local budget
+from 8:16 to 4:8 and 2:4 also progressively lowers reten-
+tion. Larger groups therefore alleviate local competition, but
+substantial important-channel loss remains under the origi-
+nal channel order. These layer-wise results confirm that the
+competition identified in Figure 2 of the main paper is not
+confined to a particular model or decoder layer, further mo-
+tivating importance-balanced grouping.
+B
+Additional Method Details
+B.1
+Detailed MCR and HBG Construction
+This section makes the offline grouping procedure in the main
+paper explicit. The modality-aware channel importance Is,c
+and head importance Ihead
+h
+are computed exactly as defined
+in the main method; the procedures below only convert these
+importance values into static mappings. All mappings are
+constructed independently for each decoder layer.
+Modality-aware Channel Reordering. For an MCR site
+s with Ds channels, Algorithm 1 initializes Ds/M empty
+
+
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+28.7%
+25.4%
+39.9%
+7.6%
+(b) Text-Visual Important Channel Overlap
+Qwen3-VL-8B | Decoder Layer 0
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+70.5%
+11.9%
+20.8%
+7.9%
+(b) Text-Visual Important Channel Overlap
+Qwen3-VL-8B | Decoder Layer 6
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+51.9%
+41.1%
+13.7%
+14.1%
+(b) Text-Visual Important Channel Overlap
+Qwen3-VL-8B | Decoder Layer 12
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+49.4%
+30.0%
+16.6%
+14.6%
+(b) Text-Visual Important Channel Overlap
+Qwen3-VL-8B | Decoder Layer 18
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+55.9%
+17.0%
+18.3%
+16.8%
+(b) Text-Visual Important Channel Overlap
+Qwen3-VL-8B | Decoder Layer 24
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+60.8%
+6.8%
+24.1%
+15.6%
+(b) Text-Visual Important Channel Overlap
+Qwen3-VL-8B | Decoder Layer 30
+Figure 6: Layer-wise text–visual activation differences on Qwen3-VL-8B-Instruct using ShareGPT4V. Results are sampled
+every six decoder layers. In each panel, (a) visualizes Attention Input activations, and (b) reports the top-10% important-channel
+Jaccard overlap at four activation sites.
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+13.9%
+18.2%
+18.0%
+8.8%
+(b) Text-Visual Important Channel Overlap
+LLaVA-OneVision-1.5-8B | Decoder Layer 0
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+43.6%
+10.5%
+7.2%
+7.6%
+(b) Text-Visual Important Channel Overlap
+LLaVA-OneVision-1.5-8B | Decoder Layer 6
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+46.2%
+42.9%
+13.9%
+10.9%
+(b) Text-Visual Important Channel Overlap
+LLaVA-OneVision-1.5-8B | Decoder Layer 12
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+42.4%
+29.5%
+15.3%
+15.1%
+(b) Text-Visual Important Channel Overlap
+LLaVA-OneVision-1.5-8B | Decoder Layer 18
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+71.5%
+14.2%
+32.9%
+13.2%
+(b) Text-Visual Important Channel Overlap
+LLaVA-OneVision-1.5-8B | Decoder Layer 24
+(a) Text-Visual Activation Distribution
+Text tokens
+Visual tokens
+Attention
+input
+Attention
+output
+FFN
+input
+FFN
+intermediate
+0
+20
+40
+60
+80
+100
+Jaccard Overlap (%)
+69.8%
+11.9%
+31.6%
+12.2%
+(b) Text-Visual Important Channel Overlap
+LLaVA-OneVision-1.5-8B | Decoder Layer 30
+Figure 7: Layer-wise text–visual activation differences on LLaVA-OneVision-1.5-8B-Instruct using ShareGPT4V. Results are
+sampled every six decoder layers. In each panel, (a) visualizes Attention Input activations, and (b) reports the top-10% important-
+channel Jaccard overlap at four activation sites.
+
+
+Top 1%
+Top 5%
+Top 10%
+70
+75
+80
+(a) Varying Range of Important Channels
+82.53
+73.37
+68.50
+8:16
+4:8
+2:4
+73
+74
+75
+(b) Varying N:M Pattern
+75.04
+74.53
+73.37
+Average Retention Rate (%)
+Qwen3-VL-8B | Layer 00 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+65
+70
+75
+(a) Varying Range of Important Channels
+76.16
+68.91
+65.54
+8:16
+4:8
+2:4
+69.0
+69.5
+70.0
+(b) Varying N:M Pattern
+69.73
+69.49
+68.91
+Average Retention Rate (%)
+Qwen3-VL-8B | Layer 06 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+65
+70
+75
+80
+(a) Varying Range of Important Channels
+82.55
+71.36
+66.69
+8:16
+4:8
+2:4
+71.0
+71.5
+72.0
+72.5
+73.0
+(b) Varying N:M Pattern
+72.51
+72.20
+71.36
+Average Retention Rate (%)
+Qwen3-VL-8B | Layer 12 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+70
+75
+80
+85
+(a) Varying Range of Important Channels
+84.52
+74.04
+68.53
+8:16
+4:8
+2:4
+74.0
+74.5
+75.0
+(b) Varying N:M Pattern
+75.00
+74.76
+74.04
+Average Retention Rate (%)
+Qwen3-VL-8B | Layer 18 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+70
+75
+80
+(a) Varying Range of Important Channels
+82.50
+72.03
+67.51
+8:16
+4:8
+2:4
+72.0
+72.5
+73.0
+(b) Varying N:M Pattern
+72.82
+72.59
+72.03
+Average Retention Rate (%)
+Qwen3-VL-8B | Layer 24 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+65
+70
+75
+80
+(a) Varying Range of Important Channels
+80.31
+69.42
+65.17
+8:16
+4:8
+2:4
+69.5
+70.0
+(b) Varying N:M Pattern
+70.13
+70.03
+69.42
+Average Retention Rate (%)
+Qwen3-VL-8B | Layer 30 | Original Channel Order
+Figure 8: Layer-wise important-channel retention under the original channel order on Qwen3-VL-8B-Instruct using ShareGPT4V.
+Results are sampled every six decoder layers and averaged over four activation sites. In each panel, (a) varies the range of important
+channels under 2:4 sparsity, and (b) compares N:M patterns for the top 5% channels at 50% density.
+Top 1%
+Top 5%
+Top 10%
+75.0
+77.5
+80.0
+82.5
+85.0
+87.5
+(a) Varying Range of Important Channels
+85.76
+80.77
+76.26
+8:16
+4:8
+2:4
+80.5
+81.0
+81.5
+82.0
+82.5
+(b) Varying N:M Pattern
+82.16
+81.90
+80.77
+Average Retention Rate (%)
+LLaVA-OneVision-1.5-8B | Layer 00 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+70
+75
+80
+(a) Varying Range of Important Channels
+80.27
+74.00
+70.21
+8:16
+4:8
+2:4
+73.5
+74.0
+74.5
+75.0
+75.5
+(b) Varying N:M Pattern
+75.29
+74.87
+74.00
+Average Retention Rate (%)
+LLaVA-OneVision-1.5-8B | Layer 06 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+65
+70
+75
+80
+85
+(a) Varying Range of Important Channels
+83.30
+71.84
+67.04
+8:16
+4:8
+2:4
+71.5
+72.0
+72.5
+73.0
+73.5
+(b) Varying N:M Pattern
+73.16
+72.77
+71.84
+Average Retention Rate (%)
+LLaVA-OneVision-1.5-8B | Layer 12 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+70
+75
+80
+85
+(a) Varying Range of Important Channels
+84.53
+73.55
+68.71
+8:16
+4:8
+2:4
+73.5
+74.0
+74.5
+75.0
+(b) Varying N:M Pattern
+74.61
+74.33
+73.55
+Average Retention Rate (%)
+LLaVA-OneVision-1.5-8B | Layer 18 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+70
+75
+80
+85
+(a) Varying Range of Important Channels
+83.47
+73.48
+68.55
+8:16
+4:8
+2:4
+73.5
+74.0
+74.5
+(b) Varying N:M Pattern
+74.44
+74.16
+73.48
+Average Retention Rate (%)
+LLaVA-OneVision-1.5-8B | Layer 24 | Original Channel Order
+Top 1%
+Top 5%
+Top 10%
+65
+70
+75
+80
+(a) Varying Range of Important Channels
+79.96
+69.46
+65.02
+8:16
+4:8
+2:4
+69.5
+70.0
+70.5
+(b) Varying N:M Pattern
+70.27
+70.06
+69.46
+Average Retention Rate (%)
+LLaVA-OneVision-1.5-8B | Layer 30 | Original Channel Order
+Figure 9: Layer-wise important-channel retention under the original channel order on LLaVA-OneVision-1.5-8B-Instruct using
+ShareGPT4V. Results are sampled every six decoder layers and averaged over four activation sites. In each panel, (a) varies the
+range of important channels under 2:4 sparsity, and (b) compares N:M patterns for the top 5% channels at 50% density.
+
+
+Algorithm 1: Modality-aware Channel Reordering
+Require: Importance {Is,c}Ds
+c=1 and group size M
+Ensure: Balanced permutation πs
+1: K ←Ds/M; initialize G1, . . . , GK ←∅
+2: L1, . . . , LK ←0
+3: R ←argsortc(Is,c) in descending order
+4: for c in R do
+5:
+g⋆←arg ming: |Gg|<M(Lg, |Gg|, g)
+6:
+Gg⋆←Gg⋆∥[c]
+7:
+Lg⋆←Lg⋆+ Is,c
+8: end for
+9: πs ←G1 ∥· · · ∥GK
+10: return πs
+Algorithm 2: Head-aware Balanced Grouping
+Require: Head importance {Ihead
+h
+}H
+h=1, dh, and (N, M) ∈
+{(2, 4), (4, 8), (8, 16)}
+Ensure: Cross-head mapping πo and local N:M groups
+1: (r1, . . . , rH) ←argsorth(Ihead
+h
+) descending
+2: G ←H/4; q ←M/4; B ←[ ]
+3: for g = 1 to G do
+4:
+for d = 0 to dh −1 do
+5:
+a ←rg; b ←rG+g
+6:
+c ←r2G+g; e ←r3G+g
+7:
+Bg,d ←[(a, d), (b, d), (c, d), (e, d)]
+8:
+append Bg,d to B
+9:
+end for
+10: end for
+11: πo ←Flatten(B)
+12: form each local group by concatenating q adjacent blocks
+in B
+13: return πo and the resulting groups
+groups, each with capacity M and zero accumulated im-
+portance. Channels are processed in descending order of
+Is,c. Each channel is assigned to the non-full group with
+the smallest accumulated importance, with group occupancy
+and index used only for deterministic tie breaking. Concate-
+nating the completed groups produces the permutation πs.
+Every channel is assigned exactly once, so πs is a permuta-
+tion of {1, . . . , Ds}. Its contiguous length-M segments are
+precisely the balanced groups used by online local Top-N
+selection. The same construction is applied to Attention In-
+put, FFN Input, and FFN Intermediate, using the site-specific
+importance and consumer set defined in the main paper.
+Head-aware Balanced Grouping. Attention Output is in-
+dexed by a head–channel pair (h, d), where h ∈{1, . . . , H}
+and d ∈{0, . . . , dh −1}. HBG first sorts heads by Ihead
+h
+and
+partitions the ranked list into four equal-size rank strata. A
+four-channel base block draws one head from each stratum at
+a shared within-head dimension. Iterating over every stratum
+position and every dimension generates the ordered base-
+block list. For an N:M pattern, HBG concatenates q = M/4
+adjacent base blocks to form each local group, as detailed in
+Algorithm 2.
+For a concrete example, consider H = 8, dh = 4, and
+the ranked heads (r1, . . . , r8). The four strata are {r1, r2},
+{r3, r4}, {r5, r6}, and {r7, r8}. For the first stratum position,
+B1,d = [(r1, d), (r3, d), (r5, d), (r7, d)],
+d = 0, . . . , 3.
+(13)
+Thus, a 2:4 group is one block B1,0, a 4:8 group is B1,0∥B1,1,
+and an 8:16 group is B1,0 ∥· · ·∥B1,3. The second stratum po-
+sition is constructed analogously from (r2, r4, r6, r8). Since
+every ranked head appears in exactly one stratum position
+and every d is visited once, πo covers every head–channel
+pair exactly once. All heads remain unchanged in the atten-
+tion computation; HBG only defines the grouping consumed
+by the output projection.
+Consistent activation and weight mapping. Let π denote
+either an MCR permutation or the flattened HBG mapping,
+written as the original channel index at each mapped position.
+For an activation X and any consumer weight W, we apply
+b
+Xt,j = Xt,π(j),
+c
+W:,j = W:,π(j),
+bXc
+W⊤= XW⊤.
+(14)
+For sites with multiple consumers, the same πs is applied
+to every consumer: Q/K/V for Attention Input and Gate/Up
+for FFN Input. The Down and Output projections use πs and
+πo, respectively. Consumer weight columns are reordered
+once offline, while the online kernel realizes the activation
+mapping through read addresses before Top-N selection and
+packing. This preserves channel correspondence without ma-
+terializing reordered activations or applying a runtime in-
+verse permutation.
+B.2
+CUDA Packing Kernel Design
+Our CUDA path implements the Map–Online Top-N–Pack
+interface in the main paper for BF16 2:4 execution. Let
+X ∈RR×K denote one activation site after flattening only its
+token dimensions, and let π and γ be its offline mapping and
+mapped weight-sensitivity vector. The kernel never materi-
+alizes bX. Instead, it converts π directly into source addresses
+while producing the compressed activation and sparse meta-
+data consumed by CUTLASS (NVIDIA Corporation 2026)
+SparseGemm. The complete packing path is summarized
+in Algorithm 3.
+Fused mapping, selection, and packing. One CUDA thread
+processes one pair (t, u), where t is a token row and u
+indexes a 16-channel tile. The tile contains four indepen-
+dent 2:4 groups. For group r ∈{0, 1, 2, 3} and position
+j ∈{0, 1, 2, 3}, the thread computes
+ku,r,j = 16u + 4r + j,
+cu,r,j = π(ku,r,j),
+vt,u,r,j = Xt,cu,r,j,
+st,u,r,j = |vt,u,r,j|γku,r,j. (15)
+It retains the two largest scores, orders their local positions
+as ir,0 < ir,1, and writes the corresponding BF16 values
+consecutively to the compressed row. The four position pairs
+are encoded in one 16-bit metadata word,
+et,u =
+3
+X
+r=0
+(ir,0 + 4ir,1) 24r.
+(16)
+Thus, each thread emits eight retained values and one meta-
+data word for 16 input channels. Scores and binary masks
+
+
+Algorithm 3: Fused Map–Top-2–Pack for BF16 2:4 Sparsity
+Require: Activation X, mapping π, sensitivity γ, rows R,
+channels K
+Ensure: Packed values Xcmp and metadata E
+1: Rp ←32⌈R/32⌉; allocate Xcmp ∈RRp×K/2
+2: for each (t, u) ∈[0, Rp) × [0, K/16) in parallel do
+3:
+if t ≥R then
+4:
+Xcmp[t, 8u : 8u + 8] ←0
+5:
+E[LayoutE(t, u)] ←Encode((0, 1)4)
+6:
+else
+7:
+e ←0
+8:
+for r = 0 to 3 do
+9:
+for j = 0 to 3 do
+10:
+k ←16u + 4r + j; c ←π(k)
+11:
+vj ←Read(X, t, c); sj ←|vj|γk
+12:
+end for
+13:
+(i0, i1) ←Sort(Top2(s0, s1, s2, s3))
+14:
+Xcmp[t, 8u + 2r : 8u + 2r + 2] ←(vi0, vi1)
+15:
+e ←e | ((i0 + 4i1) ≪4r)
+16:
+end for
+17:
+E[LayoutE(t, u)] ←e
+18:
+end if
+19: end for
+20: return Xcmp, E
+stay in registers and are never written to global memory. We
+launch 256 threads per block over all Rp(K/16) tiles, where
+Rp is the physical row count.
+CUTLASS-compatible storage. The compressed activation
+has shape Rp × K/2, while the metadata has logical shape
+Rp ×K/16. Rather than first generating row-major metadata
+and then transforming it, the kernel applies CUTLASS’s
+packed metadata coordinate mapping when storing et,u, in-
+cluding its 32-row interleave. The resulting buffers can there-
+fore be passed directly to BF16 sparse-A SparseGemm,
+which accumulates in FP32. The selected kernel requires K
+to be divisible by 64 and Rp by 32. We set Rp = 32⌈R/32⌉;
+padded rows receive zero compressed values and valid meta-
+data selecting those zeros, and are removed from the GEMM
+output. CUTLASS uses a 128 × 128 × 64 threadblock tile, a
+64×64×64 warp tile, and a three-stage pipeline. Workspaces
+are cached by problem shape and CUDA stream to avoid re-
+peated allocation.
+Attention-output addressing. For Attention Output, the in-
+put may remain in a strided 3D or 4D attention layout. Given a
+zero-based flattened HBG entry c, the packing kernel derives
+the zero-based head h0 = ⌊c/dh⌋and within-head dimen-
+sion d = c mod dh, then reads the value using the original
+batch, sequence, head, and within-head strides. This realizes
+the HBG cross-head mapping directly from the native atten-
+tion output and avoids an explicit concatenation, flattening
+copy, or channel-reordering kernel. Both MCR and HBG
+consequently produce the same compressed-A and metadata
+interface for the sparse GEMM backend.
+Projection-level reuse and fusion. All consumer weights
+absorb their mappings offline. Using πA, πF , and πZ for
+Attention Input, FFN Input, and FFN Intermediate, respec-
+tively, we form
+c
+Wp = Wp[:, πA],
+p ∈{q, k, v},
+c
+Wo = Wo[:, πo],
+c
+Wp = Wp[πZ, πF ],
+p ∈{g, u},
+c
+Wd = Wd[:, πZ].
+(17)
+The transposed Q/K/V matrices are concatenated along their
+output dimension, so Attention Input is packed once and con-
+sumed by one combined sparse GEMM. The Qwen3-VL path
+then fuses bias, Q/K normalization, layout transposition, and
+RoPE in the post-GEMM layout kernel without changing the
+sparse selection. Gate/Up are handled analogously. Their out-
+put rows are already in πZ order; a fused SwiGLU–packing
+kernel computes SiLU(G) ⊙U, performs weight-aware 2:4
+selection, and directly emits the compressed input for the
+Down sparse GEMM. It therefore avoids materializing the
+dense FFN Intermediate activation, its scores, or its mask.
+Together with stride-aware Attention Output packing, these
+paths keep all prompt-dependent mapping and selection in-
+side the packing kernels, while permutations, sensitivity vec-
+tors, and transformed weights are prepared and cached once
+per layer.
+B.3
+Effectiveness Analysis
+We empirically test whether MAB-Sparse works through
+the mechanism motivated by our observations: distributing
+important channels across local groups should reduce their
+competition for a fixed sparsity budget and thereby increase
+their retention. We compare MAB-Sparse with Native Top-k
+under 2:4 sparsity on Qwen3-VL-8B-Instruct and LLaVA-
+OneVision-1.5-8B-Instruct using 2,048 ShareGPT4V sam-
+ples. Following the four-fold protocol in Equation 12, the
+samples used to identify the top-5% modality-specific im-
+portant channels are disjoint from those used to measure
+retention. Text and visual retention are weighted equally, and
+the same online weight-aware Top-2 rule is used for both
+grouping schemes.
+Figures 10 and 11 show results sampled every six decoder
+layers. Over the complete 36-layer measurements, MAB-
+Sparse retains more important channels than Native Top-k
+at every layer and site in both models. Averaged across lay-
+ers and sites, retention increases from 73.03% to 79.13%
+on Qwen3-VL-8B and from 74.11% to 81.18% on LLaVA-
+OneVision-1.5-8B, corresponding to gains of 6.10 and 7.07
+percentage points. Since the sparsity budget and online selec-
+tion rule are unchanged, these gains show that MCR and HBG
+reduce collisions among important channels by redistribut-
+ing them across local groups. This result directly supports the
+competition explanation behind our initial observation and
+explains why MAB-Sparse better preserves model accuracy.
+The improvement is consistent with the role of both group-
+ing modules. Across the three MCR sites, average retention
+rises by 3.18–4.93 points on Qwen3-VL-8B and 3.24–4.87
+points on LLaVA-OneVision-1.5-8B. At Attention Output,
+HBG yields larger gains of 11.83 and 15.94 points, respec-
+tively. Because these measurements use held-out tokens and
+an identical online Top-2 rule, they isolate balanced group-
+ing as the source of the retention gains rather than a change
+in sparsity or selection budget.
+
+
+Native TopK
+MAB-Sparse
+72
+74
+76
+78
+Retention Rate (%)
+72.89
+77.05
+(+4.16 pp)
+Attention input
+Native TopK
+MAB-Sparse
+75
+80
+85
+75.09
+83.50
+(+8.41 pp)
+Attention output
+Native TopK
+MAB-Sparse
+72.5
+75.0
+77.5
+80.0
+82.5
+Retention Rate (%)
+74.76
+80.10
+(+5.34 pp)
+FFN input
+Native TopK
+MAB-Sparse
+70
+72
+74
+76
+78
+70.74
+75.21
+(+4.46 pp)
+FFN intermediate
+Qwen3-VL-8B | Layer 00 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+82
+84
+86
+88
+90
+Retention Rate (%)
+83.96
+88.40
+(+4.44 pp)
+Attention input
+Native TopK
+MAB-Sparse
+60
+70
+80
+63.62
+77.94
+(+14.31 pp)
+Attention output
+Native TopK
+MAB-Sparse
+68
+70
+72
+Retention Rate (%)
+68.44
+70.76
+(+2.32 pp)
+FFN input
+Native TopK
+MAB-Sparse
+58
+60
+62
+64
+66
+59.62
+63.40
+(+3.79 pp)
+FFN intermediate
+Qwen3-VL-8B | Layer 06 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+77.5
+80.0
+82.5
+85.0
+87.5
+Retention Rate (%)
+80.16
+85.32
+(+5.16 pp)
+Attention input
+Native TopK
+MAB-Sparse
+70
+80
+90
+73.39
+88.32
+(+14.93 pp)
+Attention output
+Native TopK
+MAB-Sparse
+68
+70
+72
+Retention Rate (%)
+68.18
+71.39
+(+3.21 pp)
+FFN input
+Native TopK
+MAB-Sparse
+62
+64
+66
+68
+70
+63.72
+68.67
+(+4.95 pp)
+FFN intermediate
+Qwen3-VL-8B | Layer 12 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+77.5
+80.0
+82.5
+85.0
+Retention Rate (%)
+78.41
+83.83
+(+5.43 pp)
+Attention input
+Native TopK
+MAB-Sparse
+75
+80
+85
+90
+78.44
+85.63
+(+7.20 pp)
+Attention output
+Native TopK
+MAB-Sparse
+70
+72
+74
+Retention Rate (%)
+70.64
+72.99
+(+2.35 pp)
+FFN input
+Native TopK
+MAB-Sparse
+68
+70
+72
+74
+76
+68.68
+73.59
+(+4.91 pp)
+FFN intermediate
+Qwen3-VL-8B | Layer 18 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+82
+84
+86
+88
+90
+Retention Rate (%)
+82.46
+86.98
+(+4.52 pp)
+Attention input
+Native TopK
+MAB-Sparse
+60
+70
+80
+65.23
+79.80
+(+14.57 pp)
+Attention output
+Native TopK
+MAB-Sparse
+74
+76
+78
+80
+Retention Rate (%)
+74.66
+77.73
+(+3.06 pp)
+FFN input
+Native TopK
+MAB-Sparse
+64
+66
+68
+70
+72
+65.76
+70.29
+(+4.53 pp)
+FFN intermediate
+Qwen3-VL-8B | Layer 24 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+80
+82
+84
+86
+Retention Rate (%)
+81.55
+84.88
+(+3.33 pp)
+Attention input
+Native TopK
+MAB-Sparse
+60
+70
+80
+62.60
+77.26
+(+14.65 pp)
+Attention output
+Native TopK
+MAB-Sparse
+72
+74
+76
+78
+Retention Rate (%)
+73.29
+76.59
+(+3.31 pp)
+FFN input
+Native TopK
+MAB-Sparse
+60
+62
+64
+60.24
+63.43
+(+3.19 pp)
+FFN intermediate
+Qwen3-VL-8B | Layer 30 | Important-Channel Retention
+Figure 10: Layer-wise top-5% important-channel retention on Qwen3-VL-8B-Instruct using ShareGPT4V. Results are sampled
+every six decoder layers. Each panel compares Native Top-k in the original contiguous groups with MAB-Sparse at four
+activation sites under 2:4 sparsity; retention is averaged equally over text and visual tokens.
+Native TopK
+MAB-Sparse
+80
+82
+84
+86
+Retention Rate (%)
+81.88
+84.37
+(+2.49 pp)
+Attention input
+Native TopK
+MAB-Sparse
+82
+84
+86
+88
+90
+82.76
+87.14
+(+4.38 pp)
+Attention output
+Native TopK
+MAB-Sparse
+84
+86
+88
+90
+92
+Retention Rate (%)
+85.15
+89.22
+(+4.08 pp)
+FFN input
+Native TopK
+MAB-Sparse
+72
+74
+76
+78
+80
+73.25
+78.10
+(+4.85 pp)
+FFN intermediate
+LLaVA-OneVision-1.5-8B | Layer 00 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+86
+88
+90
+92
+Retention Rate (%)
+86.90
+91.03
+(+4.12 pp)
+Attention input
+Native TopK
+MAB-Sparse
+70
+80
+66.33
+79.01
+(+12.68 pp)
+Attention output
+Native TopK
+MAB-Sparse
+74
+76
+78
+80
+Retention Rate (%)
+75.78
+78.90
+(+3.12 pp)
+FFN input
+Native TopK
+MAB-Sparse
+66
+68
+70
+72
+74
+66.98
+71.33
+(+4.36 pp)
+FFN intermediate
+LLaVA-OneVision-1.5-8B | Layer 06 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+80.0
+82.5
+85.0
+87.5
+Retention Rate (%)
+81.32
+86.36
+(+5.04 pp)
+Attention input
+Native TopK
+MAB-Sparse
+70
+80
+90
+71.80
+89.39
+(+17.59 pp)
+Attention output
+Native TopK
+MAB-Sparse
+70
+72
+74
+76
+Retention Rate (%)
+70.60
+73.59
+(+2.98 pp)
+FFN input
+Native TopK
+MAB-Sparse
+62
+64
+66
+68
+70
+63.61
+68.49
+(+4.88 pp)
+FFN intermediate
+LLaVA-OneVision-1.5-8B | Layer 12 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+77.5
+80.0
+82.5
+85.0
+87.5
+Retention Rate (%)
+78.88
+84.35
+(+5.47 pp)
+Attention input
+Native TopK
+MAB-Sparse
+75
+80
+85
+90
+78.17
+86.10
+(+7.93 pp)
+Attention output
+Native TopK
+MAB-Sparse
+68
+70
+72
+74
+Retention Rate (%)
+69.25
+72.02
+(+2.77 pp)
+FFN input
+Native TopK
+MAB-Sparse
+67.5
+70.0
+72.5
+75.0
+67.87
+72.86
+(+4.98 pp)
+FFN intermediate
+LLaVA-OneVision-1.5-8B | Layer 18 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+82
+84
+86
+88
+90
+Retention Rate (%)
+83.55
+87.73
+(+4.18 pp)
+Attention input
+Native TopK
+MAB-Sparse
+60
+70
+80
+90
+67.12
+83.56
+(+16.43 pp)
+Attention output
+Native TopK
+MAB-Sparse
+76
+78
+80
+82
+Retention Rate (%)
+76.48
+79.82
+(+3.35 pp)
+FFN input
+Native TopK
+MAB-Sparse
+66
+68
+70
+72
+74
+66.76
+71.09
+(+4.33 pp)
+FFN intermediate
+LLaVA-OneVision-1.5-8B | Layer 24 | Important-Channel Retention
+Native TopK
+MAB-Sparse
+82
+84
+86
+88
+Retention Rate (%)
+82.33
+85.80
+(+3.47 pp)
+Attention input
+Native TopK
+MAB-Sparse
+60
+70
+80
+90
+60.18
+82.30
+(+22.12 pp)
+Attention output
+Native TopK
+MAB-Sparse
+72
+74
+76
+78
+Retention Rate (%)
+73.89
+77.10
+(+3.21 pp)
+FFN input
+Native TopK
+MAB-Sparse
+60
+62
+64
+66
+61.48
+65.01
+(+3.52 pp)
+FFN intermediate
+LLaVA-OneVision-1.5-8B | Layer 30 | Important-Channel Retention
+Figure 11: Layer-wise top-5% important-channel retention on LLaVA-OneVision-1.5-8B-Instruct using ShareGPT4V. Results
+are sampled every six decoder layers. Each panel compares Native Top-k in the original contiguous groups with MAB-Sparse
+at four activation sites under 2:4 sparsity; retention is averaged equally over text and visual tokens.
+
+
+Model N:M
+Method
+DocVQA GQA
+MME
+MMMU MMStar MuirBench POPE TextVQA MathVista
+Avg.
+Qwen3-VL-32B
+–
+Dense
+96.05
+61.42 2468.0
+59.89
+67.64
+58.50
+89.88
+82.88
+76.0
+100.00%
+2:4
+Native Top-k
+94.33
+57.20 2357.1
+49.78
+57.29
+48.96
+89.00
+77.09
+67.6
+91.04%
+Wanda
+93.93
+56.82 2368.5
+49.78
+56.77
+49.96
+88.69
+76.96
+67.6
+91.02%
+Amber Pruner
+94.39
+57.22 2370.0
+51.78
+56.03
+49.42
+88.74
+76.90
+66.0
+91.07%
+MAB-Sparse
+95.61
+59.31 2377.7
+55.44
+60.95
+53.54
+88.99
+79.80
+70.9
+95.02%
+4:8
+Native Top-k
+95.25
+59.10 2421.4
+53.33
+58.80
+52.31
+88.88
+78.10
+70.6
+93.88%
+Wanda
+95.05
+58.94 2412.4
+55.56
+59.67
+52.62
+89.11
+78.05
+71.2
+94.51%
+Amber Pruner
+94.82
+59.14 2403.2
+53.11
+60.00
+52.96
+88.46
+77.76
+70.2
+93.88%
+MAB-Sparse
+95.98
+59.88 2435.8
+56.67
+63.05
+53.58
+89.32
+80.45
+72.4
+96.36%
+8:16
+Native Top-k
+95.70
+59.95 2428.0
+54.00
+61.17
+53.23
+89.00
+78.76
+72.6
+95.20%
+Wanda
+95.25
+59.63 2388.0
+54.33
+60.97
+53.38
+89.19
+78.03
+71.1
+94.67%
+Amber Pruner
+95.64
+59.64 2407.0
+55.00
+61.24
+53.00
+89.28
+78.96
+71.3
+95.06%
+MAB-Sparse
+96.03
+60.00 2441.4
+58.33
+63.53
+55.00
+89.33
+80.64
+72.0
+97.04%
+Table 10: Detailed results for Qwen3-VL-32B-Instruct across nine multimodal benchmarks. Avg. is the mean performance
+retention relative to Dense; bold and underlined values denote the best and second-best sparse results within each N:M pattern.
+Model N:M
+Method
+DocVQA GQA
+MME
+MMMU MMStar MuirBench POPE TextVQA MathVista
+Avg.
+Qwen3-VL-30B-A3B
+–
+Dense
+95.00
+62.46 2465.6
+53.56
+63.80
+50.31
+89.96
+83.65
+73.6
+100.00%
+2:4
+Native Top-k
+92.03
+57.60 2236.0
+44.33
+52.53
+42.27
+87.84
+79.19
+60.8
+89.32%
+Wanda
+92.26
+57.55 2236.2
+45.56
+53.44
+43.62
+88.36
+79.68
+60.8
+90.17%
+Amber Pruner
+91.91
+57.00 2242.7
+46.44
+53.10
+43.12
+87.89
+79.81
+60.7
+90.02%
+MAB-Sparse
+93.37
+59.21 2276.1
+48.33
+54.88
+43.15
+88.31
+81.07
+66.7
+92.57%
+4:8
+Native Top-k
+93.30
+59.54 2328.2
+47.33
+54.46
+45.19
+88.94
+81.51
+67.7
+93.32%
+Wanda
+93.30
+59.58 2314.0
+46.89
+55.64
+45.69
+88.87
+81.33
+66.0
+93.19%
+Amber Pruner
+93.60
+59.45 2272.5
+46.78
+57.46
+45.96
+88.72
+81.32
+67.5
+93.58%
+MAB-Sparse
+94.34
+60.20 2376.6
+50.78
+57.70
+45.58
+89.24
+81.95
+67.4
+95.19%
+8:16
+Native Top-k
+94.06
+60.15 2393.7
+48.11
+56.59
+47.04
+89.49
+81.58
+68.3
+94.92%
+Wanda
+93.68
+60.31 2368.8
+48.78
+55.48
+47.04
+89.40
+81.56
+67.9
+94.66%
+Amber Pruner
+93.68
+60.49 2366.7
+48.44
+54.65
+46.54
+88.97
+81.98
+68.7
+94.48%
+MAB-Sparse
+94.44
+60.89 2390.4
+52.33
+57.96
+46.12
+89.36
+82.55
+68.9
+96.19%
+Table 11: Detailed results for Qwen3-VL-30B-A3B-Instruct across nine multimodal benchmarks. Avg. is the mean performance
+retention relative to Dense; bold and underlined values denote the best and second-best sparse results within each N:M pattern.
+C
+Additional Experiments
+C.1
+Detailed Results on Large Models
+Tables 10 and 11 provide the per-benchmark results behind
+the aggregate large-model results in the main paper. We re-
+port each task’s original metric, while Avg. averages the
+performance retention relative to the corresponding dense
+score over all nine benchmarks. All methods use the same
+calibration and evaluation settings as the main experiments.
+Dense 32B model. MAB-Sparse achieves 95.02%, 96.36%,
+and 97.04% average retention under 2:4, 4:8, and 8:16 spar-
+sity, exceeding the strongest baseline by 3.95, 1.85, and 1.84
+percentage points, respectively. The advantage is largest un-
+der the restrictive 2:4 budget: compared with the best com-
+peting result on each task, MAB-Sparse improves MMMU,
+MMStar, MuirBench, and MathVista by 3.66, 3.66, 3.58, and
+3.30 points. It further ranks first on every benchmark under
+4:8 and on eight of nine benchmarks under 8:16, showing
+that the gains extend across perception and reasoning tasks
+at larger dense scale.
+MoE model. On Qwen3-VL-30B-A3B (Bai et al. 2025),
+MAB-Sparse retains 92.57%, 95.19%, and 96.19% of dense
+performance, outperforming the strongest baseline by 2.40,
+1.61, and 1.27 points across the three sparsity patterns. Un-
+der 2:4 sparsity, the gains include 5.9 points on MathVista,
+33.4 points on MME, and 1.89 points on MMMU relative to
+the strongest alternative. The remaining tasks stay close to
+the best baseline, while the consistent average improvements
+show that balanced activation grouping also transfers to an
+expert-routed architecture.
+C.2
+Detailed Experimental Settings
+MoE adaptation. For Qwen3-VL-30B-A3B-Instruct, MCR
+at Attention Input and HBG at Attention Output are identical
+to those used for dense models. In each MoE block, the router
+receives the original dense FFN Input and all routing deci-
+sions remain dense. Activation sparsity is introduced only af-
+ter routing: for every selected expert, MCR first sparsifies the
+routed Gate/Up input, the expert computes its fused Gate/Up
+projections and SwiGLU activation, and MCR then sparsifies
+the FFN Intermediate before the Down projection. The re-
+
+
+Task
+Batch
+Speedup
+Score (%)
+Dec.-prefill
+TTFT
+Dense
+Ref.
+CUDA
+GQA
+1
+×1.05
+×1.00
+61.62
+56.58
+56.64
+2
+×1.28
+×1.10
+61.54
+57.11
+57.04
+4
+×1.46
+×1.24
+61.63
+56.62
+56.50
+8
+×1.58
+×1.36
+61.70
+56.66
+56.46
+16
+×1.61
+×1.39
+61.72
+56.60
+56.37
+POPE
+1
+×1.04
+×1.01
+88.80
+87.91
+87.82
+2
+×1.36
+×1.26
+88.79
+88.12
+88.04
+4
+×1.47
+×1.22
+88.82
+87.99
+87.92
+8
+×1.59
+×1.37
+88.81
+88.06
+88.01
+16
+×1.62
+×1.38
+88.92
+88.07
+88.28
+Table 12: Full-dataset speed and task performance of 2:4
+MAB-Sparse on Qwen3-VL-8B-Instruct. Ref. uses dense
+GEMM for the same sparse selections; CUDA uses our pack-
+ing kernel and CUTLASS sparse GEMM. Dec.-prefill de-
+notes decoder-prefill.
+sulting expert outputs are multiplied by their routing weights
+and accumulated at the corresponding token positions. Thus,
+routing behavior and expert composition are preserved while
+the same four activation–projection interfaces as in the dense
+models are sparsified.
+For each MoE activation site, all experts within one
+decoder layer share a site-specific MCR permutation and
+online sensitivity vector. During calibration, every routed
+token–expert pair contributes to layer-level activation statis-
+tics before routing-weight multiplication, while text and vi-
+sual statistics remain separate. For a layer with E experts,
+hidden size D, and expert intermediate size De, we stack
+the fused Gate/Up weights into Wgu ∈R2EDe×D and the
+Down weights into Wd ∈RED×De. Their column norms
+aggregate sensitivity across all experts and are used in the
+same modality-aware importance, least-loaded assignment,
+and online scoring defined for MCR. This layer-shared con-
+struction lets every routed expert reuse one mapping while
+accounting for the weights and routed activations of the full
+expert set.
+Baseline implementations. Native Top-k, Wanda (Sun et al.
+2024), and Amber Pruner (An et al. 2025a) are evaluated at
+the same four activation sites and with the same N:M pat-
+terns as MAB-Sparse. All three retain the original contigu-
+ous M-channel groups, apply token-dependent local Top-N
+selection during decoder prefill, and leave decoding dense;
+neither MCR nor HBG is used. For site s, let Ws contain
+its consumer matrices (Q/K/V, Gate/Up, Output, or Down).
+Their scores are
+SNative
+t,c
+= |Xs
+t,c|,
+SWanda
+t,c
+= |Xs
+t,c| ΓW
+s,c,
+ηW
+c (W) = ∥W:,c∥2,
+SAmber
+t,c
+= |Xs
+t,c| ΓA
+s,c,
+ηA
+c (W) = ∥f
+W:,c∥2,
+(18)
+where f
+W is obtained by clipping all entries of W to its
+global 0.5th and 99.5th percentiles and then standardizing the
+clipped matrix by its global mean and standard deviation. At
+shared-input sites, we mean-normalize each consumer coef-
+ficient before aggregation, Γb
+s,c = P
+W ∈Ws Norm(ηb(W))c
+Length
+Decoder-prefill
+TTFT
+Dense
+CUDA
+Speedup
+Dense
+CUDA
+Speedup
+512
+67.2
+53.5
+×1.25
+89.0
+77.4
+×1.15
+1K
+114.8
+82.3
+×1.40
+136.3
+99.3
+×1.37
+2K
+222.3
+139.9
+×1.59
+244.2
+163.9
+×1.49
+4K
+486.0
+306.1
+×1.59
+509.7
+331.2
+×1.54
+8K
+1051.0
+686.5
+×1.53
+1077.7
+713.5
+×1.51
+Table 13: Batch-1 latency of Dense and CUDA-accelerated
+2:4 MAB-Sparse on Qwen3-VL-8B-Instruct. Latencies are
+in milliseconds; each input contains 144 visual tokens.
+for b ∈{W, A}; a single consumer uses its own coefficient.
+Coefficients are rescaled by their minimum positive value
+for numerical conditioning, which leaves every local rank-
+ing unchanged. Native Top-k uses k = N and requires no
+weight coefficient. Our Wanda adaptation applies its weight-
+aware metric to dynamic activation selection, and our Amber
+Pruner implementation applies its robust coefficient at ev-
+ery matched activation site without layer skipping. For MoE
+FFNs, the stacked expert matrices above are also used to
+obtain the Wanda and Amber coefficients.
+C.3
+Additional Speedup Results
+Full-dataset speed and task performance. We evalu-
+ate Qwen3-VL-8B-Instruct in BF16 on one NVIDIA RTX
+4090 using the full GQA (Hudson and Manning 2019) and
+POPE (Li et al. 2023b) evaluation sets, 2:4 MAB-Sparse, and
+batch sizes from 1 to 16. Besides Dense and the CUDA imple-
+mentation used for timing, we run a reference implementation
+that applies the identical mappings and dynamic selection but
+uses dense GEMM, allowing us to isolate numerical differ-
+ences introduced by packing and sparse GEMM. Table 12
+reports decoder-prefill and TTFT speedups together with the
+corresponding task scores. Across all batch sizes, CUDA dif-
+fers from the reference by at most 0.23 points while retaining
+the speedups reported in the main paper, confirming that the
+accelerated path closely reproduces the reference behavior.
+Batch-1 long-sequence speedup. Under the same model,
+hardware, precision, and kernel settings, we use one fixed
+single-image TextVQA (Singh et al. 2019) prompt and vary
+only its text length to construct exact decoder inputs from 512
+to 8,192 tokens, with 144 visual tokens held fixed. We report
+mean latency over 20 runs after five warm-up iterations.
+Table 13 shows that decoder-prefill speedup reaches 1.59× at
+2K–4K tokens and remains 1.53× at 8K; the corresponding
+TTFT speedup reaches 1.51× at 8K. These results show
+that MAB-Sparse provides substantial acceleration for long
+multimodal inputs even at batch size 1.
+C.4
+Additional Ablation Results
+Unless stated otherwise, all experiments use Qwen3-VL-8B-
+Instruct, 2,048 ShareGPT4V calibration samples, and the
+same evaluation settings as the main paper. We report GQA,
+POPE, TextVQA, and MMStar (Chen et al. 2024b) under all
+three evaluated sparsity patterns.
+Importance-guided versus random reordering. We extend
+
+
+N:M
+Task
+Native Top-k
+Random
+MAB-Sparse
+2:4
+GQA
+54.99
+55.20 ± 0.28
+56.85
+POPE
+87.61
+87.81 ± 0.35
+88.24
+TextVQA
+76.82
+77.03 ± 0.14
+78.28
+MMStar
+48.95
+48.63 ± 1.95
+53.35
+4:8
+GQA
+57.73
+58.22 ± 0.35
+58.42
+POPE
+88.18
+88.15 ± 0.29
+88.49
+TextVQA
+78.79
+78.66 ± 0.41
+79.49
+MMStar
+51.55
+52.94 ± 1.02
+55.90
+8:16
+GQA
+59.07
+58.82 ± 0.25
+59.16
+POPE
+88.07
+88.19 ± 0.16
+88.86
+TextVQA
+78.85
+79.30 ± 0.21
+79.70
+MMStar
+54.72
+55.63 ± 0.76
+56.61
+Table 14: Native, random, and importance-guided reordering
+on Qwen3-VL-8B. Random reports mean ± std over three
+seeds.
+the random-reordering comparison from 2:4 to 4:8 and 8:16,
+retaining three random seeds for every task and pattern. As
+shown in Table 14, Random improves over Native Top-k
+by 0.08, 0.43, and 0.31 points on average under 2:4, 4:8,
+and 8:16, respectively, but its gains are inconsistent across
+tasks. MAB-Sparse further exceeds Random by 2.01, 1.08,
+and 0.60 points, showing that dispersion alone can partially
+reduce local competition, whereas importance-guided bal-
+ancing provides more reliable groups.
+Modality-aware importance across sparsity patterns. We
+compare separate text–visual statistics with pooled, text-only,
+and visual-only estimates. Across the three sparsity patterns
+in Table 15, MAB-Sparse improves over Pooled, Text-only,
+and Visual-only by 0.86, 0.58, and 0.83 points on average,
+respectively. It matches or exceeds Pooled and Text-only on
+every task, and exceeds Visual-only except on MMStar under
+8:16, supporting separate statistics for both modalities across
+different local group sizes.
+Weight sensitivity across sparsity patterns. We replace
+weight-aware scoring in both offline importance estimation
+and online Top-N selection with activation magnitude alone.
+As shown in Table 16, weight-aware scoring improves every
+evaluated task, with average gains of 1.10, 0.60, and 0.81
+points under 2:4, 4:8, and 8:16, respectively. The consistent
+advantage confirms that activation magnitude alone does not
+fully capture a channel’s downstream effect, even when the
+local sparsity budget is relaxed.
+D
+Models and Datasets
+D.1
+Models
+We evaluate four instruction-tuned MLLMs that cover two
+model families, dense decoders at different scales, and an
+expert-routed decoder. All checkpoints are used without re-
+training or parameter updates. MAB-Sparse is applied only
+to the four decoder activation sites during prefill; the vision
+encoder, multimodal connector, and autoregressive decoding
+remain dense.
+LLaVA-OneVision-1.5-8B-Instruct. This checkpoint (An
+et al. 2025b) represents the LLaVA family and couples a
+N:M
+Task
+Pooled Text-only Visual-only MAB-Sparse
+2:4
+GQA
+56.30
+56.38
+56.50
+56.85
+POPE
+87.86
+88.03
+87.10
+88.24
+TextVQA
+78.06
+77.49
+77.69
+78.28
+MMStar
+48.99
+52.85
+50.28
+53.35
+4:8
+GQA
+58.42
+58.22
+58.07
+58.42
+POPE
+88.09
+88.48
+87.89
+88.49
+TextVQA
+78.74
+78.47
+78.50
+79.49
+MMStar
+54.22
+53.96
+54.14
+55.90
+8:16
+GQA
+58.92
+58.88
+58.95
+59.16
+POPE
+88.44
+88.52
+88.13
+88.86
+TextVQA
+79.63
+79.15
+79.45
+79.70
+MMStar
+55.38
+55.97
+56.72
+56.61
+Table 15: Modality-aware importance ablation on Qwen3-
+VL-8B across sparsity patterns. Pooled combines text and
+visual calibration tokens.
+N:M
+Task
+Activation-only
+Weight-aware
+2:4
+GQA
+56.50
+56.85
+POPE
+87.74
+88.24
+TextVQA
+78.12
+78.28
+MMStar
+49.94
+53.35
+4:8
+GQA
+58.21
+58.42
+POPE
+88.16
+88.49
+TextVQA
+78.72
+79.49
+MMStar
+54.79
+55.90
+8:16
+GQA
+58.88
+59.16
+POPE
+88.57
+88.86
+TextVQA
+79.07
+79.70
+MMStar
+54.58
+56.61
+Table 16: Weight-sensitivity ablation on Qwen3-VL-8B.
+Weight-aware scoring is used in both offline importance es-
+timation and online selection.
+separately pretrained vision tower and multimodal connector
+with a dense autoregressive decoder. It provides a distinct
+multimodal architecture at the 8B scale for testing whether
+balanced activation grouping transfers across different mul-
+timodal integration designs.
+Qwen3-VL dense models. The 8B and 32B Qwen3-VL-
+Instruct checkpoints (Bai et al. 2025) use dense decoders
+from the same model family. The 8B model supports direct
+comparison with LLaVA-OneVision at a similar scale, while
+the 32B model tests whether the accuracy benefit of MAB-
+Sparse persists as decoder capacity increases. Their shared
+family also makes this scale comparison less confounded by
+architecture differences.
+Qwen3-VL MoE model. The 30B-A3B checkpoint (Bai
+et al. 2025) is a mixture-of-experts model with approxi-
+mately 30B total parameters and 3B activated parameters
+per token. It evaluates whether MAB-Sparse extends beyond
+dense FFNs to routed expert computation. As detailed in
+Section C.2, the router remains dense, while routed Gate/Up
+and Down inputs use site-specific layer-level MCR mappings
+shared across experts.
+
+
+D.2
+Datasets
+Calibration dataset. We sample 2,048 image–text examples
+from ShareGPT4V (Chen et al. 2024a) for offline calibra-
+tion. ShareGPT4V contains diverse natural images paired
+with high-quality, information-rich descriptions that cover
+objects, attributes, spatial relations, and broader visual con-
+text. Such examples provide both substantial visual-token
+responses and varied language-token semantics, which are
+needed to estimate the separate activation statistics used by
+MCR and HBG. Calibration requires only multimodal in-
+puts and does not use task labels. Using this generic corpus,
+rather than the training data of each downstream benchmark,
+also avoids task-specific calibration and provides a stricter
+test of transfer. The calibration-domain experiments in the
+main paper show that these statistics generalize comparably
+to task-matched calibration data.
+Evaluation benchmarks. We use the standard LMMS-
+Eval (Zhang et al. 2025) task configurations and official met-
+rics. The evaluated suite contains the following nine bench-
+marks.
+DocVQA. DocVQA (Mathew, Karatzas, and Jawahar 2021)
+evaluates question answering over document images. Its
+questions require recognizing textual content while un-
+derstanding document layout and the relationships among
+fields, making it a representative test of OCR-intensive and
+document-level multimodal understanding. We evaluate the
+validation split used by LMMS-Eval.
+GQA. GQA (Hudson and Manning 2019) evaluates com-
+positional reasoning over real-world images. Questions are
+constructed around objects, attributes, relations, and scene-
+graph structure, requiring grounded spatial and relational
+reasoning rather than visual recognition alone.
+MME. MME (Fu et al. 2026) provides a broad evaluation of
+both perception and cognition through 14 subtasks. It uses
+paired yes/no questions to probe object recognition, OCR,
+spatial understanding, commonsense reasoning, and related
+capabilities. We report its official aggregate score, which ex-
+plains its different numerical scale from the accuracy-based
+benchmarks.
+MMMU. MMMU (Yue et al. 2024) contains expert-level
+multimodal questions drawn from college examinations,
+quizzes, and textbooks across 30 subjects and six broad
+disciplines. Its diagrams, charts, photographs, and scientific
+figures test disciplinary knowledge together with multi-step
+visual reasoning. We use the MMMU validation configura-
+tion.
+MMStar. MMStar (Chen et al. 2024b) is a curated, vision-
+indispensable benchmark covering six core multimodal ca-
+pabilities. Its samples are selected to reduce questions that
+can be answered from language priors alone and to limit data
+leakage, making performance more dependent on genuine
+use of the visual input.
+MuirBench. MuirBench (Wang et al. 2025) evaluates robust
+multi-image understanding through tasks such as scene com-
+parison, ordering, and reasoning over multiview or temporal
+relations. Each question jointly depends on multiple images,
+so it also represents the longer multimodal contexts for which
+prefill efficiency is particularly important.
+POPE. POPE (Li et al. 2023b) evaluates object hallucina-
+tion with polling-based object-presence questions. Positive
+and sampled negative queries test whether a model grounds
+its answers in the image instead of producing plausible but
+absent objects. We report the official POPE accuracy.
+TextVQA. TextVQA (Singh et al. 2019) evaluates question
+answering over text appearing in natural scene images, in-
+cluding signs, labels, and other embedded text. It requires
+combining scene-text recognition with the surrounding vi-
+sual and linguistic context. We evaluate the validation split.
+MathVista. MathVista (Lu et al. 2024) evaluates mathemat-
+ical reasoning grounded in visual contexts such as charts,
+diagrams, geometry figures, and scientific illustrations. It
+requires both accurate visual interpretation and multi-step
+quantitative reasoning. We use the official testmini configu-
+ration.
+Together, these benchmarks span general and composi-
+tional VQA, OCR and document understanding, hallucina-
+tion, expert knowledge, multi-image contexts, and visual
+mathematical reasoning, providing broad coverage of the
+multimodal capabilities affected by decoder-prefill activation
+sparsity.
