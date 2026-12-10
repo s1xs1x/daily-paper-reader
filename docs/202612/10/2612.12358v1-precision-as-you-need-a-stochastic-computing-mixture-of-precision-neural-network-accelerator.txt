@@ -1,0 +1,990 @@
+Title: Precision As You Need: A Stochastic-Computing Mixture-of-Precision Neural Network Accelerator
+
+URL Source: https://arxiv.org/pdf/2612.12358v1
+
+Published Time: Wed, 09 Dec 2026 01:58:18 GMT
+
+Number of Pages: 15
+
+Markdown Content:
+# Precision As You Need: A Stochastic-Computing Mixture-of-Precision Neural Network Accelerator 
+
+Haoran Jin *, †, Barry Lyu *, †, Kangqi Zhang, Jirong Yang, Soren Walther, Jonathan Postelnik, Qiuyi Ding, Justin Shin, Cheng Chiu, Aaron Xiong, Nathan Bleier 
+
+Department of Electrical Engineering and Computer Science, University of Michigan 
+
+{allenjin, barrylyu, zhkangqi, yjrcs, swalther, postelj, dingqy, eshinj, ccchiu, aaaronx, nbleier }@umich.edu 
+
+Abstract —Arithmetic precision is a primary lever for saving energy and reducing latency in deep neural network (DNN) inference, but on conventional binary hardware it is a spatial resource: every supported width needs its own compute unit, so accelerators expose only a few coarse precision levels and fine-grained mixed precision stays out of reach. We present PaYN, an algorithm–hardware co-design that makes precision temporal through stochastic computing (SC), which encodes a value in the density of a bit stream and multiplies two streams with a single gate. Precision becomes how long a stream runs: one datapath exposes 128 selectable stream lengths, and every computation group can take its own. At the algorithm level, a two-phase offline calibration allocates stream length per group under a compute budget—first from measured reconstruction error, then fine-tuned against end-to-end loss—and emits a compact threshold table from which inference selects each group’s length using a cheap operand statistic with no retraining and no online search. At the hardware level, PaYN formalizes and expands the design space of the SC systolic array, and restructures the array to amortize the stream-staging registers and per-stream accumulators that dominate prior SC designs; the array termi-nates each group’s stream at its selected length. Implemented at the register-transfer level in TSMC 22 nm and evaluated across convolutional, diffusion, world-model, and language workloads, PaYN improves perplexity over uniform SC at every matched target on language models. Holding perplexity within 1.10 × of FP16, it cuts stream compute by 60–74%. On 14B, at 1.03 × of FP16, it reaches a 2.0 × energy-delay product (EDP) reduction over a binary-parallel INT8 array. At 6.58 bits, it spends 19– 24% less energy than a W6A6 integer array on all four language models, at 1.03–1.09 × of FP16 perplexity. 
+
+Index Terms —stochastic computing, accelerator, mixed preci-sion, transformers, diffusion models, efficient inference 
+
+I. I NTRODUCTION 
+
+Deploying a deep neural network (DNN) means holding an end-task quality bar at the least cost in energy, power, latency, or silicon area—whichever the platform makes scarce [7], [31], [52]. Arithmetic precision is the lever, since the energy and physical area of a multiply-accumulate (MAC) operation both fall at lower precisions [20], [52]. Post-training quantization (PTQ) performs this exchange without retraining, mapping 
+
+> *
+
+Equal contribution. 
+
+> †
+
+Corresponding authors: Haoran Jin ( allenjin@umich.edu ) and Barry Lyu ( barrylyu@umich.edu ). SC Dense Precision Integer Precision Energy Scaling SC Precision Energy Scaling       
+
+> Token/Denoise Step (t)
+> QK AV 48 48 48 48 48 48 48 48 32 32 32 32 64 64 64 64 64 WQKV WO FC
+> Transformer Block (b) Linear Kernel (o) Row Index (i) / Group Index (g)
+> Hybrid INT/SC Allocation Efficient SC Hardware Per-Group Mixed Precision
+> Thermometer Encoding Activation Repacking
+> (K, M, N, P) Formalization Unified SC/INT Execution Optimizations for SC Util & Perf
+> <<1
+> 96 96 96
+
+Fig. 1. Precision, densely. Bit-parallel binary accelerators expose a few exponentially spaced precision levels, each with dedicated hardware; PaYN uses stochastic computing to place a different, arbitrary stream length on every group at runtime, on one datapath. 
+
+pretrained weights and/or activations to low-precision repre-sentations from a small calibration set [22], [41], [44]. Its basic form is uniform: one precision for every computation group, row, or tensor in the model [12], [22]. That overpays, because groups do not contribute equally to output error [9], [10]. Mixed precision instead assigns a level per group, spending bits where error propagates and withholding them where it does not, reaching a lower MAC cost at the same quality bound [15], [50], [55]. The finer the granularity at which levels may differ, and the denser the ladder they are drawn from, the more of this imbalance an allocation can exploit [47], [66]. The precision ladder, however, is set by the hardware. It stays coarse because precision in bit-parallel hardware is 
+
+spatial : the datapath instantiates a dedicated compute unit for every width it supports [25], [37], [50], so few widths can coexist and each additional one costs area and control [15], [49]. Bit-serial designs reach finer mixed precision by reusing one datapath across widths and can adapt per group, but their operating points are still whole integer bit widths [8], [26], [30], [49], [50]: a group may find INT5 too little and INT6 too much, and must round up to precision it doesn’t have to use. We revisit stochastic computing (SC) [2], [13], moving 
+
+© 2027 IEEE. Personal use of this material is permitted. Permission from IEEE must be obtained for all other uses, in any current or future media, including reprinting/republishing this material for advertising or promotional purposes, creating new collective works, for resale or redistribution to servers or lists, or reuse of any copyrighted component of this work in other works. arXiv:2612.12358v1 [cs.AR] 8 Dec 2026 precision out of the coarse spatial domain into the dense temporal one. SC encodes a value in the density of ones in a bit stream, so a multiply becomes a single gate on two streams [2]. Precision is then how long a stream runs: stopping a group’s stream early yields a cheaper result from the same gates, at a cost proportional to the cycles it ran. Together, these properties are not offered by conventional integer datapaths. Precision is dense : every one of the 128 stream lengths the hardware exposes is a legal operating point, including non-power-of-two lengths and effective widths that fall between two integer bit widths. Precision is shared : because every length runs on the same gates, each computation group can take its own length with no precision-specific components, so granularity is limited only by how finely groups are defined. And precision is 
+
+efficient : the multiply is one gate rather than a width-scaled array of partial-product adders [16], [59], [60]. Prior work confirms that SC preserves task accuracy on convolutional and transformer models [46], [57], [58], [63], but mostly treats it as a fixed-precision substrate. Using SC as a mixed-precision quantizer raises two prob-lems. The allocation must choose a length for every group, and the array must support fine-grained mixed precision while remaining efficient. 
+
+Software challenge. The search space is enormous. A 2048-token Qwen3-4B [64] inference contains 20 ,054 ,016 computa-tion groups, and each may take any of the 128 stream lengths the hardware supports, giving 128 20 ,054 ,016 ≈ 10 4.23 ×10 7
+
+assignments for a single inference (Section III-A), much larger than the search space of any existing mixed precision algorithm [10], [15], [55], [66]. The space is also irreducible. Sensitivity within a single operator falls off a cliff: most groups sit on a nearly error-free plain, while a small tail, orders of magnitude more sensitive, carries essentially all of the operator’s error (Figure 3). A stream length shared per tensor or per layer is therefore set by the worst group it covers, spending the tail’s precision on the whole plain; only a per-group assignment prices the plain and the tail separately. 
+
+Hardware challenge. The SC array design space has never been formalized. Prior accelerators are individual design points rather than instances of a parametrized family: uGEMM [59] is fully parallel and must be sized to the operand matrix, while uSystolic [60] and Cambricon-U [16] are systolic and pay a pipeline register and a private accumulator in every processing element (PE). The cost is that stream generation, single-bit staging, and per-stream accumulation—not the one-gate multiply—set the area and switching power of a fixed-precision SC array, and under consistent full-system account-ing leave it behind an equivalent bit-parallel binary array (Section IV-C). To address these problems, we propose PaYN, the first SC co-design that allocates stream length per computation group, on an array whose design space we formalize and search. Its calibration algorithm runs offline in two phases: the first prices each group’s reconstruction error and solves the initial allocation in time linear in the number of groups rather than searching the assignment space; the second spends a bounded number of end-to-end evaluations fine-tuning a compact threshold table, which at runtime dispatches each group to a length from its own input statistics, with no weight retraining and no online search. Its architecture formalizes the SC array as four axes—the contraction terms K unrolled into one dot product, the bits M of one stream generated in parallel, the inner tiles N per PE, and the array edge length P —which contain every prior design as edge cases while exposing configurations none of them could express. It identifies designs that amortize the staging and accumulation costs dominating prior arrays, and on which early termination executes every calibrated group length. We make the following contributions: 1) A per-group mixed-precision framework realizing precision-as-you-need execution: an offline calibration assigns each group its own stream length, spent through per-group early termination. 2) Adesign-space analysis of SC systolic arrays that isolates the register and accumulation overheads limiting prior accelerators and formalizes the (K, M, N, P ) space PaYN searches, with prior arrays as edge cases. 3) A dual-mode SC architecture for mixed precision : one array executes both stochastic and bit-serial integer arithmetic, so the operators most sensitive to SC noise run in integer mode without a separate core, and activation repacking places groups of similar stream length in the same tile, reducing the pipeline bubbles that unequal stream lengths create. 4) A thorough evaluation of SC mixed precision across convolutional networks [21], vision trans-formers [42], diffusion transformers [45], world models [70], and large language models [14], [64], against binary-parallel INT8, INT6, and INT4 arrays, bit-serial BitMoD, and prior SC [16], [60], with register-transfer level (RTL) synthesis and cycle-accurate simulation. 5) An open-source, scalable GPU kernel for efficient end-to-end accuracy emulation of SC inference on large neural-network workloads. The GPU kernel is available at https://github.com/ CrucibleComputingGroup/scmp kernels. II. B ACKGROUND AND MOTIVATION 
+
+A. Quantization and Mixed Precision 
+
+PTQ maps a floating-point tensor to integer codes under a per-group affine transform [22], [41]: a group Gr shares a scale sr and zero point zr , each x ∈ Gr is stored as the integer code q = ⌊x/s r ⌉ + zr , and reconstructed as sr (q − zr ).Rounding bounds the local error by sr /2, so the scale—fixed by the group’s dynamic range—controls fidelity directly. Finer partitions shrink that range: per-tensor, per-row and per-group quantization [15], [44], [47], [66]. Uniform quantization fixes one bit-width b for every group [22]. Mixed precision instead chooses a level bg per 
+
+computation group g [10], [55], which gives a constrained allocation problem 
+
+min   
+
+> {bg}
+
+E({bg }) s.t. X
+
+> g
+
+Cg (bg ) ≤ B, (1) where E measures model degradation [10], [12], Cg is hard-ware cost, and B is the inference budget. The hardware 2constrains Equation 1 through its feasible set: a datapath fixes which levels bg exist at all, before any allocator runs. Bit-parallel designs instantiate every supported width spa-tially [25], [37], [50]. Bit-serial designs reuse one datapath across widths and can vary b per group, but still expose only a small set of integer-bit operating points [8], [26], [30], [49], [50]. 
+
+B. Stochastic Computing 
+
+SC represents a real number by the empirical mean of a bi-nary sequence [2], [4], [13]. A bipolar stream Z(x) ∈ { 0, 1}L
+
+of length L encodes x ∈ [−1, 1] as 
+
+zℓ ∼ Bernoulli 
+
+ x + 1 2
+
+
+
+, bx = 2
+
+L
+
+> L
+
+X
+
+> ℓ=1
+
+zℓ − 1, (2) so E[bx] = x. A stochastic number generator (SNG) realizes this with a comparator and a random integer generator [2], [59]; decoding is a population count and one affine map [28], [46]. The property that motivates SC hardware is that multipli-cation costs one gate. For two independent bipolar streams, 
+
+pℓ = 2 XNOR( zxℓ , z yℓ ) − 1 ∈ {− 1, +1 } satisfies 
+
+cxy = 1
+
+L
+
+> L
+
+X
+
+> ℓ=1
+
+pℓ, E[cxy ] = xy. (3) A D-term dot product therefore accumulates D such gates per cycle and popcounts the result, with standard deviation 
+
+O(pD/L ) before rescaling. Correlation between operand streams would void this guarantee and introduce bias [1], [32], [69], so we use conditional bit-stream generation (C-BSG) [59], [60], which constructs the second stream condi-tionally so that its joint distribution with the first factors at every cycle as shown in Figure 2. Stream length is consequently both a statistical and ahardware precision variable: error falls as L−1/2 while the same one-bit datapath runs for L cycles. Unlike an integer bit-width, L may be any positive integer, and stopping early at L′ < L yields a cheaper estimate from the same circuit without reconfiguration [3], [19], [59]. Following uSystolic [60], PaYN streams a value’s magni-tude and handles its sign separately, realizing the unipolar counterpart of Equation 3 with an AND gate. This halves the stream: a b-bit signed code carries b − 1 magnitude bits, so full resolution needs 2b−1 cycles rather than 2b. We quote 
+
+nominal lengths L throughout—the bipolar length that resolves the same grid, so that a b-bit point is quoted as L = 2 b—while the hardware executes L/ 2 cycles: nominal 256 deploys as 128, and the deployed ladder holds 128 selectable lengths. 
+
+C. Stochastic Computing as a Dense Adaptive Quantizer 
+
+Write P for a datapath’s precision ladder —the set of precision levels it can actually run. A binary datapath supports 
+
+Pbin = {bmin , . . . , b max }, Cbin (ba, b w) ∝ babw, (4)   
+
+> (a) Stream generation (b) Bitwise multiply (c) C-BSG multiplier Fig. 2. Stochastic-computing primitives. A comparator generates each stream; a single gate multiplies the operands; a popcount decodes the result. Early termination changes precision without changing the datapath.
+
+where Cbin is the cost of one operand-pair product in single-bit partial products. That ladder is coarse: adjacent rungs differ by an entire bit, the code count doubling from 2b to 2b+1 . Bit-parallel designs are coarser still, since every rung needs its own multiplier hardware, so only a few levels—INT4, INT8 and FP16 is a typical set [25], [27], [37]—can coexist. Bit-serial and bit-composable designs [8], [26], [30], [49], [50] reuse one datapath across widths and can already vary that width per group, so they achieve per-group adaptation. What they cannot do is place a rung between two integers. When a group’s precision cliff (Section II-D) falls between b
+
+and b+1 bits, the allocator must buy the whole next bit, which by Equation 4 costs (1 + 1 /b )2 − 1: 31% stepping from 7 to 8 bits and 78% from 3 to 4. The SC ladder is instead PSC = {2, 4, . . . , L max } with 
+
+Lmax = 256 , realized by one circuit at cost CSC ∝ L
+
+with effective width beff (L) ≜ log 2 L. Rungs are spaced 
+
+log 2(1 + 2 /L ) apart, so the deployed ladder holds 128 se-lectable lengths where the integer ladder between 4 and 8 bits holds five. Cost tracks the allocation linearly because every cycle activates the same gates, so a group that terminates early pays proportionally less on the same hardware. This makes SC a dense adaptive quantizer .The headwind is the exchange rate. Counted in single-bit AND operations per MAC—one per binary partial product, one per SC cycle—a binary multiply costs babw while a stochastic one costs L/ 2 = 2 max( ba,b w )−1. SC buys precision exponentially where binary buys it quadratically, and it is billed for the wider operand rather than for the product. Balanced, the comparison is b2 against 2b−1, and the two cross near 6.32 effective bits. Below the crossing the two arguments compound: at a 6.32 -bit target PaYN runs 40 deployed cycles while the integer ladder must round up to 7 bits and spend 
+
+49 —the rounding penalty of the previous paragraph, paid in cycles. Above it the order reverses, and the fractional rung that only SC can run is not free: 7.58 bits ( L = 192 ) costs 
+
+96 cycles against an 8-bit rung’s 64 , so PaYN’s advantage at the top of its range comes from the architecture of Section IV rather than from the exchange rate. 
+
+D. Error Tolerance and Per-Group Sensitivity 
+
+SC’s premise is that neural networks tolerate the noise finite stream length introduces. Prior SC networks, from convolutional designs [46] to printed classifiers [58], show that inference accuracy survives stochastic arithmetic [57], [63]. That tolerance is also non-uniform , along at least three axes: across groups , where a small population dominates a matrix 3010 20 30             
+
+> block index
+> Q
+> gate
+> K Vup O
+> down
+> Q⋅KA⋅V010 20 30
+> block index
+> Q
+> gate
+> K Vup O
+> down
+> Q⋅KA⋅V
+> 010 20 30
+> block index 100 50 0
+> group (%)
+> 010 20 30
+> block index 100 50 0
+> group (%)
+> 0.00 0.25 0.50 0.75 1.00 1.25
+> mean per-group  σ (rel.  ℓ2 vs FP16)
+> 024
+> per-group  σ (rel.  ℓ2 vs FP16)
+> Nominal L= 256 Nominal L= 128 (a) (b) A⋅Vgroups
+
+Fig. 3. Error tolerance is non-uniform (Qwen3-4B [64]). (a) Mean per-group SC reconstruction error σ (relative ℓ2 vs. FP16) for every operator and block: the attention products dominate— Q·K⊤ in early blocks, A·V in late blocks— with the late down projection elevated and the remaining projections nearly free. (b) Within a single operator ( A·V ; each block’s groups sorted by error), per-group error spans more than two orders of magnitude at either length: most groups form a flat, nearly error-free plain while a small tail of groups carries the ridge, so precision should be spent where sensitivity concentrates— per group, not per operator or per layer. 
+
+multiply’s error budget [9], [66]; across layers , where early and late layers are more sensitive than intermediate ones [10], [55], [57]; and across iterations , where in diffusion models the early, noisy steps tolerate much more error than the final refining steps [18], [23], [29]. The group axis is the finest of the three. Within a single layer, sensitivity is cliffed rather than spread: a handful of groups collapse the output when shortened while the rest are nearly free, so a per-tensor or per-layer average is cliff-blind and misprices the groups that dominate the error. In modern language models, this sensitive population is concentrated in attention as shown in Figure 3, so a uniform or coarsely grouped stream length starves the computations to which the model is most sensitive [9], [33], [62], [66]. The same heterogeneity recurs across families (diffusion transformer (DiT) [45] and convolutional neural network (CNN) [44]). A uniform stream length spends the same work on tolerant and sensitive regions, wasting it on the former. Matching stream length to local sensitivity avoids that waste, but only on hardware that can vary precision per group at runtime—the dense adaptive-quantization property of Section II-C. PaYN provides such hardware, and the framework of Section III spends longer streams only where sensitivity concentrates. III. T HE PAYN M IXED -P RECISION ALGORITHM 
+
+Building on the dense ladder of operating points of Sec-tion II-C and the sharply non-uniform precision sensitivity of Section II-D, we propose a per-group mixed-precision algo-rithm for PaYN. Calibration emits no per-group assignment; it emits a threshold table , and each group’s stream length is selected at inference by comparing a cheap statistic of that group’s operand against the stored thresholds. Calibration follows a coarse-to-fine workflow analogous to training and 
+
+TABLE I COMPARISON WITH PRIOR MIXED -PRECISION DESIGNS . Precision options 
+
+> IS THE NUMBER OF FORMATS OR STREAM LENGTHS ONE ALLOCATION UNIT MAY TAKE
+
+; ENERGY EFFICIENCY IS A QUALITATIVE RATING .
+
+Framework MP unit Precision options Data format Energy efficiency 
+
+Microscaling [47] Global 1 Block FP Medium 
+
+BitMoD [8] Group 4 Custom INT/FP Medium 
+
+ASL [57] Layer 9 Unary stream High 
+
+PaYN (Ours) Group 128 Unary stream High 
+
+fine-tuning: after preparation fixes the integer backend and the protected channels, Phase 1 constructs an initial allocation from local reconstruction error and converts it into the thresh-old table, and Phase 2 fine-tunes it with a bounded number of end-to-end evaluations. Algorithm 1 states the procedure. 
+
+A. Design-Space Formulation a) Computation groups: A computation group is the smallest unit that shares one stream length. PaYN allocates at the granularity of the quantization group of Section II-A: 128 contiguous elements of one operand vector, the same unit as BitMoD. A group already shares one quantization scale, so it is the natural unit at which to choose precision. 
+
+b) Search-space formulation: Let O be the operators of the network, one per operator type per block, and Ro the number of computation groups that operator o ∈ O presents. Any group may take any of the 128 selectable stream lengths, so the assignment space Ω has size 
+
+G = X
+
+> o∈O
+
+Ro, |Ω| = 128 G. (5) A 2048-token window of Qwen3-4B gives G = 20 ,054 ,016 
+
+and |Ω| ≈ 10 4.23 ×10 7
+
+.By contrast, prior mixed-precision methods expose far smaller spaces (Table I). Microscaling fixes one MX format per tensor; BitMoD’s two-bit selector picks one of four datatype variants per weight group; adjustable sequence length (ASL) assigns each layer one of 9 power-of-two lengths between 22 and 210 cycles by offline grid search. A space this large offers correspondingly large gains, but realizing them demands an effective allocation algorithm. 
+
+B. Calibration Preparation 
+
+Two steps prune the search space of Section III-A before the systematic exploration begins. 
+
+a) Sensitive operator protection: Some operators are served badly by every rung below the top of the ladder. PaYN routes these to an ordinary integer quantizer instead and executes them in the array’s bit-serial integer mode, with no separate integer core (Section IV-F). To identify them, calibration shortens one operator at a time from the longest supported stream and scores it by its worst-case increase in mean calibration loss. 4b) Protected channels: Outlier-aware quantization iso-lates sparse, large-magnitude values for higher-precision com-putation because they can dominate low-precision error [44]. Following it, a calibration pass pins the most sensitive channels to a fixed long stream length; the remaining channels use the mixed-precision allocation. 
+
+C. Phase 1: Initial Allocation 
+
+Phase 1 constructs a budget-feasible allocation from local measurements alone. It instantiates the mixed-precision prob-lem of Equation 1 on the SC ladder: minimize the summed group errors Eg (Lg ) subject to the compute budget, stated in per-MAC units as the MAC-weighted average stream length 
+
+¯LMAC = P 
+
+> g
+
+ng Lg / P 
+
+> g
+
+ng ≤ Ltarget , where ng is the number of MACs in group g. Candidate lengths come from an initial ladder L0 of lengths L1 > · · · > L |L 0|, each rung 
+
+Lk one stream length in nominal cycles. 
+
+a) Pricing: At every candidate length, Phase 1 measures a group’s reconstruction error relative to the floating-point output of its own operator, 
+
+σg,k = ∥yg − ey(k) 
+
+> g
+
+∥2
+
+max( ∥yg ∥2, ϵ ) , (6) where ey(k) 
+
+> g
+
+is the group output at rung k and ϵ = 10 −8 guards against a vanishing denominator. What the allocator can act on is not this absolute error but how fast it grows as the stream shortens, so Eg prices only the increase below the longest candidate stream L1:
+
+Eg (Lk) = [max(0 , σ g,k − σg, 1)] 2 . (7) Subtracting σg, 1 discards error no shorter rung can remove, so a group whose error is high but flat across the ladder is not paid for precision that does not help it, and squaring what remains concentrates the budget at the cliffs, where one more rung prevents the most avoidable error. Measuring every group is unaffordable. Phase 1 measures a random sample of all groups in up to 512 operand rows per operator call, weighting it by the number of rows it stands in for. Measurements use the same SC numerics as deployment. 
+
+b) Solving: The groups are coupled only by the budget: cycles spent on one group are cycles another cannot have. Instead of searching the assignment space jointly, PaYN puts a single price λ on one MAC-cycle and lets each group independently take the rung whose error and cycle cost are together cheapest: 
+
+kg (λ) = arg min  
+
+> k
+
+(Eg (Lk) + λn g Lk) . (8) Charge nothing and every group takes the longest rung; charge enough and every group economizes. A bisection on λ between these extremes finds the cheapest price at which the resulting assignment, Lg = Lkg (λ), meets Ltarget . Each price tried costs one pass over the measured sample. 
+
+Algorithm 1 PaYN offline mixed-precision calibration.                                                 
+
+> Require: model M, calibration data D, initial ladder L0, target
+> Ltarget , sweep budget Nsweep , patience p
+> Ensure: deployable threshold table T∗
+> 1: Preparation
+> 2: collect activation and weight statistics over D
+> 3: fix the integer-mode operators and the protected channels
+> 4: Phase 1: initial allocation
+> 5: for all sampled groups gand rungs k∈ { 1, . . . , |L 0|} do
+> 6: measure σg,k and the candidate dispatch statistics
+> 7: end for
+> 8: find the lowest per-cycle price λat which the groups’ best rungs average no more than Ltarget
+> 9: convert level occupancies into thresholds, giving the skeleton S0
+> 10: Phase 2: fine-tune with end-to-end loss
+> 11: repeat
+> 12: propose refinement
+> 13: accept only if improvements pass validation
+> 14: regenerate the thresholds from the updated S
+> 15: until Nsweep sweeps are done or pconsecutive sweeps accept nothing
+> 16: return T∗regenerated from S
+
+c) From assignment to rule: This assignment depends on the calibration input and cannot be stored, so Phase 1 converts it into a rule evaluable at inference. The rule ranks 
+
+the groups of an operator, so that the fixed fraction of them— the operator’s level occupancy —lands on the right groups. For each operator, Phase 1 therefore tries every candidate statistic of Section III-E, read in either direction, and keeps the best. 
+
+D. Phase 2: End-to-End Fine-Tuning 
+
+Phase 1 measures each group’s error against the floating-point output of its own operator, so it cannot see how that error propagates through the rest of the model. Phase 2 fine-tunes both against measured end-to-end loss. 
+
+a) Refinement: Phase 2 proposes new versions of the rung values, the number of rungs, the split of the budget across operators, the protected stream length, and the lengths of individual computation groups. Because the budget binds, a change that lengthens some groups is proposed together with the transfer that shortens others. A change to the ladder, the budget split or the protected length is scored against the incumbent as a paired per-window loss difference on 2048-token validation windows, and is accepted only when its improvement reproduces on windows the ranking never touched and exceeds the pooled noise scale. Group lengths are too numerous to choose by measured loss, so each group’s squared partial-sum error at output yj is instead weighted by the squared next-token-loss gradient (∂ℓ/∂y j )2, a diagonal Fisher proxy for Hessian sensitivity [10], and one price per MAC-cycle (Equation 8) spans all layers. Lengths are non-decreasing in the normalized maximum magnitude, so the solution directly gives the thresholds. 
+
+b) Calibration cost: The whole procedure runs offline. Preparation costs 1.9–15.3 GPU-hours per model, and the Phase 1 measurement pass a further 1.3–1.6. Phase 2 spends 5on average 220 end-to-end evaluations, or 5.5–21.9 GPU-hours, per model and compute target. This is paid once per deployment and amortized over every subsequent inference. 
+
+E. Runtime Dispatch 
+
+Because a group’s selected length depends on its input values, PaYN stores no per-group assignment. The calibrated table instead implements 
+
+Lg = ϕo(g)
+
+ mo(g)(xg ) , (9) where xg is the computation group’s operand vector, mo
+
+the statistic calibration selected for operator o, and ϕo its thresholds. Calibration picks mo from three candidates— maximum magnitude ∥xg ∥∞, the ℓ2 norm ∥xg ∥2, and the crest factor ∥xg ∥∞/∥xg ∥2, which is large when a group’s magnitude concentrates in a few entries—together with the direction in which the statistic is read, that is, whether a larger value selects a longer or a shorter stream. Relative thresholds can miss a group whose input falls far outside the calibrated range, so an escape gate promotes such a group to the longest stream when its normalized statistic exceeds μo +2 τo, two standard deviations above that statistic’s calibration mean. Deployment therefore carries, per operator, one statistic and direction, |L| − 1 thresholds and the pair (μo, τ o), and each decision costs at most that many comparisons against constants fixed at calibration time. The array of Section IV receives the selected length and terminates the stream accordingly. IV. P AYN A RCHITECTURE 
+
+A. Overview 
+
+The dense ladder enabled by PaYN’s mixed-precision algo-rithm is worth having only if an SC array is competitive at each fixed precision. The stochastic multiply is the primitive operation, and the surrounding operations of generating and moving streams, then accumulating their products, can cost more than the multiplies themselves [16], [39], [60]. PaYN therefore organizes the datapath to amortize these surrounding costs while retaining local systolic links as the array scales. Figure 4 shows the resulting two-level array. At the chip boundary, two shared random-number banks and comparison-based converters produce M stochastic bits for each binary magnitude while its sign remains a single bit. The operand bundles move through a P × P systolic array: activations travel east and weights travel south through registered, local links. Each outer PE contains an N ×N output-stationary inner array, and each inner tile consumes K contraction terms with 
+
+M stochastic samples per term. The complete array therefore evaluates P 2N 2KM stochastic products per cycle. 
+
+B. SC Array Design Space 
+
+Prior SC accelerators demonstrate two very different ways to parallelize matrix computation. uSystolic [60] unrolls com-putation systolically, distributing single-bit work across an array of small PEs. uGEMM [59] instead unrolls the matrix di-mensions entirely in space, using a SIMD-like parallel fabric to evaluate the matrix. These designs establish useful endpoints, but prior work has not navigated the broader array design space between and beyond them [16], [57], [63]. SC admits several independent forms of unrolling—across stochastic samples, contraction terms, output tiles, and systolic stages—and each trades stream-generation, register, accumulation, reduction, and wiring costs differently. We identify these structural axes and formalize the resulting 
+
+(K, M, N, P ) design space. K is the number of contraction terms reduced into one output update; M is the number of stochastic samples generated and processed per term per cycle; N is the row and column dimension of the output-stationary tile array inside a PE; and P is the row and column dimension of the outer systolic array. Separating these axes disentangles dot-product unrolling, stream unrolling, intra-PE operand reuse, and inter-PE scaling, exposing interior organizations whose tradeoffs can be searched explicitly. Figure 4 also maps representative prior arrays into the formalized space. A uGEMM-like design [59] sets P = 1 and expands K and N toward the operand matrix. It shares stream generation and registers broadly, but global wiring and dense reduction limit its scale. A uSystolic-like design [60] sets K
+
+= M = N = 1 and increases P . Its local links scale, but every stochastic product carries a pipeline-register and accumulator update. Cambricon-U changes the accumulator representation but retains the same per-stream array organization [16]. The common axes reveal these designs as boundary points whose complementary limits motivate the interior organization: amor-tize multiple products within a PE, then compose those PEs through a scalable systolic fabric. 
+
+C. Amortizing Stochastic Overheads 
+
+Formalizing the space also identifies the optimization op-portunities along each axis. Figure 5 starts at a uSystolic-like corner and scales one inner-array parameter at a time. Increasing K or M lowers energy per MAC because more useful products share the accumulator, its register, and the clock and control activity that updates it. Increasing N initially amortizes pipeline registers and glue across more output tiles, but the trend reverses as the N × N tile array’s combinational logic, accumulator state, operand fanout, and wiring grow. Each axis also introduces a different opposing cost. Larger 
+
+K widens the signed reduction and places more contraction lanes in the operand pipes. Larger M widens every stochastic bundle and the random-number and conversion hardware that creates it. Larger N obtains quadratic output reuse from linear edge state, but distributes each operand across a longer physical row or column. Larger P amortizes the chip-edge peripheral across more PEs, while adding outer pipeline stages and systolic fill and drain latency. The one-dimensional rays establish the available amortization, but cannot select a con-figuration because these costs interact. As Figure 5 shows, stochastic stream generation is a major overhead of SC. Replicating a random-number generator and converter beside every multiplier would make their cost scale with the compute array [59], [60]. PaYN instead generates 6+/-
+
+> +/-
+> +/-M
+> K
+> From Lower PE
+
+... 
+
+...  ... 
+
+... 
+
+> Tile (N -1, 0)
+
+... 
+
+> Tile (0, 0)
+> PE
+> RNG
+> Banks
+> PSum
+> Input
+> M
+> RNG
+> RNG
+> RNG Sobol
+> RNG
+
+...           
+
+> Input Peripheral (KxN -1)
+> Input Peripheral (0)
+> P
+> N
+> Random Unary Binary Pipeline Regs M -w ide A N D CN T Popcount XOR +/-Negator
+> K
+> x
+> N
+> M ux Binary Regs Comparator
+> To Upper PE
+> SC-Lane
+> Binary/ Unary
+> Converter
+> PSum
+
++   
+
+> RNG
+> P=1
+> NKM =1
+> UGEM M -Like Design
+> P
+> USystolic-Like Design
+> K=1 M =1 N =1 B/ U CVT
+> B/ U CVT
+> RNG
+
+PaYN A rchitecture        
+
+> << 1
+> Weight Peripheral (0)
+> <<
+> To PE A rray
+> Scramble Scramble Scramble
+> Weight
+> +1
+> Scramble
+> w
+> <<
+> A
+> Count
+> Encoder
+> RNG Banks
+> Stream
+> Length L
+> Cycle
+> Counter
+> Thermometer
+> M
+> 11111000<
+> M
+> IN T
+> Bypass
+> IN T Bypass
+
+Fig. 4. PaYN datapath and comparison against existing architectures. M shared random-number generator banks and array-edge converters generate stochastic operand bundles for a P × P systolic array. Each outer PE contains an N × N output-stationary inner tile array. An inner tile consumes K contraction lanes, with M stochastic samples per lane, and reduces their signed contributions into one stationary output. Representative prior arrays map to opposite boundary organizations in the PaYN (K, M, N, P ) design space. 1 2 4 8 16 
+
+K
+
+0246
+
+> pJ/MAC
+> 6.1 4.0 2.9 2.2
+
+K scaling (M=N=1) 
+
+> 10.5
+
+1 2 4 8 16 
+
+M 
+
+> 6.4 4.1 2.4 1.7
+
+M scaling (K=N=1) 
+
+> 10.5
+
+1 2 4 6 8
+
+N  
+
+> 4.1 2.7 2.7 3.0
+
+N scaling (K=M=1) 
+
+> 10.5
+
+1 2 4 8
+
+P (P×P PEs)  
+
+> 5.2 3.8 3.3
+
+Array scaling (K=M=N=1)      
+
+> 10.5
+> Comb Accumulator Pipeline regs Clock tree Glue Conversion + RNG
+
+Fig. 5. Power breakdown of the array-edge stream-generation peripheral and the core PEs, scaling individual parameters from a uSystolic-like design. N=6 N=8 N=10 K=8 K=12 K=16 0.426 0.411 0.407 0.414 0.404 0.396 0.409 0.399 0.393 M = 8 
+
+N=6 N=8 N=10 K=4 K=8 K=12 0.437 0.424 0.414 0.420 0.413 0.410 0.444 0.431 0.434 M = 16 
+
+0.40 0.42 0.44 pJ/MAC 
+
+Fig. 6. Post-layout energy per MAC across the joint K, M , and N search. 
+
+streams only for operands entering the array. A square P × P
+
+fabric exposes P N K activation magnitudes and P N K weight magnitudes at its edges, each converted into an M -bit bundle. The comparison hardware therefore scales as O(P N KM ),whereas the product work performed by the inner tiles scales as O(P 2N 2KM ).At the K = M = N = 1 corner, conversion and random-number generation consume a large share of power. Increasing 
+
+M does not remove that share: it raises product throughput, but it also instantiates additional random-number lanes and comparators. Increasing P , by contrast, reuses the generated edge streams across a two-dimensional core. Once K and 
+
+N are also increased to the selected regime, each converted operand participates in enough inner-tile work that the periph-eral becomes a small fraction of total power. The remaining overheads are paid inside each PE. RNG                                            
+
+> 11111111000
+> 10110101
+> A
+> B
+> 11100AxB 000
+> RNG
+> Enable
+> RNG
+> 11111111000
+> 10010111
+> A
+> B
+> 111000AxB 0Scramble
+> M ask
+> +1
+> Count
+> Encoder
+> 1
+> 1
+> 1011
+> 1
+> 1
+> 11100
+> A=96
+> B=80
+> A=96
+> B=80
+> ? =0.27 ? =0.09
+> C-BSG Random Encoding Thermometer Random Encoding
+
+Fig. 7. Random and thermometer encoding of the same activation ( A) and weight ( B) magnitudes. Left: C-BSG advances B’s generator only when A’s bit is 1. Right: PaYN emits A’s ones first (Equation 11), so B’s generator runs freely, the product is unchanged, and A’s activity factor α falls. 
+
+Operand-pipeline state scales as O(P 2N KM ) but supplies 
+
+O(P 2N 2KM ) products, so its cost per product falls with 
+
+N . Output-accumulator state scales as O(P 2N 2), while each update incorporates KM products, so its cost per product falls with K and M . These relations explain the roles of the three inner-array axes, but they are not an argument for unbounded unrolling: the same parameters enlarge reduction trees, operand buses, fanout, and routed capacitance. We therefore select them with a joint physical-design search. 
+
+D. Inner-Tile Accumulation 
+
+The right side of Figure 4 shows one output-stationary inner tile. For output (i, j ) in stochastic cycle t, let ai,k,t , wj,k,t ∈{0, 1}M be the two magnitude bundles for contraction lane 
+
+k, and let sai,k , s wj,k ∈ {− 1, +1 } be their signs. The exact contribution is 
+
+∆i,j,t =
+
+K−1X
+
+k=0 
+
+sai,k swj,k popcount( ai,k,t ∧ wj,k,t ) . (10) Each lane forms M AND products and a local population count [28], [46]. A conditional negation applies the product sign, and an exact signed reduction adds the K lane terms to the stationary output accumulator. 7A0[ 7]                     
+
+> B0[ 7]
+> A0[ 6]
+> B0[ 7]
+> <<1, M AC MAC MAC <<1, M AC <<1, M AC
+> Left Input
+> Tile Op
+> Right Input
+> PSum Val ( ( ( A[ 7] · B[ 7] )+A[ 6] · B[ 7] +A[ 7] · B[ 6] )
+> ...
+> ...
+> ... Ak[ 7]
+> Bk[ 7]
+> ...
+> ...
+> A0[ 7]
+> B0[ 6]
+> ...
+> ...
+> A0[ 6]
+> B0[ 6]
+> MAC
+> ...
+> ...
+> A0[ 5]
+> B0[ 6]
+> MAC
+> ...
+> ...
+> A0[ 6]
+> B0[ 5]
+> MAC
+> ...
+> ...
+> * 2 * 2 +A[ 6] · B[ 6] )* 2 ...
+> S( A 0)
+> S( B 0)
+> MAC
+> Left Input
+> Tile Op
+> Right Input
+> PSum Val A0B0
+> ...
+> ...
+> ... ...
+> ...
+> S( A 0)
+> S( B 0)
+> S( A 1)
+> S( B 1)
+> MAC
+> ...
+> ...
+> S( A 1)
+> S( B 1)
+> S( A 2)
+> S( B 2)
+> MAC
+> ...
+> ...
+> S( A 2)
+> S( B 2)
+> S( A 3)
+> S( B 3)
+> MAC
+> ...
+> ...
+> S( A 3)
+> S( B 3)
+> S( A 4)
+> S( B 4)
+> MAC
+> ...
+> ...
+> S( A 4)
+> S( B 4)
+> +A 1B1+A 2B2+A 3B3...
+> Bit-Plane I N T Operation in a SC-Lane
+> Stochastic Operation on PaYN Stochastic bits
+> M SB of IN T8 element A k
+> Cycles
+> ...
+> ...
+> Ak[ 7]
+> Bk[ 6]
+> Ak[ 6]
+> Bk[ 6]
+> 13
+> 2
+
+(a) PaYN integer and SC execution schedules. (b) PaYN activation repacking to improve utilization. Fig. 8. Features of the PaYN architecture. (a) PaYN integer execution. 1⃝ Iterate over bit products along the reduction dimension; 2⃝ shift up to restore weight before descending to lower bits; 3⃝ iterate through bits from MSB to LSB. (b) PaYN Activation repacking. 1⃝ PaYN packs rows by their assigned precision, reordering rows within an activation repack window by stream length; 2⃝ PaYN restores chunks to their original order by reverse-indexing its PSum buffer. 
+
+E. Thermometer Activation Encoding 
+
+PaYN further reduces SC energy by reordering each acti-vation stream into a thermometer code. Under C-BSG (Sec-tion II-B), the weight’s random-number generator advances only on samples where the activation bit is 1. A stochastic product therefore counts the ones in the first ca samples of the weight stream, where ca is the number of ones in the activation stream. It depends on the activation stream only through ca,not on where those ones fall. Similar to [51], PaYN emits each activation stream as ca ones followed by zeros (Figure 7): 
+
+ca =
+
+> L/ 2
+
+X
+
+> ℓ=1
+
+1[raℓ < m a], ˜zaℓ = 1[ℓ ≤ ca], (11) where ma is the activation’s binary magnitude and raℓ is the 
+
+ℓ-th value of its random sequence, so ca equals the ones count of the random encoding. A count encoder computes ca, and a comparator against a counter emits ˜za. Because the activation bit is 1 on exactly the first ca samples, the weight’s generator can advance on every sample instead of on the activation bit. Every product is therefore bit-exact with the random encoding. A thermometer stream switches at most once, from 1 to 0, which lowers the activity factor α of the operand-pipeline registers that carry activations across the array, and with it their dynamic energy. 
+
+F. Integer Execution Mode 
+
+Since PaYN’s mixed-precision algorithm offloads sensitive operators to integer layers, the PaYN hardware also needs to support integer execution efficiently. Leveraging the existing bit-product and accumulation structure in PaYN PEs, we extend PaYN to also support precise integer execution in a bit-serial-like regime leveraging the fact that n ×n-bit integer multiplication can be decomposed into: 
+
+A × B =
+
+> n−1
+
+X
+
+> i=0
+> n−1
+
+X
+
+> j=0
+
+A[i] × B[j]
+
+| {z }
+
+> Bit-Product
+
+× 2i+j
+
+|{z} 
+
+> Weight
+
+. (12) Figure 8a shows this bit-plane integer schedule on PaYN from the perspective of a single SC-Lane. In integer operation mode, the random generators for SC are bypassed; instead, raw bits from the binary sources are fed to the magnitude pipeline registers. PaYN organizes the reduction within an SC lane, starting from the most significant bit (MSB) of elements within a GEMM reduction dimension k, whose weights are 22n−2,and iterates across the entire reduction dimension, shifts up to supply a weight factor of 2, then continues with the bit-products with weight 22n−3. Upon iterating through reductions of all weights, the initial products have been shifted up 2n − 2
+
+times during the process, thus restoring their proper weight. 
+
+G. Activation Repacking 
+
+In systolic arrays, the data movement and computation must be synchronized to ensure correct execution. PaYN’s mixed-precision algorithm adopts fine-grained per-group quantization that mixes bit streams of different lengths. This creates two types of underutilization in the PaYN systolic array datapath. (1) Residual Stream Length: Since M stochastic bit samples are generated for a binary source every cycle, stream lengths that are not a multiple of M leave some of the M lanes idle. (2) Row Imbalance: A ( K, M, N, P ) PaYN array requires 
+
+N P rows from the activation to be streamed in together. When groups across different rows are assigned imbalanced stream length, PaYN must execute at the highest stream length. We introduce an activation repacking technique as shown in fig. 8b to reclaim high-utilization, leveraging the row-permutation equivariance of matrix multiplication: For an arbitrary GEMM AB = C and row permutation function p,
+
+p−1(p(A)B) = C.Repacking reorders the rows of each window of W = 512 
+
+rows so that the N P rows streamed in together have similar allocated stream lengths. Activations stay in the global buffer in their original order, and a log 2(W )-bit index per group gives the source row of each packed position. To pack, the next 
+
+N P rows of the packed order are read from the global buffer at their indexed rows and written, in packed order, into an activation staging buffer that feeds the array. To unpack, each row’s partial sums, which leave the array N output columns at a time, are collected in a partial-sum staging buffer, and the complete row is written to the PSum-buffer row its index gives. The activation staging buffer holds three sets of N P rows 8In order 64 128 256 512 1K 2K Call                   
+
+> Repack Window W(rows)
+> 60 70 80 90 100
+> SC Tile Utilization (%)  M= 8
+> In order 64 128 256 512 1K 2K Call
+> Repack Window W(rows)
+> M= 16
+> 4B 8B 14B 30B ViT Fig. 9. SC utilization of different models on PaYN datapath across repack windows and two M settings. Repack windows allow for reclaiming under-utilization due to imbalanced stream allocations.
+
+(10.5 KiB) and the partial-sum staging buffer two (8 KiB), with the indices of the rows in flight (144 B). Figure 9 shows the resulting SC utilization of the selected PaYN configuration on actual precision-allocation traces. Without repacking, SC utilization is capped at near 70% ,whereas with a 512 row window, utilization across all models rises above 90% for M = 8. The remaining gap comes from imperfect packing, where rows streamed in together still mix stream lengths, and from residual stream length, which repacking does not address. M = 16 suffers more from residual stream length and is hence less utilized, which inverts its raw power advantage over M = 8 . Our hardware evaluations for PaYN account for both underutilization effects. 
+
+H. Selected Configuration 
+
+We jointly search for optimal (K, M, N, P ) selections based on the routed results and system-level utilization and mapping effectiveness, fig. 6 shows the heatmap around our selected 
+
+K = 16 , M = 8 , N = 8 , P W = 4 , P H = 8 configuration. Although N = 10 offers slightly better raw power, we elect 
+
+N = 8 for its higher system-level performance. V. E VALUATION 
+
+A. Software Methodology a) Workloads: We evaluate five model families to test generality: semantic segmentation with a convolutional net-work (LR-ASPP–MobileNetV3-Large) [21]; image classifica-tion with a vision transformer (DINOv2 ViT-L/14) [42]; im-age generation with a diffusion transformer (DiT-XL/2) [45]; visual world-model planning [70]; and language modeling with Qwen3-4B, Qwen3-14B, Qwen3-30B-A3B, and Llama-3.1-8B [14], [64]. We report each family’s standard end-task metric—segmentation mIoU, classification top-1 accuracy, generation quality (kernel inception distance (KID)/Fr´ echet inception distance (FID)) [5], [17], world-model task per-formance, and language-model perplexity/zero-shot ARC-Challenge accuracy—alongside energy, area, and throughput. 
+
+b) Quantization and mixed-precision baselines: On the algorithm axis we compare FP16, per-group asymmetric and symmetric integer quantization [22], [41], BitMoD [8], uni-form SC, and PaYN’s per-group SC mixed precision. Ev-ery configuration quantizes both weights and activations; the weight-only BitMoD rows are labeled as such. PaYN allocates precision on top of an existing PTQ pipeline. For the language models we adopt activation-aware weight quantization (AWQ) [33]. For the diffusion transformer we adopt QDiT [6], the current state of the art for that family. The convolutional workload uses symmetric per-row activation and per-output-channel weight quantization; the remaining two families use their standard integer PTQ front ends. 
+
+c) SC execution on GPU: Reporting model quality means executing SC matmuls on GPU. We therefore imple-ment the C-BSG temporal-unary multiplier of Section II-B as fused Triton kernels [53], roughly 95 ,000 × faster than direct CPU simulation. One launch fuses quantization with the stream evaluation, which indexes a precomputed cumulative-indicator table T [b, ℓ ] = 1[rℓ ≤ b] over a Sobol sequence [24], [36] and accumulates the bipolar estimator as tiled AND-and-popcount operations. Stream length is data rather than a compile-time constant: the kernel takes a per-group length vector ℓ ∈ ZN 
+
+> ≥0
+
+and stops group i at ℓi, so the per-group allocations run at different effective precisions within a single matmul and without recompilation. 
+
+d) RTL–kernel correspondence: The Triton kernels and the PaYN RTL implement the same architecture. Both use the same Sobol sequences, scrambling and C-BSG pairing. Cycle-accurate RTL simulation over 240 configurations confirmed that the RTL matches the kernel bit-exactly. 
+
+B. Model Quality 1) Language models: Table II reports full-test WikiText-2 [38] perplexity, scored on non-overlapping 2048-token win-dows, and zero-shot ARC-Challenge accuracy on the full 1,172-question test set for the four language models. Cali-bration uses the WikiText-2 training and validation splits. No calibration step reads the test split. Selecting each variant on held-out training windows instead would raise the reported perplexity by at most 0.31%. Holding perplexity within 10% 
+
+of FP16, PaYN cuts stream compute relative to full-length (L = 256 ) streams by 68% on 4B, 61% on 8B, 74% on 14B, and 60% on 30B. The allocator, not the encoding alone, delivers these cuts: PaYN beats uniform SC in all 16 matched-target comparisons, its mean advantage growing with budget pressure. A uniform stream length is set by an operator’s most sensitive group and wasted on others; per-group allocation removes more of that mismatch the tighter the budget. Integer quantization offers far fewer operating points. INT8 and INT6 degrade perplexity little, but INT4 pays a heavy penalty as activation outliers [9], [62] dominate its sixteen-code grid. Section V-C prices SC and integer execution against each other on energy, throughput, and latency. The calibrated tables transfer without recalibration. Frozen at 6.58 bits, they hold perplexity at 1.062 × of FP16 on C4 and 1.059 × at 4096-token context, and PaYN’s reduction over uniform SC stays at 12.1% and 12.9%. On ARC-Challenge, PaYN retains at least 0.957 × of FP16 accuracy in geometric mean across models at every budget; its mean relative accuracy gain over uniform SC is 1.4–23.1%. 91.00 1.04 1.08 30B 14B 8B 4B 8 bits 1.00 1.05 1.10 WikiText-2 PPL / FP16                            
+
+> 1.14 1.17
+> 7.58 bits 1.00 1.08 1.16
+> 1.34 1.23 1.58
+> 7 bits 010 20
+> 20 13 18 320 421 8
+> INT MACs (%)
+> Uniform, h= 0
+> Uniform, h= 10%
+> Uniform, h= 20%
+> Uniform, Attn. INT PaYN, h= 20% Fig. 10. WikiText-2 perplexity, normalized to FP16, of each integer partition at three SC budgets, and the share of transformer-block MACs the integer backend executes. Attn. INT runs QK ⊤and AV on the integer backend and every projection in SC. 0127
+> query token 140
+> head
+> 128 256
+> QK ⊤
+> 0127
+> query token 140
+> head
+> 128 256
+> AV
+> 0127
+> token 139
+> channel group
+> 128 256
+> Wup
+> 0127
+> token 1128
+> channel group
+> 128 256
+> Wdown
+> 2125
+> expert 116
+> channel group
+> 128 256
+> Wup
+> 2125
+> expert 16
+> channel group
+> 128 256
+> Wdown
+> 16 32 64 128 256
+> stream length  L
+> (a) 14B attention (b) 14B MLP (c) 30B MoE experts
+> .
+> Fig. 11. Per-group stream lengths assigned by PaYN at 6.32 bits. Each column is one computation group, kept in the order of its operand matrix; height and color give its stream length L. (a) Qwen3-14B attention and (b) MLP of layer 22 on the first 128 tokens of a WikiText-2 window; an attention group is one query row of one head. (c) Qwen3-30B-A3B layer 44, averaged over each expert’s routed tokens, for the 41 experts that receive at least 512 tokens in four windows.
+
+Ladder ablation: PaYN chooses each group’s stream length from 128 options. We restrict the allocations to coarser ladders for ablation: multiples of 16 (16 options), powers of two (5), and {16 , 256 } (2). Perplexity rises as the ladder coarsens, by 0.15%, 2.3% and 85% on average, and by up to 262% with two options. These gaps show the benefit of a dense ladder that SC provides. 
+
+Integer partition: Calibration routes a fraction h of the operators to the integer backend, which executes 18–21% of the block MACs at h = 20% (Figure 10). The uniform SC results isolate the effect of the mask: increasing h generally improves perplexity. All reported mixed-precision results use 
+
+h = 20% . Weight-only designs such as BitMoD [8] leave attention, whose operands are both activations, outside their precision choice. Their SC analogue, attention-INT, runs every projection in SC and attention on the integer backend. PaYN instead routes the most sensitive operators to the integer backend, whether projections or attention. With per-group allocation, PaYN comes within 0.6–1.3% of attention-INT, showing that SC can serve attention as well as the projections. 
+
+Allocation patterns: Figure 11 shows the allocation of one layer. Attention leaves little room for mixed precision and must stay at high precision: both of its operands are computed at run time, and activations carry outliers [9], [62]. The MLP leaves far more room. The up projection Wup , which expands the hidden state into the wider intermediate dimension, needs much less precision than the down projection Wdown , which maps it back. In mixture-of-experts (MoE) layers, allocation differs across experts. We leave a formal analysis of these patterns to future work. 
+
+2) Diffusion transformer: Table III reports class-conditional generation with DiT-XL/2 [45] on ImageNet [48] at 256 ×256 with 50 denoising steps. Uniform SC is indistinguishable from FP16 at 6.58 bits but collapses between 6 and 5 bits—KID degrades 19 × in a single rung—so the damage function is violently convex just below the tightest useful budget. The resulting allocation places 31% of the MAC-weighted work at 5 bits, beyond the quality cliff. With a convex damage function, any allocation that widens the spread at a fixed mean loses, and the local proxy prices the last rung far too cheaply to see it. 
+
+3) Vision transformer: Table IV reports ImageNet-1k [48] top-1 accuracy for DINOv2 ViT-L/14 [42] with a linear head on a fixed 10,000-image validation subset. PaYN consistently outperforms uniform SC at matched compute budgets. At 6 bits, it improves top-1 accuracy from 77.89% to 81.69% without the integer mask, and from 80.84% to 83.45% with the same h = 10% mask. The advantage narrows at higher precision, where uniform SC is already close to saturation. These results show that per-group allocation is most useful near the low-precision accuracy cliff. 
+
+4) Convolutional network: Table IV reports semantic-segmentation mIoU for LR-ASPP–MobileNetV3-Large [21]. The benefit of mixed precision is particularly large for this workload near its low-precision failure boundary. At 6 bits, PaYN improves mIoU from 13.79% to 49.04% without the integer mask, and from 33.17% to 51.35% with the same 
+
+h = 10% mask. As the stream budget increases, the gap narrows. PaYN therefore preserves substantially more segmen-tation quality when a single uniform stream length can no longer protect the most sensitive groups. 
+
+5) Video world model: Table V reports action-conditioned video prediction with IRASim-XL/2 [71] on the Bridge [54] evaluation split. PaYN improves over uniform SC at every fractional budget on all three metrics at once, by up to 
+
++0 .43 dB peak signal-to-noise ratio (PSNR), and the gain grows as the budget tightens. At 7.58 bits it exceeds uniform SC at 8 bits, and at 6.58 bits it exceeds uniform SC at 7 bits. Taken together, across language, diffusion, vision, and world-model workloads, PaYN effectively preserves end-task quality near the low-precision cliff, where uniform SC begins to fail, while often approaching neighboring integer operating points. Section V-C further evaluates how these quality gains translate into energy, throughput, and latency. 10 TABLE II WIKI TEXT -2 PERPLEXITY (↓) AND ZERO -SHOT ARC-C HALLENGE ACCURACY (↑) UNDER AWQ [33], AND PAYN’ S GAIN OVER UNIFORM SC. WikiText-2 PPL Mean MP vs. ARC-Challenge (%) Mean MP vs. Bits Method 4B 8B 14B 30B ×FP16 uniform 4B 8B 14B 30B ×FP16 uniform 16 FP16 10.04 7.21 8.64 7.26 1.000 — 89.3 81.7 92.4 95.1 1.000 —8 INT8 10.00 7.21 8.62 7.23 0.997 — 89.2 81.7 92.5 94.8 0.999 —Uniform SC 10.12 7.53 8.67 7.48 1.021 — 87.0 80.5 92.1 93.5 0.984 —
+
+7.58 Uniform SC 10.32 7.70 8.68 7.66 1.039 — 87.1 80.3 91.0 93.0 0.980 —PaYN SC-MP 10.18 7.57 8.64 7.53 1.025 1.3% 88.7 81.0 92.4 94.2 0.994 1.4% 7 Uniform SC 11.10 8.49 8.96 8.39 1.117 — 85.2 76.8 89.8 90.9 0.955 —PaYN SC-MP 10.31 7.64 8.70 7.63 1.036 7.3% 88.2 81.1 92.3 94.0 0.992 3.9% 
+
+6.58 Uniform SC 12.02 9.78 9.20 9.06 1.212 — 80.5 71.5 90.5 84.5 0.910 —PaYN SC-MP 10.47 7.79 8.79 7.86 1.055 12.8% 86.3 78.9 91.7 93.7 0.977 7.5% 
+
+6.32 PaYN SC-MP 10.77 8.03 8.90 8.09 1.082 — 85.8 78.2 91.3 92.9 0.970 —6 INT6 10.05 7.30 8.68 7.28 1.005 — 88.7 82.2 92.7 94.2 0.998 —Uniform SC 16.77 14.91 10.58 12.74 1.650 — 67.9 54.1 85.8 75.9 0.781 —PaYN SC-MP 11.19 8.28 9.08 8.58 1.123 31.2% 86.1 75.2 91.0 91.4 0.957 23.1% 4 INT4 3778 9.27 11.33 9.55 5.373 — 22.7 69.6 74.6 90.2 0.638 —
+
+b labels a nominal stream length L = 2 b. The integer mask is h = 20% . Bit labels give the target cost of the mixed-precision algorithm. ARC accuracy is the percentage of correct answer-letter predictions over all 1,172 test questions for every row, using one forward pass per question and the frozen configuration of the corresponding PPL cell. 0.4 0.6 0.8 1.0 1.0 1.1 1.2 1.3 
+
+> 376.16 1.46
+> 17.9 ×
+> 1.38 ×
+
+4B    
+
+> 0.4 0.6 0.8 1.0
+> 1.72
+> 17.8 ×
+> 1.38 ×
+
+Llama-8B    
+
+> 0.4 0.6 0.8 1.0
+> 18.3 ×
+> 1.39 ×
+
+14B    
+
+> 0.4 0.6 0.8 1.0
+> 1.63
+> 16.6 ×
+> 1.25 ×
+
+30B    
+
+> 0.4 0.6 0.8 1.0
+> 1.32 ×
+> 12.2 ×
+
+ViT-L/14                          
+
+> 0.25 0.50 0.75 1.00 1.0 1.1 1.2 1.3
+> 376.16 1.46
+> 1.1k ×
+> 1.14 ×
+> 1.13 ×
+> 2.91 ×
+> 0.25 0.50 0.75 1.00
+> 1.72
+> 1.1k ×
+> 1.16 ×
+> 2.89 ×
+> 1.15 ×
+> 0.25 0.50 0.75 1.00
+> 1.2k ×
+> 1.19 ×
+> 1.18 ×
+> 2.92 ×
+> 0.25 0.50 0.75 1.00
+> 1.63
+> 971 ×
+> 2.42 ×
+> 0.25 0.50 0.75 1.00
+> 2.79 ×
+> 533 ×
+> 0.5 1.0 1.0 1.1 1.2 1.3
+> 1.46 376.16
+> 71k ×
+> 1.76 ×
+> 1.75 ×
+> 6.14 ×
+> 0.5 1.0
+> 1.72
+> 70k ×
+> 1.84 ×
+> 6.05 ×
+> 1.79 ×
+> 0.5 1.0
+> 75k ×
+> 1.91 ×
+> 1.88 ×
+> 6.14 ×
+> 0.5 1.0
+> 1.63
+> 57k ×
+> 1.48 ×
+> 4.68 ×
+> 1.44 ×
+> 0.5 1.0
+> 5.90 ×
+> 23k ×
+> Quality degradation ( ×FP16) Energy  EDP  ED 2P
+> Left to right: 6, 6.32, 6.58, 7, 7.58 bits W4A4, W6A6, W7A7, INT8 6, 6.58, 7, 7.58 bits ViT-L/14: 6, 6.58, 7 bits uSystolic SC Binary Parallel INT4+INT8 per-group INT4+INT8 per-layer BitMoD fp W4A16 BitMoD int W4A8 PaYN SC uniform PaYN SC MP Pareto frontier
+
+Fig. 12. WikiText-2 and ImageNet-1k quality–cost trade-offs for 4B, Llama-8B, 14B, 30B, and ViT-L/14. Quality is normalized to FP16 (perplexity for LLM, or top-1 accuracy for ViT), and on-chip energy (top), EDP (middle), and ED 2P (bottom) are normalized to each model’s binary-parallel INT8 array. Binary-parallel baselines include INT4, INT6, INT7, INT8 and INT4+INT8 mixed precision, synthesized from RTL. INT4+INT8 per-group restricts PaYN’s 6.58-bit per-group allocation to INT4 and INT8 at equal compute, and per-layer assigns one width per layer, INT8 to the most sensitive layers, at the same average bit width. uSystolic [60] is the state-of-the-art SC systolic array, and we run PaYN’s 7.58-bit mixed-precision allocation on it (7 bits on ViT). On the language models, PaYN runs its integer-mask operators as W6A6, encodes its SC operands in 7-bit sign-magnitude, and restricts stream lengths to multiples of 16. The key below the panels identifies every operating point: within a family, cost grows with precision, so its points appear from left to right in the listed order, including points pinned to an edge (W nAn is the INT n array). Points beyond an axis limit are pinned to the edge and annotated. 
+
+C. Hardware Evaluation Methodology a) Accelerator baselines: We compare against two ver-sions of conventional bit parallel INT4/INT6/INT7/INT8 base-lines: a weight-stationary array and a dataflow-matched output-stationary array [7], [25] with the same accumulator organi-zation as PaYN. The INT4+INT8 mixed-precision accelerator (Hybrid INT4/8 in Table VI) is the output-stationary INT8 array with an added INT4 mode at twice the throughput, eval-uated with per-layer and per-group width assignments [65], [67], [68]. We also compare against uSystolic [60] and the integer (W4A8) and floating point (W4A16) BitMoD config-urations [8] at near-iso area. 
+
+b) Hardware characterization: We implement PaYN and all baselines in SystemVerilog. We synthesize components with Synopsys Design Compiler and place and route with Cadence Innovus in a TSMC 22 nm 7-track A7/SVT library at 0.80 V and 400 MHz. We then estimate power of the designs post-extraction with back-annotated workload-driven activity from gate-level simulations, using PrimeTime. Table VI shows the array specifications used in the evaluation. 11 TABLE III CLASS -CONDITIONAL DIT-XL/2 GENERATION ON IMAGE NET 256 ×256 ;
+
+> EVERY ARM
+
+, FP16 INCLUDED , SCORES THE SAME n=2000 INDICES .KID ×10 3 (↓) Recall ( ↑)Bits Uniform SC PaYN SC-MP Uniform SC PaYN SC-MP FP16 3.49 0.202 8 3.31 — 0.210 —7.58 3.41 3.12 0.211 0.198 7 3.05 2.89 0.208 0.222 6.58 2.95 3.44 0.218 0.236 6 8.48 7.17 0.254 0.254 5 161.26 — 0.105 —TABLE IV VISION -MODEL QUALITY (↑) ON A FIXED 10,000-IMAGE IMAGE NET -1 KVALIDATION SUBSET AND ON ALL 3,837 COCO-TO -VOC [11], [34] 
+
+> VALIDATION IMAGES
+
+.SC only With h=10% integer mask Bits INT Uniform SC-MP Uniform PaYN SC-MP 
+
+DINOv2 ViT-L/14 [42], ImageNet-1k top-1 accuracy (%) 
+
+8 85.96 85.57 — 85.77 —7 85.90 83.74 85.00 84.62 85.13 
+
+6.58 — 82.75 84.18 82.73 84.10 
+
+6 85.69 77.89 81.69 80.84 83.45 
+
+4 80.49 — — — —
+
+LR-ASPP–MobileNetV3-Large, COCO-to-VOC segmentation mIoU (%) 
+
+8 59.55 58.17 — 58.31 —
+
+7.58 — 57.26 58.65 58.21 58.43 
+
+7 59.01 53.60 57.35 54.23 57.18 
+
+6.58 — 46.36 56.58 47.64 56.75 
+
+6 56.46 13.79 49.04 33.17 51.35 
+
+c) System characterization: For workload-level energy, we use Timeloop [43] and Accelergy [61] to evaluate power and latency. Compute energy is looked up from the component characterization. Accelergy and CACTI [40] model the on-chip memories (a 1 MB global buffer and a 128 KB partial-sum buffer) and a 128 B/clock DRAM at 51.2 GB/s with LPDDR4-level 8 pJ/bit. Table VI lists the array configurations used in our workload evaluations. To show that the comparison reflects the architectures fairly rather than how well each one is mapped, Fig. 15 breaks every design’s latency into time spent at peak compute and the underutilization. Every design reaches 71–99% of its peak (30 of 40 bars at or above 85%), and no design is held back by memory bandwidth, so the energy and latency differences we report cannot be attributed to mapping artifacts. 
+
+d) DRAM bandwidth: All designs share one 51.2 GB/s DRAM interface. For an array of PaYN’s size this bandwidth is generous: it places PaYN’s roofline ridge at 128 OP/B, against 306–1,121 OP/B for current GPUs and TPUs, and in prefill no design is more than 2% faster with unlimited bandwidth (Fig. 13). The bandwidth therefore does not create PaYN’s advantage: against W6A6, PaYN at 6 bits takes 0.80– 0.89 × of the latency at 51.2 GB/s and 0.65–0.71 × of the on-chip energy at every bandwidth from 6.4 GB/s to unlimited. On bandwidth-limited systems, such as batch-one decode, where every weight is fetched for each generated token, latency is set by the bytes fetched, and PaYN reduces energy only. 
+
+TABLE V IRAS IM -XL/2 VIDEO PREDICTION , PNDM-50 [35]; EVERY ARM SCORES THE SAME n=10 BRIDGE EVALUATION TRAJECTORIES .PSNR ↑ SSIM [56] ↑ Latent L2 ↓
+
+Bits INT Unif. PaYN INT Unif. PaYN INT Unif. PaYN FP32 24.14 0.8127 0.2408 8 24.12 24.02 — 0.8122 0.8057 — 0.2407 0.2418 —7.58 — 23.83 24.21 — 0.8007 0.8074 — 0.2497 0.2335 
+
+7 24.10 23.48 — 0.8109 0.7910 — 0.2406 0.2503 —6.58 — 23.47 23.88 — 0.7857 0.7952 — 0.2492 0.2397 
+
+6.32 — 23.19 23.62 — 0.7765 0.7863 — 0.2597 0.2435 
+
+6 24.06 22.82 — 0.8041 0.7680 — 0.2413 0.2711 —6 13 26 51 ∞11.5 235    
+
+> Norm. latency  36× ↑
+> 4B
+> 6 13 26 51 ∞
+> 33× ↑
+> 8B
+> 6 13 26 51 ∞
+> 34× ↑
+> 14B
+> 6 13 26 51 ∞
+> 34× ↑
+> 30B
+> 6 13 26 51 ∞
+> 38× ↑
+> ViT
+> DRAM bandwidth (GB/s)
+> PaYN INT8 INT6 INT4 Hybrid INT4/8 BitMoD BitMoD INT uSystolic
+
+Fig. 13. Prefill latency against DRAM bandwidth, normalized per model to PaYN’s latency at the 51.2 GB/s used throughout (dashed line). PaYN is shown at its 6-bit budget. With unlimited bandwidth (dotted segment) no design is more than 2% faster. uSystolic is 33–38 × slower and is drawn off scale. 
+
+e) Repacking overhead: PaYN results include activation repacking (Section IV-G). Its staging buffers, modeled like the other on-chip memories, add 18.6 KiB (1.6% of on-chip memory). With the index reads, they add 0.26–0.56% of PaYN’s on-chip energy, and the index adds 1.0% to activation storage. 
+
+f) SC Integer Breakdown: Figure 14 shows the break-down between SC and INT operators within model traces. As stream lengths decrease, the portion of SC energy decreases, while INT operations take an increasing share of on-chip energy. PaYN results combine SC and INT layers to present a full model comparison against baselines. 
+
+g) Accuracy–efficiency trade-offs: Fig. 12 compares all four language models and ViT-L/14 in energy, EDP, and ED 2P. The lower-left region is the better trade-off, and dashed lines show the Pareto frontiers. On 14B at 6.58 bits, PaYN reaches 1.03 × of FP16 at 0.49 × of the binary-parallel INT8 baseline’s EDP. Llama-8B reaches 1.09 × of FP16 perplexity at 0.54 ×
+
+energy and 0.50 × EDP relative to its INT8 baseline. W6A6 holds FP16-level perplexity at 0.66–0.69 × of INT8 on-chip energy. Integer precision, however, moves in whole-bit steps, and W4A4 raises perplexity to at least 1.28 × of FP16. PaYN’s stream-length budgets fill this gap, and its 6- to 6.58-bit points lie on the energy and EDP frontiers of every model. At 6.58 bits it spends 19–24% less energy and 4–18% less EDP than W6A6 at 1.03–1.09 × of FP16, and at 6 bits it holds 1.06– 1.15 × of FP16 with about W4A4’s energy. At PaYN’s 6.58-bit compute, INT4+INT8 mixed precision reaches 1.01–1.05 ×
+
+of FP16 with per-group widths and 1.05–1.12 × with one width per layer, but PaYN spends 27–36% less energy than 12 TABLE VI ISO -AREA ARRAY -LEVEL COMPARISON .                                                            
+
+> Design mm 2Operating Points (mW GMAC/s) PaYN 1.241 T=128 T=64 T=32 T=16 INT8 (This work) 335 819 393 1638 498 3277 622 6554 681 1589 Native INT(3) 1.25– INT8 INT6 INT4 1.31 845 2048 693 2662 477 3072 Hybrid 1.295 INT8 INT4 INT4/8 905 2048 772 4096 BitMoD 1.234 i8 ×i8 i6 ×i8 i4 ×i8 i2 ×i8 INT-Only 684 1434 710 1911 737 2867 800 5734 BitMoD 1.269 i8 ×f16 i6 ×f16 f4 ×f16 524 461 544 614 545 922 uSystolic 1.221 T=128 T=64 T=32 T=16
+> 272 19.2 273 38.4 273 76.8 273 154 025 50 75 100
+> Share (%)
+> 32 48 64
+> 4B
+> 32 48 64
+> 8B
+> 32 48 64
+> 14B
+> 32 48 64
+> 30B
+> 32 48 64
+> ViT
+> Delay
+> 32 48 64
+> 4B
+> 32 48 64
+> 8B
+> 32 48 64
+> 14B
+> 32 48 64
+> 30B
+> 32 48 64
+> ViT
+> On-chip Energy
+> SC compute SC SRAM INT compute INT SRAM
+
+Fig. 14. Latency and energy breakdown of SC and INT operations across full model executions. 
+
+either. PaYN and W6A6 are both on the frontier, and neither dominates the other. At 6 and 6.32 bits, PaYN spends 25– 35% less energy and 22–48% less EDP than W6A6, for 4–14% higher perplexity. ED 2P counts delay twice, and PaYN’s delay grows with stream length. Its 6- and 6.32-bit points therefore stay on the ED 2P frontier of every language model, 20–59% below W6A6. W7A7 joins the frontier between W6A6 and INT8: it lowers W6A6’s perplexity by 0.5–0.8% for 17–20% more energy. Against W7A7, PaYN at 6 and 6.32 bits spends 37–44% less energy, 45–61% less EDP and 52–73% less ED 2P, for 4–15% higher perplexity. At iso-compute budget, per-group mixed precision beats uniform SC, so the saving comes from spending cycles where the reconstruction error is reducible, not from short streams alone. VI. C ONCLUSION 
+
+We propose PaYN, an algorithm–hardware co-design that uses SC to make arithmetic precision temporal: one datapath exposes 128 selectable stream lengths, and every computation group takes its own. A two-phase offline calibration allocates stream length per group under a compute budget and emits a compact threshold table from which inference selects each group’s length, with no retraining and no online search. The PaYN array, drawn from a design space we formalize and search, amortizes the stream-staging registers and per-stream accumulators that dominate prior SC designs and terminates each group’s stream at its selected length. On language models, PaYN improves perplexity over uniform SC at every matched target; holding perplexity within 1.10 × of FP16, it cuts stream compute by 60–74%. On 14B, at 1.03 × of FP16, it reaches a 2.0 × EDP reduction over a binary-parallel INT8 array. At 6.58 bits, it spends 19–24% less on-chip energy than a W6A6 integer array on all four language models, at 1.03–1.09 × of FP16 perplexity. 025 50 75 100           
+
+> Latency (%)
+> INT8 INT6 INT4 Hybrid INT4/8 uSystolic BitMoD BitMoD INT PaYN
+> 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT 4B 8B 14B 30B ViT
+> Utilization (% of peak) Shape padding Schedule Memory stall
+
+Fig. 15. Latency breakdown across arrays of the mappings generated across models and architectures. 
+
+REFERENCES [1] A. Alaghi and J. P. Hayes, “Exploiting correlation in stochastic circuit design,” in 2013 IEEE 31st International Conference on Computer Design (ICCD) . IEEE, 2013, pp. 39–46. [2] A. Alaghi and J. P. Hayes, “Survey of stochastic computing,” ACM Transactions on Embedded Computing Systems , vol. 12, no. 2s, pp. 92:1–92:19, 2013. [3] A. Alaghi and J. P. Hayes, “Fast and accurate computation using stochastic circuits,” in 2014 Design, Automation & Test in Europe Conference & Exhibition (DATE) . IEEE, 2014, pp. 1–4. [4] A. Alaghi, W. Qian, and J. P. Hayes, “The promise and challenge of stochastic computing,” IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems , vol. 37, no. 8, pp. 1515–1531, 2018. [5] M. Bi´ nkowski, D. J. Sutherland, M. Arbel, and A. Gretton, “Demystifying MMD GANs,” in International Conference on Learning Representations , 2018. [Online]. Available: https://openreview.net/ forum?id=r1lUOzWCW [6] L. Chen, Y. Meng, C. Tang, X. Ma, J. Jiang, X. Wang, Z. Wang, and W. Zhu, “Q-dit: Accurate post-training quantization for diffusion transformers,” 2024. [Online]. Available: https://arxiv.org/abs/2406. 17343 [7] Y.-H. Chen, T. Krishna, J. S. Emer, and V. Sze, “Eyeriss: An energy-efficient reconfigurable accelerator for deep convolutional neural net-works,” IEEE Journal of Solid-State Circuits , vol. 52, no. 1, pp. 127– 138, 2017. [8] Y. Chen, A. F. AbouElhamayed, X. Dai, Y. Wang, M. Andronic, G. A. Constantinides, and M. S. Abdelfattah, “Bitmod: Bit-serial mixture-of-datatype llm acceleration,” 2025. [Online]. Available: https://arxiv.org/abs/2411.11745 [9] T. Dettmers, M. Lewis, Y. Belkada, and L. Zettlemoyer, “Llm.int8(): 8-bit matrix multiplication for transformers at scale,” 2022. [Online]. Available: https://arxiv.org/abs/2208.07339 [10] Z. Dong, Z. Yao, D. Arfeen, A. Gholami, M. Mahoney, and K. Keutzer, “Hawq-v2: Hessian aware trace-weighted quantization of neural networks,” in Advances in Neural Information Processing Systems , H. Larochelle, M. Ranzato, R. Hadsell, M. Balcan, and H. Lin, Eds., vol. 33. Curran Associates, Inc., 2020, pp. 18 518– 18 529. [Online]. Available: https://proceedings.neurips.cc/paper files/ paper/2020/file/d77c703536718b95308130ff2e5cf9ee-Paper.pdf [11] M. Everingham, L. Van Gool, C. K. Williams, J. Winn, and A. Zisser-man, “The pascal visual object classes (voc) challenge,” International journal of computer vision , vol. 88, no. 2, pp. 303–338, 2010. [12] E. Frantar, S. Ashkboos, T. Hoefler, and D. Alistarh, “Gptq: Accurate post-training quantization for generative pre-trained transformers,” 2023. [Online]. Available: https://arxiv.org/abs/2210.17323 [13] B. R. Gaines, “Stochastic computing systems,” in Advances in Informa-tion Systems Science . Springer, 1969, pp. 37–172. [14] A. Grattafiori, A. Dubey, A. Jauhri, A. Pandey, A. Kadian, A. Al-Dahle, A. Letman, A. Mathur, A. Schelten, A. Vaughan et al. , “The llama 3 herd of models,” arXiv preprint arXiv:2407.21783 , 2024. [15] C. Guo, C. Zhang, J. Leng, Z. Liu, F. Yang, Y. Liu, M. Guo, and Y. Zhu, “ANT: Exploiting adaptive numerical data type for low-bit deep neural network quantization,” in Proceedings of the 55th IEEE/ACM International Symposium on Microarchitecture (MICRO) , 2022, pp. 1414–1433. [16] H. Guo, Y. Zhao, Z. Li, Y. Hao, C. Liu, X. Song, X. Li, Z. Du, R. Zhang, Q. Guo, T. Chen, and Z. Xu, “Cambricon-U: A systolic random incre-ment memory architecture for unary computing,” in Proceedings of the 56th Annual IEEE/ACM International Symposium on Microarchitecture (MICRO) , 2023, pp. 424–437. 
+
+13 [17] M. Heusel, H. Ramsauer, T. Unterthiner, B. Nessler, and S. Hochreiter, “Gans trained by a two time-scale update rule converge to a local nash equilibrium,” in Advances in Neural Information Processing Systems , I. Guyon, U. V. Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and R. Garnett, Eds., vol. 30. Curran Associates, Inc., 2017. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/2017/file/8a1d694707eb0fefe65871369074926d-Paper.pdf [18] J. Ho, A. Jain, and P. Abbeel, “Denoising diffusion probabilistic models,” in Advances in Neural Information Processing Systems ,H. Larochelle, M. Ranzato, R. Hadsell, M. Balcan, and H. Lin, Eds., vol. 33. Curran Associates, Inc., 2020, pp. 6840–6851. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2020/file/4c5bcfec8584af0d967f1ab10179ca4b-Paper.pdf [19] O. S. Hoffend and J. P. Hayes, “Runtime termination control in stochastic computing,” IEEE Transactions on Emerging Topics in Computing ,vol. 14, no. 1, pp. 69–79, 2026. [20] M. Horowitz, “1.1 computing’s energy problem (and what we can do about it),” in 2014 IEEE International Solid-State Circuits Conference Digest of Technical Papers (ISSCC) , 2014, pp. 10–14. [21] A. Howard, M. Sandler, B. Chen, W. Wang, L.-C. Chen, M. Tan, G. Chu, V. Vasudevan, Y. Zhu, R. Pang, H. Adam, and Q. Le, “Searching for mobilenetv3,” in 2019 IEEE/CVF International Conference on Computer Vision (ICCV) , 2019, pp. 1314–1324. [22] B. Jacob, S. Kligys, B. Chen, M. Zhu, M. Tang, A. Howard, H. Adam, and D. Kalenichenko, “Quantization and training of neural networks for efficient integer-arithmetic-only inference,” in Proceedings of the IEEE conference on computer vision and pattern recognition , 2018, pp. 2704– 2713. [23] H. Jin, K. Zhang, J. Yang, B. Lyu, Q. Ding, R. Gao, and N. Bleier, “Precision as you need: Stochastic computing is a dense adaptive quantizer,” arXiv preprint arXiv:2609.32922 , 2026. [24] S. Joe and F. Y. Kuo, “Constructing sobol sequences with better two-dimensional projections,” SIAM Journal on Scientific Computing , vol. 30, no. 5, pp. 2635–2654, 2008. [Online]. Available: https://doi.org/10.1137/070709359 [25] N. P. Jouppi, C. Young, N. Patil, D. Patterson et al. , “In-datacenter performance analysis of a tensor processing unit,” in Proceedings of the 44th Annual International Symposium on Computer Architecture (ISCA) ,2017, pp. 1–12. [26] P. Judd, J. Albericio, T. Hetherington, T. M. Aamodt, and A. Moshovos, “Stripes: Bit-serial deep neural network computing,” in Proceedings of the 49th Annual IEEE/ACM International Symposium on Microarchitec-ture (MICRO) , 2016, pp. 1–12. [27] D. Kalamkar, D. Mudigere, N. Mellempudi, D. Das, K. Banerjee, S. Avancha et al. , “A study of BFLOAT16 for deep learning training,” 
+
+arXiv preprint arXiv:1905.12322 , 2019. [28] K. Kim, J. Lee, and K. Choi, “Approximate de-randomizer for stochastic circuits,” in 2015 International SoC Design Conference (ISOCC) , 2015, pp. 123–124. [29] Y. Kim, D. Jo, H. Jeon, T. Kim, D. Ahn, H. Kim, and j.-j. kim, “Leveraging early-stage robustness in diffusion models for efficient and high-quality image synthesis,” in Advances in Neural Information Processing Systems , A. Oh, T. Naumann, A. Globerson, K. Saenko, M. Hardt, and S. Levine, Eds., vol. 36. Curran Associates, Inc., 2023, pp. 1229–1244. [Online]. Available: https://proceedings.neurips.cc/paper files/paper/ 2023/file/04261fce1705c4f02f062866717d592a-Paper-Conference.pdf [30] J. Lee, C. Kim, S. Kang, D. Shin, S. Kim, and H.-J. Yoo, “UNPU: A 50.6TOPS/W unified deep neural network accelerator with 1b-to-16b fully-variable weight bit-precision,” in IEEE International Solid-State Circuits Conference (ISSCC) , 2018, pp. 218–220. [31] C. E. Leiserson, N. C. Thompson, J. S. Emer, B. C. Kuszmaul, B. W. Lampson, D. Sanchez, and T. B. Schardl, “There’s plenty of room at the top: What will drive computer performance after moore’s law?” 
+
+Science , vol. 368, no. 6495, p. eaam9744, 2020. [Online]. Available: https://www.science.org/doi/abs/10.1126/science.aam9744 [32] Z. Li, H. Jin, K. Zhong, G. Luo, R. Wang, and W. Qian, “SCGen: A versatile generator framework for agile design of stochastic circuits,” in 
+
+2024 Design, Automation & Test in Europe Conference & Exhibition (DATE) , 2024, pp. 1–6. [33] J. Lin, J. Tang, H. Tang, S. Yang, W.-M. Chen, W.-C. Wang, G. Xiao, X. Dang, C. Gan, and S. Han, “Awq: Activation-aware weight quantization for on-device llm compression and acceleration,” in Proceedings of Machine Learning and Systems , P. Gibbons, G. Pekhimenko, and C. D. Sa, Eds., vol. 6, 2024, pp. 87–100. [Online]. Available: https://proceedings.mlsys.org/paper files/paper/ 2024/file/42a452cbafa9dd64e9ba4aa95cc1ef21-Paper-Conference.pdf [34] T.-Y. Lin, M. Maire, S. Belongie, J. Hays, P. Perona, D. Ramanan, P. Doll´ ar, and C. L. Zitnick, “Microsoft coco: Common objects in context,” in European conference on computer vision . Springer, 2014, pp. 740–755. [35] L. Liu, Y. Ren, Z. Lin, and Z. Zhao, “Pseudo numerical methods for diffusion models on manifolds,” in International Conference on Learning Representations , 2022. [Online]. Available: https: //openreview.net/forum?id=PlKWVd2yBkY [36] S. I. M., “The distribution of points in a cube and the approximate evaluation of integrals,” USSR Computational Mathematics and Mathematical Physics , vol. 7, pp. 86–112, 1967. [Online]. Available: https://cir.nii.ac.jp/crid/1571135650577277824 [37] S. Markidis, S. W. Der Chien, E. Laure, I. B. Peng, and J. S. Vetter, “NVIDIA tensor core programmability, performance & precision,” in 
+
+IEEE International Parallel and Distributed Processing Symposium Workshops (IPDPSW) , 2018, pp. 522–531. [38] S. Merity, C. Xiong, J. Bradbury, and R. Socher, “Pointer sentinel mixture models,” in International Conference on Learning Representations , 2017. [Online]. Available: https://openreview.net/ forum?id=Byj72udxe [39] S. K. Moore, “Does computing face a lean future?” https://spectrum. ieee.org/processor-efficiency-computing-lean-metric, Aug. 2025, iEEE Spectrum. Accessed: 2026-08-01. [40] N. Muralimanohar, R. Balasubramonian, and N. P. Jouppi, “Cacti 6.0: A tool to model large caches,” no. HPL-2009-85, 2009. [41] M. Nagel, M. Fournarakis, R. A. Amjad, Y. Bondarenko, M. van Baalen, and T. Blankevoort, “A white paper on neural network quantization,” 2021. [Online]. Available: https://arxiv.org/abs/2106.08295 [42] M. Oquab, T. Darcet, T. Moutakanni, H. Vo, M. Szafraniec, V. Khalidov, P. Fernandez, D. Haziza, F. Massa, A. El-Nouby, M. Assran, N. Ballas, W. Galuba, R. Howes, P.-Y. Huang, S.-W. Li, I. Misra, M. Rabbat, V. Sharma, G. Synnaeve, H. Xu, H. Jegou, J. Mairal, P. Labatut, A. Joulin, and P. Bojanowski, “Dinov2: Learning robust visual features without supervision,” 2024. [Online]. Available: https://arxiv.org/abs/2304.07193 [43] A. Parashar, P. Raina, Y. S. Shao, Y.-H. Chen, V. A. Ying, A. Mukkara, R. Venkatesan, B. Khailany, S. W. Keckler, and J. Emer, “Timeloop: A systematic approach to dnn accelerator evaluation,” in 2019 IEEE International Symposium on Performance Analysis of Systems and Software (ISPASS) , 2019, pp. 304–315. [44] E. Park, D. Kim, and S. Yoo, “Energy-efficient neural network acceler-ator based on outlier-aware low-precision computation,” in Proceedings of the 45th Annual International Symposium on Computer Architecture (ISCA) , 2018, pp. 688–698. [45] W. Peebles and S. Xie, “Scalable diffusion models with transformers,” in Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , October 2023, pp. 4195–4205. [46] A. Ren, Z. Li, C. Ding, Q. Qiu, Y. Wang, J. Li, X. Qian, and B. Yuan, “SC-DCNN: Highly-scalable deep convolutional neural network using stochastic computing,” in Proceedings of the Twenty-Second Interna-tional Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS) , 2017, pp. 405–418. [47] B. Rouhani, R. Zhao, V. Elango, R. Shafipour, M. Hall, M. Mesmakhosroshahi, A. More, L. Melnick, M. Golub, G. Varatkar, L. Shao, G. Kolhe, D. Melts, J. Klar, R. L’Heureux, M. Perry, D. Burger, E. Chung, Z. Deng, S. Naghshineh, J. Park, and M. Naumov, “With shared microexponents, a little shifting goes a long way,” 2023. [Online]. Available: https://arxiv.org/abs/2302.08007 [48] O. Russakovsky, J. Deng, H. Su, J. Krause, S. Satheesh, S. Ma, Z. Huang, A. Karpathy, A. Khosla, M. Bernstein et al. , “Imagenet large scale visual recognition challenge,” International journal of computer vision , vol. 115, no. 3, pp. 211–252, 2015. [49] S. Ryu, H. Kim, W. Yi, and J.-J. Kim, “BitBlade: Area and energy-efficient precision-scalable neural network accelerator with bitwise sum-mation,” in Proceedings of the 56th ACM/IEEE Design Automation Conference (DAC) , 2019, pp. 1–6. [50] H. Sharma, J. Park, N. Suda, L. Lai, B. Chau, V. Chandra, and H. Es-maeilzadeh, “Bit fusion: Bit-level dynamically composable architecture for accelerating deep neural networks,” in Proceedings of the 45th Annual International Symposium on Computer Architecture (ISCA) ,2018, pp. 764–775. 
+
+14 [51] H. Sim and J. Lee, “A new stochastic computing multiplier with application to deep convolutional neural networks,” in 2017 54th ACM/EDAC/IEEE Design Automation Conference (DAC) , 2017, pp. 1–6. [52] V. Sze, Y.-H. Chen, T.-J. Yang, and J. S. Emer, “Efficient processing of deep neural networks: A tutorial and survey,” Proceedings of the IEEE ,vol. 105, no. 12, pp. 2295–2329, 2017. [53] P. Tillet, H. T. Kung, and D. Cox, “Triton: an intermediate language and compiler for tiled neural network computations,” in Proceedings of the 3rd ACM SIGPLAN International Workshop on Machine Learning and Programming Languages , ser. MAPL 2019. New York, NY, USA: Association for Computing Machinery, 2019, p. 10–19. [Online]. Available: https://doi.org/10.1145/3315508.3329973 [54] H. R. Walke, K. Black, T. Z. Zhao, Q. Vuong, C. Zheng, P. Hansen-Estruch, A. W. He, V. Myers, M. J. Kim, M. Du, A. Lee, K. Fang, C. Finn, and S. Levine, “Bridgedata v2: A dataset for robot learning at scale,” in Proceedings of The 7th Conference on Robot Learning , ser. Proceedings of Machine Learning Research, J. Tan, M. Toussaint, and K. Darvish, Eds., vol. 229. PMLR, 06–09 Nov 2023, pp. 1723–1736. [Online]. Available: https://proceedings.mlr.press/v229/walke23a.html [55] K. Wang, Z. Liu, Y. Lin, J. Lin, and S. Han, “Haq: Hardware-aware automated quantization with mixed precision,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , 2019, pp. 8612–8620. [56] Z. Wang, A. Bovik, H. Sheikh, and E. Simoncelli, “Image quality assess-ment: from error visibility to structural similarity,” IEEE Transactions on Image Processing , vol. 13, no. 4, pp. 600–612, 2004. [57] Z. Wang, P. Reviriego, F. Niknia, Z. Gao, J. Conde, S. Liu, and F. Lom-bardi, “Energy-efficient stochastic computing (sc) neural networks for internet of things devices with layer-wise adjustable sequence length (asl),” IEEE Internet of Things Journal , 2025. [58] D. D. Weller, N. Bleier, M. Hefenbrock, J. Aghassi-Hagmann, M. Beigl, R. Kumar, and M. B. Tahoori, “Printed stochastic computing neural networks,” in 2021 Design, Automation & Test in Europe Conference & Exhibition (DATE) , 2021, pp. 914–919. [59] D. Wu, J. Li, R. Yin, Y. Kim, and J. San Miguel, “uGEMM: Unary computing architecture for GEMM applications,” in 2020 ACM/IEEE 47th Annual International Symposium on Computer Architecture (ISCA) ,2020, pp. 377–390. [60] D. Wu and J. San Miguel, “uSystolic: Byte-crawling unary systolic array,” in 2022 IEEE International Symposium on High-Performance Computer Architecture (HPCA) , 2022, pp. 12–24. [61] Y. N. Wu, J. S. Emer, and V. Sze, “Accelergy: An architecture-level energy estimation methodology for accelerator designs,” in 2019 IEEE/ACM International Conference on Computer-Aided Design (IC-CAD) . IEEE, 2019, pp. 1–8. [62] G. Xiao, J. Lin, M. Seznec, H. Wu, J. Demouth, and S. Han, “Smoothquant: Accurate and efficient post-training quantization for large language models,” in International conference on machine learning .PMLR, 2023, pp. 38 087–38 099. [63] T. Xie, Y. Hu, R. Wei, M. Li, Y. Wang, R. Wang, and R. Huang, “Ascend: Accurate yet efficient end-to-end stochastic computing acceleration of vision transformer,” 2024. [Online]. Available: https://arxiv.org/abs/2402.12820 [64] A. Yang, A. Li, B. Yang, B. Zhang, B. Hui, B. Zheng, B. Yu, C. Gao, C. Huang, C. Lv, C. Zheng, D. Liu, F. Zhou, F. Huang, F. Hu, H. Ge, H. Wei, H. Lin, J. Tang, J. Yang, J. Tu, J. Zhang, J. Yang, J. Yang, J. Zhou, J. Zhou, J. Lin, K. Dang, K. Bao, K. Yang, L. Yu, L. Deng, M. Li, M. Xue, M. Li, P. Zhang, P. Wang, Q. Zhu, R. Men, R. Gao, S. Liu, S. Luo, T. Li, T. Tang, W. Yin, X. Ren, X. Wang, X. Zhang, X. Ren, Y. Fan, Y. Su, Y. Zhang, Y. Zhang, Y. Wan, Y. Liu, Z. Wang, Z. Cui, Z. Zhang, Z. Zhou, and Z. Qiu, “Qwen3 technical report,” 2025. [Online]. Available: https://arxiv.org/abs/2505.09388 [65] Z. Yao, Z. Dong, Z. Zheng, A. Gholami, J. Yu, E. Tan, L. Wang, Q. Huang, Y. Wang, M. Mahoney et al. , “Hawq-v3: Dyadic neural network quantization,” in International conference on machine learning .PMLR, 2021, pp. 11 875–11 886. [66] Y. Zhao, C.-Y. Lin, K. Zhu, Z. Ye, L. Chen, S. Zheng, L. Ceze, A. Krishnamurthy, T. Chen, and B. Kasikci, “Atom: Low-bit quantization for efficient and accurate llm serving,” 2024. [Online]. Available: https://arxiv.org/abs/2310.19102 [67] Y. Zhao, C.-Y. Lin, K. Zhu, Z. Ye, L. Chen, S. Zheng, L. Ceze, A. Krishnamurthy, T. Chen, and B. Kasikci, “Atom: Low-bit quantization for efficient and accurate llm serving,” Proceedings of Machine Learning and Systems , vol. 6, pp. 196–209, 2024. [68] Z. Zheng, X. Song, and C. Liu, “Mixllm: Llm quantization with global mixed-precision between output-features and highly-efficient system design,” Proceedings of Machine Learning and Systems , vol. 8, pp. 1771–1785, 2026. [69] K. Zhong, Z. Li, H. Jin, and W. Qian, “Exploiting uniform spatial distribution to design efficient random number source for stochastic computing,” in Proceedings of the 41st IEEE/ACM International Conference on Computer-Aided Design , ser. ICCAD ’22. New York, NY, USA: Association for Computing Machinery, 2022. [Online]. Available: https://doi.org/10.1145/3508352.3549396 [70] G. Zhou, H. Pan, Y. Lecun, and L. Pinto, “DINO-WM: World models on pre-trained visual features enable zero-shot planning,” in Proceedings of the 42nd International Conference on Machine Learning , ser. Proceedings of Machine Learning Research, A. Singh, M. Fazel, D. Hsu, S. Lacoste-Julien, F. Berkenkamp, T. Maharaj, K. Wagstaff, and J. Zhu, Eds., vol. 267. PMLR, 13–19 Jul 2025, pp. 79 115–79 135. [Online]. Available: https://proceedings.mlr.press/v267/zhou25t.html [71] F. Zhu, H. Wu, S. Guo, Y. Liu, C. Cheang, and T. Kong, “IRASim: Learning interactive real-robot action simulators,” 2024. [Online]. Available: https://arxiv.org/abs/2406.14540 
+
+AI U SE 
+
+AI tools supported the software development for this work. We also used them to polish the paper’s wording and presen-tation. We did not use AI to generate ideas, figures or results. 15

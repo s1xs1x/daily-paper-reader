@@ -1,0 +1,650 @@
+Title: One Model, Every Size: Training-Free Compression with Weight Tiles as Random Points
+
+URL Source: https://arxiv.org/pdf/2612.10995v1
+
+Published Time: Tue, 08 Dec 2026 06:02:28 GMT
+
+Number of Pages: 22
+
+Markdown Content:
+# One Model, Every Size: Training-Free Compression with Weight Tiles as Random Points 
+
+Haoyi Yang 1 Simon Kohaut 1 Devendra Singh Dhami 2 Kristian Kersting 1
+
+# Abstract 
+
+Foundation models are released in only a few sizes per family, while deployment budgets vary continuously. We show that a single pretrained model can be compressed without any training to a continuum of sizes whose quality tracks the natively trained models of its family. TileWeaver cuts every linear layer into small weight tiles, keeps the most important ones and replaces each remaining tile with a pointer to its nearest neigh-bour in a large pool of candidates. The method rests on one observation: trained weight tiles be-have like independent Gaussian points, so the replacement error depends only on the number of candidates. A sufficiently large pool of can-didate tiles therefore makes every replacement cheap, and the fraction of kept tiles sets the model size continuously. The pool can be the kept tiles themselves or be generated from a seed; the gen-erated pool is at least as good in perplexity, stores nothing, and lets one stored model serve every size. Across diverse model families, scales and ar-chitectures, varying the target size traces smooth curves over a wide range of sizes. At equal mem-ory, the compressed models come close to or ex-ceed the smaller natively trained models of the family and outperform training-free structured compression methods by a wide margin. With dedicated GPU kernels, they can be executed effi-ciently from the compact format. 
+
+# 1. Introduction 
+
+Model families ship only a few sizes (Qwen Team, 2025; Team OLMo et al., 2025; Jiang et al., 2023; Llama Team, 2024; Gemma Team, 2025), while deployment budgets vary continuously and a fine-tuned model usually exists in a single size. Obtaining other sizes today requires training, either pruning followed by distillation (Xia et al., 2024; 
+
+> 1
+
+AIML, TU Darmstadt, Germany 2TU Eindhoven, Netherlands. Correspondence to: Haoyi Yang <haoyi.yang@tu-darmstadt.de >.
+
+Preprint. December 8, 2026. 20 50 100 50 60 70 80      
+
+> Zero-shot avg. (%)
+> 4B 8B 14B
+> Qwen3
+> 20 50 100
+> Size relative to the largest model of the family (%)
+> 7B 13B
+> OLMo-2
+> 20 50 100
+> 7B
+> Mistral
+> TileWeaver (largest model) TileWeaver (second-largest) Natively trained Best baseline
+
+Figure 1. One pretrained model, compressed without training to any size: TileWeaver tracks the natively trained models of the family (diamonds), while the best training-free baseline (grey) falls off quickly. Sizes relative to the largest model of the family; full results in Figure 5. 
+
+Muralidharan et al., 2024) or architectures trained to be sliced (Devvrit et al., 2024; Cai et al., 2024). Training-free structured compression avoids this cost but falls far behind natively trained models of the same size (Jaiswal et al., 2024; Ashkboos et al., 2024). We show that training-free compression can instead track the natively trained models of a family over a continuous range of sizes. We build on tile reuse, introduced in T-ReX (Yang et al., 2026), which partitions weights into small tiles, keeps a subset and replaces the remaining tiles with pointers to the kept ones. The key observation is that small weight tiles behave like independent Gaussian vectors, so the distance to the nearest of K candidates falls as K−1/d for tiles of 
+
+d weights, wherever the candidates come from (Figure 3). Every replaced tile should therefore search for a similar tile among as many candidates as possible, since the more densely the candidates cover the space, the more accurate the replacement. Replacements then stay cheap at any ratio, and the share of kept tiles sets the model size continuously. TileWeaver ranks the tiles within each row of every linear layer by importance, keeps the most important ones and points each remaining tile to its nearest kept tile or to the zero tile (Figure 2). A bitmap marks the kept tiles, and dedicated GPU kernels execute the model directly from this format. Nothing is trained, rotated or refitted. 1arXiv:2612.10995v1 [cs.LG] 7 Dec 2026 One Model, Every Size 
+
+On Qwen3, OLMo-2 and Mistral, compressing across sizes yields smooth curves (Figures 1 and 5). Down to about a quarter of the original size, the compressed model comes close to or exceeds every smaller natively trained model of the family that we test (Table 2). At equal memory, TileWeaver beats training-free structured pruning and low-rank methods by a large margin (Table 1), and it still retains most of the original model’s performance at 80% compres-sion, far beyond the point where pruning collapses. The same recipe carries over unchanged to mixture-of-experts (MoE), vision-language, diffusion and image-generation models (Table 4). Our contributions are: • Geometry. Small weight tiles behave like i.i.d. Gaus-sian points, so the replacement error depends only on the number of candidates (Section 3.1). • TileWeaver. A whole-model pool of candidates with a bitmap index, formed by the kept tiles or generated from a seed; the kept share sets the size continuously (Section 3.2). • One stored model for every size. A pool generated from a hash of the index does not depend on which tiles are kept, so one stored artifact yields every size without a new search; it also helps at high compression and removes random reads from decoding (Section 3.3); with it, 70B-scale models compressed onto one GPU decode faster than the originals on two. • One model, every size. Without training, compressed models track the natively trained models of three language-model families down to about a quarter of the original size, and the method carries over to vision-language, diffusion and image-generation models (Sec-tion 4). 
+
+# 2. Related Work 
+
+Models of many sizes. Elastic architectures train one net-work whose sub-networks serve several sizes, as Once-for-All does for convolutional networks (Cai et al., 2020): Mat-Former nests feed-forward blocks (Devvrit et al., 2024), and Flextron adds routing over nested widths (Cai et al., 2024). All of them need to be trained for it, and their sub-networks are smaller in computation as well as in memory; TileWeaver trains nothing and compresses an existing model, saving memory but not computation. Minitron (Muralid-haran et al., 2024) and Sheared LLaMA (Xia et al., 2024) derive smaller models from a pretrained one by structured pruning followed by distillation or continued pre-training on billions of tokens. Any-Precision LLM, Matryoshka Quan-tization and BitStack serve several sizes from one stored model through nested bit-widths or residual blocks of quan-tized weights (Park et al., 2024; Nair et al., 2025; Wang et al., 2025b). TileWeaver uses no training and no data be-yond a small calibration set, and it applies to any pretrained or fine-tuned model as released. 
+
+Training-free structured compression. Layer and block removal (ShortGPT, SLEB, BlockPruner; Men et al., 2025; Song et al., 2024; Zhong et al., 2025), width pruning (LLM-Pruner without its recovery stage, SliceGPT; Ma et al., 2023; Ashkboos et al., 2024) and low-rank or shared-basis factor-ization (SVD-LLM, Basis Sharing, ROCKET; Wang et al., 2025c;a; Ali et al., 2026) shrink a model without retraining, but at the same size they fall clearly behind the natively trained models of the family; ROCKET, for instance, com-presses Qwen3-14B to the size of Qwen3-8B at an average accuracy of 63.6 against 70.5 for the natively trained 8B model in its evaluation (Ali et al., 2026). Unstructured prun-ing (Frantar & Alistarh, 2023; Sun et al., 2024) can rival a smaller natively trained model when only non-zero weights are counted (Sun et al., 2024), but evaluations on knowledge-intensive tasks favour the smaller natively trained model (Jaiswal et al., 2024), and storing the sparsity pattern adds about one bit per weight. All our comparisons count every stored byte. 
+
+Weight sharing and vector quantization. Sharing weights across positions is an old idea, from hashed weights (Chen et al., 2015) to clustered codebooks (Han et al., 2016). At the level of whole layers, looped and recursive transform-ers reuse one block across depth (Dehghani et al., 2019; Lan et al., 2020; Giannou et al., 2023), and relaxed re-cursive transformers convert a pretrained LLM into such a model by uptraining with layer-wise LoRA (Bae et al., 2025). TileWeaver shares weights at the much finer gran-ularity of small tiles and needs no training. For LLMs, vector quantizers such as AQLM and QuIP# (Egiazarian et al., 2024; Tseng et al., 2024a) encode groups of 8 weights with learned or lattice codebooks at 2–4 bits per weight, which is orthogonal to our goal of reducing the number of distinct full-precision tiles; TileWeaver keeps every stored weight in 16 bits. Generating weights instead of reading them has precedents in the computed codes of QTIP (Tseng et al., 2024b) and the pseudo-random blocks of SeedLM (Shafipour et al., 2025). T-ReX (Yang et al., 2026) intro-duced tile reuse with pointers into a local group of tiles chosen by a joint greedy search. TileWeaver replaces the local group with a whole-model pool, which the random-point geometry of Section 3.1 identifies as the key lever, and replaces the joint search with a decoupled selection and an approximate nearest-neighbour search (Johnson et al., 2021). 2One Model, Every Size Original model  
+
+> layer 1 layer 2 layer L
+
+One pool of candidates Compressed model     
+
+> 16-bit tile rearranged copy generated from a seed pointer replaced tile and its nearest neighbour
+
+Figure 2. TileWeaver. Every linear layer is cut into small tiles ( 4 × 4 weights) and the most important tiles are kept. The kept tiles of all layers form one pool of candidates, which can be enlarged with rearranged copies of kept tiles or with candidates generated from a seed (Section 3.3). Each replaced tile is a point in the same space and is stored as a pointer to its nearest candidate (dotted circles: distance to the nearest neighbour; small squares: pointers, which take the place of the replaced tiles in the compressed model). The share of kept tiles sets the model size. Tile values are illustrative. 
+
+# 3. Method 
+
+3.1. A Random-Point Model of Tile Reuse Setup. Modern foundation models are built from trans-former blocks whose parameters lie almost entirely in linear layers, each computing y = W x with a weight matrix 
+
+W ∈ Rdout ×din . Since a matrix product decomposes into products of sub-blocks, W x can be computed as a sum of small tile–vector products, and each tile only needs to be referenced where it is used. Each such W is thus viewed as a grid of tiles of h × w entries, Tp ∈ Rd with d = hw ,where p indexes positions across all linear layers. Every linear layer can thus be written as a pool of tiles together with an index that tells each position which tile of the pool to use; an uncompressed layer is the case in which every position has a tile of its own. Compression comes from reuse within this pool: a compressed model keeps a set R
+
+of positions and replaces every other position by a pointer 
+
+π(p) ∈ C (p) ∪ { ∅} into a pool C(p) ⊆ R of kept tiles, or to the zero tile ∅, and uses ˆTp = Tπ(p). The kept tiles are thus both part of the model and its pool of candidates. 
+
+Compression. Compression has two parts: selection ,which positions to replace, and filling , where each pointer goes. Below, we derive the replacement error, analyse both steps, and then quantify the resulting storage cost. For a replaced tile in column block j, with ∆p = Tp − ˆTp as an h × w matrix and input xj ∈ Rw, the expected squared output error is 
+
+εp = E ∆p xj 
+
+> 2
+
+= tr  ∆p Σj ∆⊤
+
+> p
+
+, (1) with Σj = E [xj x⊤ 
+
+> j
+
+].
+
+Selection. Replacing Σj in Equation (1) by its trace ej =tr(Σ j ), the input energy of the column block, the cost of replacing tile p by a candidate q is scored as 
+
+s(p → q) = ∥Tp − Tq ∥2 ej = ρ2
+
+> pq
+
+|{z} 
+
+> neighbour
+
+· ∥ Tp∥2 ej
+
+| {z }
+
+> importance
+
+. (2) The first factor measures how close the best candidate is, the second how much the tile matters. Under Theorem 3.1 below, the first factor is nearly the same for every tile, 
+
+ρ ≈ κdK−1/d , so the cost is decided by importance alone. We therefore select the least important positions for replace-ment, the same fraction in every tile row (Algorithm 1), and then fill each with its nearest candidate. 
+
+Filling. Filling gives each replaced tile its nearest kept tile, or the zero tile if that is closer. We measure it by the relative replacement error ρp = ∥Tp − ˆTp∥/∥Tp∥; ρp = 1 is as bad as zeroing the tile. 
+
+Assumption 3.1. Within a pool, tiles are i.i.d. draws from an isotropic Gaussian N (0 , σ 2Id).Two measurements on Qwen3-8B support this. Shuffling the entries of a matrix, globally, within rows or within columns, leaves the median relative nearest-neighbour dis-tance ρ essentially unchanged in all 35 matrices tested (|∆ρ| < 0.005 ), and the measured distances coincide with those of a Gaussian pool of the same size (Figure 3). The same law holds across Qwen3 models from 0.6B to 32B and in a mixture-of-experts model (Section C). 
+
+Proposition 3.2. Let t, c 1, . . . , c K be i.i.d. N (0 , σ 2Id) and 
+
+ρK = min k ∥t − ck∥/∥t∥. In the high-resolution limit, the median of ρK is κd K−1/d , with κd depending only on d.Proof sketch. A single candidate falls within relative dis-tance ρ of t with probability P (ρ) ≈ Cd ρd; the minimum 3One Model, Every Size 10 15 20 25 30 log 2 candidates N (= index bits) 0.3 0.4 0.5 0.6 0.7 rel. replacement error  
+
+> Gaussian codebook
+> N1/16
+> local group (prior work) window same type, all layers whole model 8 × larger window window + 8 rotations/reflections window + 48 rearrangements
+
+Figure 3. Relative replacement error of Qwen3-8B tiles ( 4 × 4, ran-dom targets) against the number of candidates N . Circles widen the scope of the pool (a local group, a window, all layers of one projection type with one point per type, the whole model); dia-monds add transformed copies of the tiles of a window; the triangle is a window enlarged 8×, which coincides with the window under the 8 rotations and reflections of a tile. Grey: a Gaussian pool of the same size; dotted: N −1/16 .
+
+over K candidates exceeds ρ with probability (1 − P (ρ)) K ,whose median satisfies K C d ρd ≈ ln 2 . The full proof is in Section A. A pointer into K candidates needs b ≈ log 2 K bits, so the pointer width determines the size of the candidate pool. For 
+
+d = 16 , each extra bit doubles the pool and multiplies the distance by 2−1/16 ≈ 0.958 . Two consequences follow. First, only the number of candidates matters, not where they come from: widening the pool from a local group to the whole model, or adding rotated, reflected or rearranged copies of tiles, all fall on the Gaussian curve (Figure 3). Second, a random pool is close to optimal: the Gaussian distances lie about 13% above the rate–distortion bound 
+
+2−b/ 16 . The kept tiles thus form a pool of candidates that is close to the best possible one and costs nothing to store. 
+
+Size. A pointer into K kept tiles costs b = ⌈log 2(K + 1) ⌉
+
+bits. One flag bit per position marks it as kept or replaced, and a running count every 256 positions (0.125 bits per position) locates each tile in O(1) ; pointers are stored only for replaced positions. With a replaced fraction r, a tiled layer shrinks to the fraction of its 16-bit size 
+
+β(r, b ) = (1 − r) + r b + 1 .125 16 d , (3) where the first term is the kept tiles and the second the point-ers and index relative to the 16 d bits of an uncompressed tile. For 4 × 4 tiles and 30-bit pointers, replacing half of the tiles leaves about 56% of the layer. Embedding and output layers are kept in full and counted, so all ratios refer to the 
+
+Algorithm 1 TileWeaver. 
+
+Require: tiles {Tp}, calibration data, target size S
+
+1: ej ← tr(Σ j ) on the calibration data, for all j
+
+2: Ip ← ∥ Tp∥2 ej(p) for all p
+
+3: (r, b ) ← solve Equation (3) for size S
+
+4: R ← all tiles except the fraction r with lowest Ip in each tile row 
+
+5: C ← { Tq : q ∈ R} {or the generated pool (Section 3.3) }
+
+6: π(p) ← arg min c ∈ C∪{ ∅} ∥Tp − c∥ for all p / ∈ R 
+
+7: return bitmap of R, {Tq : q ∈ R} , π
+
+total memory of the model. 
+
+3.2. TileWeaver A whole-model pool. Since only the number of candidates matters, every replaced tile may point to any kept tile of any linear layer, or to a candidate generated from a seed (Section 3.3); for Qwen3-32B the pool holds up to 1.2 ×
+
+10 9 tiles. A pointer bit that doubles the pool lowers every squared error by 2−1/8 and costs only about 0.2% more replaced tiles at a fixed budget, so the largest pool pays off (Section B). The zero tile ∅ is included in every pool, so a replaced tile is never further from the original than if it were pruned. 
+
+Tile size. The tile size trades three effects. Larger tiles find no close partner, and reuse degenerates into pruning. Smaller tiles keep a large share of their storage in the pointer, so the pointers rather than the kept tiles dominate the stor-age and small sizes are out of reach. And sixteen 16-bit weights fill one 32-byte sector, the smallest unit a GPU reads. Sixteen weights balance the three (Section 4.6); the shape hardly matters (Section 4.6), and unless stated otherwise, all results use 4 × 4 tiles. 
+
+Planning. Algorithm 1 compresses a model in one pass without changing any weight. Since r is continuous, so is the size, down to about 12% of the linear layers, where every tile is a pointer. The search can be exact or use an inverted-file index (Johnson et al., 2021); both give nearly identical models (Section G). 
+
+3.3. A Generated Pool 
+
+If kept tiles are just random points, the pool need not be made of kept tiles. Pools from another model of the family, from another family, or from a Gaussian serve equally well: at the same pool size, the median direction error of Qwen3-8B tiles changes by less than 0.5% whether the candidates are its own tiles, tiles of Qwen3-14B or OLMo-2-7B, or Gaussian samples. TileWeaver can therefore use a pool gen-4One Model, Every Size 
+
+erated from the index: candidate i ∈ [0 , 230 ) of layer l is 
+
+σl g(i), where σl is the root-mean-square weight of the layer and g hashes i into 16 bytes, each mapped through a table of 256 Gaussian quantiles; index 0 is the zero tile. The gen-erated pool does not shrink as more tiles are replaced, stores nothing model-specific, and is decoded with a few integer instructions instead of a random memory read (Section 5). The price is a 30-bit pointer at every ratio. We recommend the generated pool; the kept-tile pool is the most direct form of the method and needs no generator. 
+
+# 4. Experiments 
+
+4.1. Setup Models. We evaluate the post-trained Qwen3 models from 0.6B to 32B (Qwen Team, 2025), OLMo-2 at 1B, 7B, 13B and 32B (Team OLMo et al., 2025), and Mistral-7B-v0.3 (Jiang et al., 2023) together with Mistral-Small-24B-Base-2501 (Mistral AI, 2025). OLMo-2 sizes are trained inde-pendently rather than distilled from a larger sibling, which makes them the cleanest reference for a compressed large model. Beyond dense language models, we compress a MoE model, a vision-language model, two diffusion lan-guage models and a text-to-image transformer (Section 4.5). Unless stated otherwise, results use the kept-tile pool; the generated pool is at least as good in perplexity at every point we tested (Section 4.4), so these results are conservative. 
+
+Storage. Sizes count everything stored in 16-bit precision: kept tiles, flags, counts and pointers, and the embedding, output and normalization layers. All methods are compared at equal total storage. 
+
+TileWeaver. We use 4 × 4 tiles, a single whole-model pool and the bitmap index of Equation (3), and compute importance on 128 C4 sequences of 2048 tokens (Raffel et al., 2020). The largest model of each family is swept in 5% steps from 10% to 80%, the second-largest in 10% steps up to 70%; we add one point at the exact size of each smaller natively trained model in range. 
+
+Baselines. We compare against LLM-Pruner without re-covery fine-tuning (Ma et al., 2023), SliceGPT (Ashkboos et al., 2024) and BlockPruner (Zhong et al., 2025), and the low-rank method SVD-LLM without its parameter update (Wang et al., 2025c), run with official code and default set-tings, and against T-ReX (Yang et al., 2026). All methods use the same calibration data and evaluation and are run on Qwen3-8B/14B/32B, OLMo-2-32B and Mistral-Small-24B. Architecture adaptations are listed in Section H. 
+
+Evaluation. For language models, we report WikiText-2 perplexity (Merity et al., 2017) on non-overlapping 2048-token windows, and zero-shot accuracy on ARC-Challenge, ARC-Easy (Clark et al., 2018), HellaSwag (Zellers et al., 2019), PIQA (Bisk et al., 2020) and WinoGrande (Sak-aguchi et al., 2021), computed with the LM Evaluation Har-ness (Gao et al., 2024) (normalized accuracy where avail-able; “Avg.” is the mean). Diffusion language models are evaluated on ARC-Challenge, ARC-Easy, PIQA and Wino-Grande with the official Monte-Carlo likelihood evaluation of each model (128 samples), with importance computed on masked inputs. For vision-language models, we report MMMU, MMBench, TextVQA, ChartQA, POPE and OCR-Bench (Yue et al., 2024; Liu et al., 2024a; Singh et al., 2019; Masry et al., 2022; Li et al., 2023; Liu et al., 2024b) with greedy decoding in lmms-eval (Zhang et al., 2025). For image generation, we report ImageReward (Xu et al., 2023) and CLIP score (Hessel et al., 2021) on MJHQ-1K prompts at 1024 2 (Li et al., 2024), and LPIPS to the output of the original model. All runs use NVIDIA A100-80GB GPUs. 
+
+4.2. One Model, Every Size Continuous sizes. The curves of Figures 1 and 5 are smooth: up to 70%, no 5% step costs more than 2.2 points of accuracy on Qwen3-32B and 1.0 on OLMo-2-32B and Mistral-Small-24B, and perplexity rises at every step. At half the size, the three largest models keep 97.6–98.9% of their original accuracy. 
+
+Comparison with natively trained models. In all six size-matched pairs of Table 2, the compressed model is within 1.6 points of the natively trained model, at up to 77% compression: OLMo-2-32B at the size of OLMo-2-7B reaches 74.47 against 75.36, and Qwen3-32B at the size of Qwen3-8B 70.85 against 71.64. Perplexity is slightly better than that of the natively trained models on Qwen3 and 8% worse on OLMo-2. On MMLU, which tests knowledge, the compressed model is never more than 0.1 points behind and up to 7.9 points ahead, as the larger source keeps much of what it knows: OLMo-2-32B at the size of OLMo-2-7B reaches 68.10 against 62.80. Between the natively trained models, the curves provide sizes the family does not offer. 
+
+Limits of compression. Beyond about 75% the curves bend down: Mistral-Small-24B drops from 74.4 at 70% to 66.2 at 80%, while Qwen3-32B and OLMo-2-32B still hold 70.8 and 73.6. The smallest models of a family are thus out of reach from a source more than about four times larger: Qwen3-8B compressed to 4.94 GB reaches 58.89 against 61.11 for Qwen3-1.7B at 3.44 GB, and OLMo-2-7B needs 4.38 GB to match OLMo-2-1B at 2.97 GB. Nor is the largest source always best: at 13–27 GB, Qwen3-14B compresses 0.4–3.0 points better than Qwen3-32B, while on OLMo-2 the 32B source wins in accuracy but loses 7–9% in perplexity. 5One Model, Every Size 
+
+Table 1. Training-free compression at 20%, 30% and 50% of the total storage. Acc.: average zero-shot accuracy over five tasks; PPL: WikiText-2 perplexity; best per row in bold; grey: change in accuracy and ratio of perplexity relative to the original model. All methods are compared at the same total storage, including the index of T-ReX and TileWeaver (realized ratios within 1.3 points of the target); per-task results and exact sizes are in Table 13. n/a: SliceGPT relies on pre-norm residual blocks and does not apply to the post-norm OLMo-2. LLM-Pruner SliceGPT BlockPruner SVD-LLM COMPOT T-ReX TileWeaver Budget Acc. ↑ PPL ↓ Acc. ↑ PPL ↓ Acc. ↑ PPL ↓ Acc. ↑ PPL ↓ Acc. ↑ PPL ↓ Acc. ↑ PPL ↓ Acc. ↑ PPL ↓
+
+Qwen3-8B (original: accuracy 71.64, perplexity 9.72) 20% 56.02 17.26 57.50 33.06 55.97 28.64 60.12 27.78 67.82 13.14 62.20 14.35 71.09 10.09              
+
+> −15.6 1.8 ×−14.1 3.4 ×−15.7 2.9 ×−11.5 2.9 ×−3.8 1.4 ×−9.4 1.5 ×−0.5 1.0 ×
+
+30% 46.50 33.11 49.96 46.39 49.41 52.40 49.64 75.63 64.01 19.42 53.30 32.53 69.83 10.37              
+
+> −25.1 3.4 ×−21.7 4.8 ×−22.2 5.4 ×−22.0 7.8 ×−7.6 2.0 ×−18.3 3.3 ×−1.8 1.1 ×
+
+50% 37.38 955 39.67 110 38.19 1685 37.08 971 44.62 110 36.08 11k 67.91 11.28              
+
+> −34.3 98.3 ×−32.0 11.3 ×−33.5 173 ×−34.6 99.9 ×−27.0 11.3 ×−35.6 1128 ×−3.7 1.2 ×
+
+Qwen3-14B (original: accuracy 74.96, perplexity 8.64) 20% 64.22 14.17 62.10 25.40 58.23 18.39 64.73 23.73 71.31 10.57 66.90 11.80 74.52 8.85              
+
+> −10.7 1.6 ×−12.9 2.9 ×−16.7 2.1 ×−10.2 2.7 ×−3.6 1.2 ×−8.1 1.4 ×−0.4 1.0 ×
+
+30% 55.37 26.87 54.90 44.35 50.35 36.57 57.11 51.88 68.82 14.44 60.95 15.62 74.10 9.22              
+
+> −19.6 3.1 ×−20.1 5.1 ×−24.6 4.2 ×−17.8 6.0 ×−6.1 1.7 ×−14.0 1.8 ×−0.9 1.1 ×
+
+50% 39.51 214 43.07 134 38.46 659 40.36 237 53.00 61.24 39.86 212 71.73 9.80              
+
+> −35.4 24.7 ×−31.9 15.5 ×−36.5 76.3 ×−34.6 27.4 ×−22.0 7.1 ×−35.1 24.5 ×−3.2 1.1 ×
+
+Qwen3-32B (original: accuracy 76.19, perplexity 7.61) 20% 65.95 11.47 68.91 14.34 67.93 11.72 68.98 13.59 74.04 8.82 71.76 9.82 76.15 7.80              
+
+> −10.2 1.5 ×−7.3 1.9 ×−8.3 1.5 ×−7.2 1.8 ×−2.1 1.2 ×−4.4 1.3 ×0.0 1.0 ×
+
+30% 60.83 14.68 59.91 22.89 58.46 18.36 63.37 25.79 72.82 9.58 67.61 11.94 75.57 8.00              
+
+> −15.4 1.9 ×−16.3 3.0 ×−17.7 2.4 ×−12.8 3.4 ×−3.4 1.3 ×−8.6 1.6 ×−0.6 1.1 ×
+
+50% 42.94 148 44.47 78.46 42.32 76.21 45.46 156 65.18 24.77 50.44 32.77 74.39 8.35              
+
+> −33.2 19.4 ×−31.7 10.3 ×−33.9 10.0 ×−30.7 20.5 ×−11.0 3.3 ×−25.8 4.3 ×−1.8 1.1 ×
+
+OLMo-2-32B (original: accuracy 79.05, perplexity 4.23) 20% 69.53 7.66 n/a 73.21 9.31 70.24 9.14 78.09 5.47 74.34 6.69 79.14 4.45            
+
+> −9.5 1.8 ×−5.8 2.2 ×−8.8 2.2 ×−1.0 1.3 ×−4.7 1.6 ×+0.1 1.1 ×
+
+30% 63.08 11.48 n/a 66.27 16.63 64.87 12.58 72.52 6.95 69.78 8.44 79.13 4.63            
+
+> −16.0 2.7 ×−12.8 3.9 ×−14.2 3.0 ×−6.5 1.6 ×−9.3 2.0 ×+0.1 1.1 ×
+
+50% 47.24 55.21 n/a 45.68 63.19 48.91 42.80 61.75 16.43 53.46 20.23 78.18 5.15            
+
+> −31.8 13.1 ×−33.4 14.9 ×−30.1 10.1 ×−17.3 3.9 ×−25.6 4.8 ×−0.9 1.2 ×
+
+Mistral-24B (original: accuracy 78.55, perplexity 5.29) 20% 71.00 10.88 63.82 15.43 63.78 19.09 64.26 20.89 75.48 7.51 69.93 22.49 78.40 5.49              
+
+> −7.5 2.1 ×−14.7 2.9 ×−14.8 3.6 ×−14.3 3.9 ×−3.1 1.4 ×−8.6 4.3 ×−0.1 1.0 ×
+
+30% 61.28 21.19 54.18 27.11 50.59 53.58 54.68 39.74 72.36 10.94 60.06 112 78.12 5.69              
+
+> −17.3 4.0 ×−24.4 5.1 ×−28.0 10.1 ×−23.9 7.5 ×−6.2 2.1 ×−18.5 21.2 ×−0.4 1.1 ×
+
+50% 40.35 738 40.60 71.32 36.96 4210 37.27 1616 55.14 53.52 36.43 7591 77.31 6.69              
+
+> −38.2 140 ×−37.9 13.5 ×−41.6 796 ×−41.3 305 ×−23.4 10.1 ×−42.1 1435 ×−1.2 1.3 ×
+
+4.3. Comparison with Training-Free Compression 
+
+We compare TileWeaver with six training-free baselines: the structured pruning methods LLM-Pruner, SliceGPT and BlockPruner, the low-rank method SVD-LLM, the sparse-dictionary method COMPOT (Makhov et al., 2026) and tile reuse with T-ReX (Section 4.1). Several baselines include steps that compensate for the removed weights, such as rotating or re-projecting the remaining ones. For a clean comparison, TileWeaver uses no compensation of any kind: no kept weight is updated, rotated or refitted. TileWeaver is the best method in every row of Table 1, on all three fami-lies, and its margin grows with compression, to 9–23 points over the best baseline at 50%, where every baseline loses at least 11 points while TileWeaver loses 1–4 points. Pruning removes layers or channels, and low-rank factorization dis-cards whole directions of each weight matrix; TileWeaver keeps every layer, channel and direction and only substitutes the least important tiles. 
+
+4.4. A Generated Pool 
+
+We replace the kept-tile pool by the generated pool of Sec-tion 3.3, keeping the same kept tiles, and compare both on Qwen3-8B, Qwen3-32B, OLMo-2-32B and Mistral-Small-24B at 50% and 70% compression. The generated pool is 6One Model, Every Size 
+
+Table 2. Compressed models at the size of a smaller natively trained model of the same family. First row of each group: the natively trained model; indented rows: TileWeaver from the given source model. Every compressed model uses at most the storage of the natively trained model it is compared with. PPL: WikiText-2 perplexity per token (not comparable across tokenizers, hence omitted for Mistral-7B-v0.3); Avg.: mean zero-shot accuracy over five tasks; ∆: difference in Avg. to the natively trained model; MMLU: 5-shot accuracy. Model Ratio GB PPL ↓ Avg. ↑ ∆ MMLU ↑
+
+Qwen3-14B – 29.54 8.64 74.96 78.74 from 32B 55.0% 29.50 8.48 73.44 −1.52 78.66 Qwen3-8B – 16.38 9.72 71.64 74.79 from 14B 45.0% 16.25 9.71 72.53 +0 .89 75.35 from 32B 75.1% 16.34 9.55 70.85 −0.79 74.70 OLMo-2-13B – 27.43 5.00 76.09 66.84 from 32B 57.5% 27.42 5.42 77.11 +1 .02 71.57 OLMo-2-7B – 14.60 6.10 75.36 62.80 from 32B 77.4% 14.58 6.60 74.47 −0.89 68.10 Mistral-7B – 14.50 – 74.27 62.52 from 24B 69.3% 14.48 9.43 74.60 +0 .33 70.37 
+
+Table 3. Kept-tile pool against the generated pool, with the same kept tiles. Acc.: average zero-shot accuracy; PPL: WikiText-2; 
+
+∆GB: extra storage of the generated pool’s 30-bit pointers. Be-cause ∆GB reaches 4%, the comparison is at equal kept tiles rather than equal storage. On Qwen3-8B at 50%, a stored Gaussian pool of the same size ( 230 candidates) reaches a comparable perplexity of 10.88, without a zero-shot evaluation. Kept tiles Generated Model Ratio Acc. ↑ PPL ↓ Acc. ↑ PPL ↓ ∆GB Qwen3-8B 50% 67.91 11.28 69.48 10.99 0.9% 70% 58.89 18.51 65.77 13.18 4.0% Qwen3-32B 50% 74.39 8.35 74.63 8.34 0.0% 70% 70.53 9.41 72.76 8.95 1.0% OLMo-2-32B 50% 78.18 5.15 77.69 5.08 0.0% 70% 75.85 6.04 76.91 5.73 1.0% Mistral-24B 50% 77.31 6.70 77.94 6.37 0.0% 70% 74.37 9.68 75.51 8.09 2.1% 
+
+at least as good as the kept-tile pool in perplexity at every point of Table 3, and better in accuracy at seven of eight. Its gain grows with compression, because the kept-tile pool shrinks as more tiles are replaced while the computed one keeps 230 candidates: at 70% it lowers perplexity by 5–16% on the large models and by 29% on Qwen3-8B, for at most 4% more storage. On Qwen3-8B, a stored Gaussian pool of the same size performs alike, with 10.88 at 50%. Because the code of a replaced tile does not depend on which tiles are kept, and kept sets are nested across sizes, one stored artifact with all tiles, ranks and codes serves every size. For Qwen3-8B it takes 1.13 times the 16-bit model; truncating it reproduces separately planned models at 30–70% within 0.02% in perplexity, and switching sizes takes about 2 s. 
+
+Table 4. The same recipe on other architectures. Ratios are of the compressed network: the language model of the vision-language model (vision tower untouched) and the transformer of the image model (text encoder and VAE untouched). Vision: mean of six benchmarks; mixture of experts: mean of the five zero-shot tasks of Table 1; diffusion language models and Qwen2.5-7B: mean of four zero-shot tasks under the official likelihood evaluation; image: ImageReward and CLIP score on MJHQ-1K. Model Original 20% 30% 50% 
+
+Vision-language, vision avg. 
+
+Qwen3.8-27B 80.86 78.84 80.72 76.16 
+
+Mixture of experts, avg. of five tasks 
+
+Qwen3-30B-A3B 72.69 72.23 72.30 68.20 
+
+Diffusion LM, avg. of four tasks 
+
+LLaDA-8B 65.83 65.92 65.63 62.93 Dream-7B 71.68 70.42 69.23 63.21 Qwen2.5-7B (AR parent) 70.60 71.39 69.31 67.65 
+
+Text-to-image, Qwen-Image 
+
+ImageReward 1.243 1.218 1.218 1.204 CLIP score 27.11 27.09 27.08 26.94 
+
+4.5. Beyond Autoregressive Language Models 
+
+Nothing in the method is specific to autoregressive text models: it needs linear layers and a calibration set for the input energies. We apply it unchanged to four other kinds of model (Table 4). 
+
+Vision-language model. Compressing only the language model of Qwen3.8-27B (Qwen Team, 2026), calibrated on text alone, keeps 99.8% of its mean score on MMMU, MMBench, TextVQA, ChartQA, POPE and OCRBench at 30% and 94% at 50% (Yue et al., 2024; Liu et al., 2024a; Singh et al., 2019; Masry et al., 2022; Li et al., 2023; Liu et al., 2024b), evaluated greedily with lmms-eval (Zhang et al., 2025); its text-only accuracy does not drop: 74.43 originally, 75.86 at 30% and 74.89 at 50% (Table 17). 
+
+Mixture of experts. In Qwen3-30B-A3B (Qwen Team, 2025), with 128 experts in each of its 48 layers, the pool spans all experts: 99.97% of the replaced expert tiles are filled from other experts, most of them in other layers. Its mean accuracy drops by 0.5% at 30% and by 6.2% at 50%. 
+
+Diffusion language models. For the masked diffusion models LLaDA-8B (Nie et al., 2025) and Dream-7B (Ye et al., 2025), importance is computed on masked inputs as in training. LLaDA, trained from scratch as a diffusion model, loses almost nothing up to 30% and 4.4% at 50%, as much as the autoregressive Qwen2.5-7B. Dream, adapted from Qwen2.5-7B, loses more: 3.4% at 30% and 11.8% at 50%. 
+
+Image generation. For the 20B text-to-image transformer Qwen-Image (Wu et al., 2025), importance is computed 7One Model, Every Size 
+
+Table 5. Pointers against pruning on Qwen3-8B at equal total storage. Tile pruning: the same selection as TileWeaver, with the replaced tiles set to zero and no pointers. Wanda: unstructured pruning (Sun et al., 2024), its mask counted at one bit per weight. 30% 50% Method PPL ↓ Avg. ↑ PPL ↓ Avg. ↑
+
+Tile pruning 173.68 44.32 45662 36.20 Wanda 10.39 70.58 26.55 54.19 TileWeaver 10.37 69.83 11.28 67.91 
+
+Table 6. Tile size d against the median relative nearest-neighbour error ρ of a Gaussian tile among K Gaussian candidates, computed from the exact noncentral χ2 law of the distance (median over 101 targets), and the share of a replaced tile’s storage that a 30-bit pointer takes, 30 /16 d.
+
+d Shape ρ, K = 2 26 ρ, K = 2 30 Pointer 4 2 × 2 0.015 0.008 47% 8 4 × 2 0.127 0.090 23% 16 4 × 4 0.362 0.304 12% 32 8 × 4 0.620 0.565 6% 64 8 × 8 0.840 0.796 3% 
+
+Table 7. Tile shapes on Qwen3-8B at a 30% whole-model budget with same-type pools. w: input channels per tile. ρ: median relative replacement error of the replaced tiles. Spearman and overlap compare the importance estimate ˆIp with the exact Ip over all tiles; overlap is the share of the cheapest tiles per row chosen by both; regret is the true cost of the estimate’s choice relative to the exact choice. Shape w ρ Spearman Overlap Regret PPL ↓ Avg. ↑
+
+16 × 1 1 0.397 1.000 100% 1.000 10.64 69.87 
+
+8 × 2 2 0.396 0.985 95.9% 1.010 10.58 70.09 
+
+4 × 4 4 0.395 0.958 91.5% 1.030 11.15 68.21 
+
+2 × 8 8 0.397 0.920 87.1% 1.057 11.15 69.02 
+
+1 × 16 16 0.398 0.868 83.0% 1.094 10.96 67.98 
+
+from 128 COCO captions over all 50 denoising steps. On MJHQ-1K prompts at 1024 2 (Li et al., 2024), ImageReward (Xu et al., 2023) and CLIP score (Hessel et al., 2021) stay close to the original model up to 70%, where they reach 1.153 and 26.63. The images remain coherent but are not the same images: the LPIPS to the original output is 0.25 at 20%, 0.30 at 30%, 0.37 at 50% and 0.44 at 70% (Table 18). 
+
+4.6. Ablations Planning. With an inverted-file index, the nearest-neighbour search for Qwen3-8B at 30% takes 6 minutes on one GPU, against about 8 GPU-hours for an exact search, at a perplexity within 0.5% (Section G). Selecting by impor-tance first means that no pairwise candidate lists are needed, which is what makes a whole-model pool tractable. 
+
+Table 8. Qwen3-8B at 30% compression. Left: number of C4 calibration sequences of 2048 tokens used to estimate importance (bold: main setting). Right: pointer width b at identical total storage; the pool is a random subset of 2b − 1 kept tiles, so fewer pointer bits leave room for more kept tiles ( b = 28 : the whole model, main setting). Calibration sequences Pointer bits 
+
+n PPL ↓ Avg. ↑ b PPL ↓ Avg. ↑
+
+32 10.35 69.89 16 12.56 66.66 64 10.42 70.08 19 11.74 66.95 
+
+128 10.37 69.83 22 10.92 67.48 256 10.36 70.03 25 10.73 68.65 
+
+28 10.37 69.83 
+
+Table 9. TileWeaver with the kept tiles stored in 4 bits (row groups of 128 weights with a 16-bit scale and zero point; the 5% most used kept tiles in 8 bits). 16-bit: perplexity of the same model with 16-bit kept tiles. Bits: bits per weight of the linear layers including all indices, scales and pointers; GB: whole-model storage; Avg.: mean zero-shot accuracy. Comparisons with weight-only quantizers are in Section J. 16-bit 4-bit kept tiles Model Ratio PPL Bits GB PPL ↓ Avg. ↑
+
+Qwen3-8B 30% 10.37 3.48 5.51 10.75 68.42 50% 11.28 2.75 4.88 11.86 65.91 70% 18.51 1.92 4.16 23.03 56.00 computed 50% 10.99 2.83 4.95 11.26 68.50 computed 70% 13.18 2.15 4.36 13.73 64.72 Qwen3-32B 30% 8.00 3.65 17.37 8.18 74.58 50% 8.35 3.01 14.84 8.59 73.70 70% 9.41 2.33 12.22 9.70 70.13 
+
+Calibration data. Calibrating on code (Wei et al., 2024) or mathematical text (Paster et al., 2024) instead of C4 se-lects 87–94% of the same tiles and improves in-domain perplexity by only 1–2%, with general quality nearly un-changed: importance depends on the data only through input energies, which are largely shared across domains (Table 12). 
+
+Pointers against pruning. Without pointers, the same selection fails: setting the selected tiles to zero instead of pointing them to a candidate raises the perplexity of Qwen3-8B to 174 at 30% and beyond 10 4 at 50% (Table 5). Un-structured pruning with Wanda, its mask counted in the storage, matches TileWeaver at 30%, with a perplexity of 10.39 against 10.37, but falls far behind at 50%, with 26.55 against 11.28. 
+
+Calibration set and pool size. From 32 to 256 calibration sequences, perplexity varies by less than 1% and accuracy by 0.3 points (Table 8, left). The pool size matters much more: at the same total storage, enlarging the pool from 
+
+216 tiles to the whole model lowers perplexity from 12.56 8One Model, Every Size                  
+
+> Table 10. End-to-end inference of Qwen3-8B on one NVIDIA A100-SXM4-80GB, TileWeaver at 50% with the generated pool: batch size 1, a 4096-token prompt, greedy decoding in BF16 with Hugging Face Transformers, per-token decode time in eager mode and under CUDA graphs. Resident: weights and index held on the GPU. Memory (GB) Prefill Decode (ms/token) Resident Peak (ms) Eager Graph Uncompressed 16.38 17.43 341 39.7 27.2 TileWeaver, 50% 8.56 9.70 375 42.0 28.4
+
+to 10.37 and raises accuracy by 3.2 points (Table 8, right), although every extra pointer bit forces slightly more tiles to be replaced (Section B). 
+
+Tile size. With 230 Gaussian candidates, the median rela-tive error of a replaced tile grows from 0.008 for d = 4 to 0.30 for d = 16 and 0.80 for d = 64 , while a 30-bit pointer takes 47%, 12% and 3% of the storage of the tile it replaces (Table 6). Tiles of 4 weights are replaced almost exactly but cannot shrink a layer below about half its size; tiles of 64 weights find no close partner and replacing them is little better than pruning. Tiles of 16 weights balance the two and fill one 32-byte sector. 
+
+Tile shape. At d = 16 , all shapes from 16 × 1 to 1 ×
+
+16 find equally close partners ( ρ within 0.003, Table 7). The shape matters only through the importance estimate of Equation (2), which is exact for tiles that span a single input channel (Theorem E.1): with same-type pools, narrow tiles (w ≤ 2) improve accuracy by 1.7–1.9 points over 4 × 4, but with the whole-model pool and the bitmap index the gain of 
+
+8 × 2 shrinks to 0.3% in perplexity (10.34 against 10.37). 
+
+Combining with quantization. Quantization is orthogo-nal to reuse: storing the kept tiles in 4 bits shrinks Qwen3-32B at 50% from 32.8 GB to 14.8 GB, 3.0 bits per weight of the linear layers, at a perplexity of 8.59 instead of 8.35, and with the generated pool Qwen3-8B at 70% reaches 2.15 bits per weight at a perplexity of 13.73 (Table 9). The cost of 4-bit kept tiles is small up to 50% and grows at 70%, where the generated pool keeps it small (Section J). 
+
+# 5. Inference Runtime 
+
+TileWeaver runs directly from the compressed format. For prefill, each layer is expanded into a reused workspace and multiplied by a standard GEMM; for decode, a fused gather-GEMV walks the flags of a row, finds each tile by a popu-lation count and multiplies it without writing a weight. On Qwen3-8B at 50% (Table 10), resident weights shrink by 48% and peak memory by 44%; prefill and decode stay close to the uncompressed model. At 50%, Llama-3.1-70B                              
+
+> Table 11. 70B-scale models at 50% with the generated pool on one A100-80GB, against the uncompressed models on two (pipeline over two GPUs). BF16, Hugging Face Transformers, per-token decode time with a context of 2048 tokens at batch size 1 and 8. Memory: resident weights and index; PPL: WikiText-2; Acc.: mean zero-shot accuracy over five tasks. Memory Decode (ms/token) GPUs (GB) PPL Acc. b= 1 b= 8
+> Llama-3.1-70B 2141 2.81 78.87 102 117 TileWeaver 171.8 4.92 78.53 76 122 Qwen2.5-72B 2145 3.87 78.79 105 119 TileWeaver 174.0 4.62 77.43 77 125
+
+and Qwen2.5-72B fit on a single A100-80GB instead of two; with the generated pool below, they also decode faster than the uncompressed models on two GPUs. 
+
+Decoding without random reads. With the generated pool, replaced tiles are generated in registers and the ker-nel reads memory only sequentially. In 70B-scale models, where the linear layers dominate decoding, the generated pool pays off (Table 11): compressed to 50%, Llama-3.1-70B and Qwen2.5-72B fit on a single A100-80GB instead of two, decode faster at batch size 1 than the uncompressed models on two GPUs, and at most 5% slower at batch size 8, nearly twice the throughput per GPU, with a zero-shot accuracy within 0.4 and 1.4 points, although perplexity rises (Table 11). 
+
+# 6. Conclusion 
+
+A single pretrained model can be compressed without train-ing to any size down to about a quarter of the original, and across this range it stays close to the natively trained models of its family. This follows from one property of trained weights: small tiles are interchangeable like random points, so a pointer into a large pool replaces a tile at a small, predictable cost. The method needs only a ranking and a nearest-neighbour search, and since the pool can be generated from a seed, one stored model serves every size. 
+
+Limitations and future work. Beyond about 75% com-pression quality drops quickly. Decoding from the kept-tile pool is slower than the uncompressed model in our ker-nels. Kernels that schedule the scattered tile reads better could close this gap, and the generated pool already removes them at small batch sizes (Section 5). Compression reduces memory, not arithmetic: a model compressed to the size of a smaller one still performs the computation of the larger model, so it suits memory-bound settings such as decoding at small batch sizes. TileWeaver also uses no error compen-sation of any kind; the compensation steps of post-training quantizers, such as sequential Hessian-based updates of the 9One Model, Every Size 
+
+remaining weights (Frantar et al., 2023) and incoherence-promoting rotations (Tseng et al., 2024a), could be applied on top. Combining TileWeaver with quantization of the kept tiles (Section 4.6) and with recovery fine-tuning are further directions. 
+
+# Acknowledgements 
+
+This work was supported by the Cluster of Excellence “Rea-sonable AI” funded by the German Research Foundation (DFG) under Germany’s Excellence Strategy – EXC-3057. We gratefully acknowledge support from the hessian.AI Ser-vice Center (funded by the Federal Ministry of Research, Technology and Space, BMFTR, grant no. 16IS22091) and the hessian.AI Innovation Lab (funded by the Hessian Ministry for Digital Strategy and Innovation, grant no. S-DIW04/0013/003). Simon Kohaut gratefully acknowledges the financial support from Honda Research Institute Europe (HRI-EU). 
+
+# Impact Statement 
+
+This paper presents work whose goal is to advance the field of machine learning. Compressing a pretrained model to the size of a given device lowers the memory, and with it the cost, needed to run large models, and lets models that exist in one size only, such as fine-tuned ones, run on smaller hardware. Compressed models are not identical to the original ones and may behave differently on inputs outside our evaluation, so they should be evaluated for the intended use before deployment. We do not foresee other societal consequences that need to be highlighted here. 
+
+# References 
+
+Ali, A., Mohammad, B., Makhov, D., Shopkhoev, D., Zhus-sip, M., and Lefkimmiatis, S. ROCKET: Rapid optimiza-tion via calibration-guided knapsack enhanced truncation for efficient model compression. CoRR , abs/2602.11008, 2026. Ashkboos, S., Croci, M. L., Nascimento, M. G. D., Hoefler, T., and Hensman, J. SliceGPT: Compress large language models by deleting rows and columns. In International Conference on Learning Representations , 2024. Bae, S., Fisch, A., Harutyunyan, H., Ji, Z., Kim, S., and Schuster, T. Relaxed recursive transformers: Effective parameter sharing with layer-wise LoRA. In International Conference on Learning Representations , 2025. Bisk, Y., Zellers, R., Le Bras, R., Gao, J., and Choi, Y. PIQA: Reasoning about physical commonsense in natural language. In Proceedings of the AAAI Conference on Artificial Intelligence , pp. 7432–7439, 2020. Cai, H., Gan, C., Wang, T., Zhang, Z., and Han, S. Once-for-all: Train one network and specialize it for efficient deployment. In International Conference on Learning Representations , 2020. Cai, R., Muralidharan, S., Heinrich, G., Yin, H., Wang, Z., Kautz, J., and Molchanov, P. Flextron: Many-in-one flex-ible large language model. In International Conference on Machine Learning , pp. 5298–5311, 2024. Chen, W., Wilson, J. T., Tyree, S., Weinberger, K. Q., and Chen, Y. Compressing neural networks with the hashing trick. In International Conference on Machine Learning ,pp. 2285–2294, 2015. Clark, P., Cowhey, I., Etzioni, O., Khot, T., Sabharwal, A., Schoenick, C., and Tafjord, O. Think you have solved question answering? try ARC, the AI2 reasoning chal-lenge. CoRR , abs/1803.05457, 2018. Dehghani, M., Gouws, S., Vinyals, O., Uszkoreit, J., and Kaiser, Ł. Universal transformers. In International Con-ference on Learning Representations , 2019. Devvrit, Kudugunta, S., Kusupati, A., Dettmers, T., Chen, K., Dhillon, I. S., Tsvetkov, Y., Hajishirzi, H., Kakade, S. M., Farhadi, A., and Jain, P. MatFormer: Nested transformer for elastic inference. In Advances in Neural Information Processing Systems , 2024. Egiazarian, V., Panferov, A., Kuznedelev, D., Frantar, E., Babenko, A., and Alistarh, D. Extreme compression of large language models via additive quantization. In In-ternational Conference on Machine Learning , pp. 12284– 12303, 2024. Frantar, E. and Alistarh, D. SparseGPT: Massive language models can be accurately pruned in one-shot. In Inter-national Conference on Machine Learning , pp. 10323– 10337, 2023. Frantar, E., Ashkboos, S., Hoefler, T., and Alistarh, D. GPTQ: Accurate post-training quantization for generative pre-trained transformers. In International Conference on Learning Representations , 2023. Gao, L., Tow, J., Abbasi, B., Biderman, S., Black, S., DiPofi, A., Foster, C., Golding, L., Hsu, J., Le Noac’h, A., Li, H., McDonell, K., Muennighoff, N., Ociepa, C., Phang, J., Reynolds, L., Schoelkopf, H., Skowron, A., Sutawika, L., Tang, E., Thite, A., Wang, B., Wang, K., and Zou, A. The language model evaluation harness, 07 2024. URL 
+
+https://zenodo.org/records/12608602 .Gemma Team. Gemma 3 technical report. CoRR ,abs/2503.19786, 2025. 10 One Model, Every Size 
+
+Giannou, A., Rajput, S., Sohn, J.-y., Lee, K., Lee, J. D., and Papailiopoulos, D. Looped transformers as pro-grammable computers. In International Conference on Machine Learning , pp. 11398–11442, 2023. Han, S., Mao, H., and Dally, W. J. Deep compression: Compressing deep neural networks with pruning, trained quantization and Huffman coding. In International Con-ference on Learning Representations , 2016. Hessel, J., Holtzman, A., Forbes, M., Le Bras, R., and Choi, Y. CLIPScore: A reference-free evaluation metric for image captioning. In Conference on Empirical Methods in Natural Language Processing , pp. 7514–7528, 2021. Jaiswal, A. K., Gan, Z., Du, X., Zhang, B., Wang, Z., and Yang, Y. Compressing LLMs: The truth is rarely pure and never simple. In International Conference on Learning Representations , 2024. Jiang, A. Q., Sablayrolles, A., Mensch, A., Bamford, C., Chaplot, D. S., de Las Casas, D., Bressand, F., Lengyel, G., Lample, G., Saulnier, L., Renard Lavaud, L., Lachaux, M.-A., Stock, P., Le Scao, T., Lavril, T., Wang, T., Lacroix, T., and El Sayed, W. Mistral 7B. CoRR ,abs/2310.06825, 2023. Johnson, J., Douze, M., and J´ egou, H. Billion-scale similar-ity search with GPUs. IEEE Transactions on Big Data , 7 (3):535–547, 2021. Lan, Z., Chen, M., Goodman, S., Gimpel, K., Sharma, P., and Soricut, R. ALBERT: A lite BERT for self-supervised learning of language representations. In International Conference on Learning Representations , 2020. Li, D., Kamko, A., Akhgari, E., Sabet, A., Xu, L., and Doshi, S. Playground v2.5: Three insights towards enhanc-ing aesthetic quality in text-to-image generation. CoRR ,abs/2402.17245, 2024. Li, Y., Du, Y., Zhou, K., Wang, J., Zhao, W. X., and Wen, J.-R. Evaluating object hallucination in large vision-language models. In Conference on Empirical Methods in Natural Language Processing , pp. 292–305, 2023. Liu, Y., Duan, H., Zhang, Y., Li, B., Zhang, S., Zhao, W., Yuan, Y., Wang, J., He, C., Liu, Z., Chen, K., and Lin, D. MMBench: Is your multi-modal model an all-around player? In European Conference on Computer Vision , pp. 216–233, 2024a. Liu, Y., Li, Z., Huang, M., Yang, B., Yu, W., Li, C., Yin, X.-C., Liu, C.-L., Jin, L., and Bai, X. OCRBench: On the hidden mystery of OCR in large multimodal models. 
+
+Science China Information Sciences , 67(12), 2024b. Llama Team. The Llama 3 herd of models. CoRR ,abs/2407.21783, 2024. Ma, X., Fang, G., and Wang, X. LLM-Pruner: On the structural pruning of large language models. In Advances in Neural Information Processing Systems , 2023. Makhov, D., Shopkhoev, D., Zhussip, M., Ali, A., Moham-mad, B., and Lefkimmiatis, S. COMPOT: Calibration-optimized matrix procrustes orthogonalization for trans-formers compression. arXiv preprint arXiv:2602.15200 ,2026. Masry, A., Long, D. X., Tan, J. Q., Joty, S. R., and Hoque, E. ChartQA: A benchmark for question answering about charts with visual and logical reasoning. In Findings of the Association for Computational Linguistics: ACL 2022 , pp. 2263–2279, 2022. Men, X., Xu, M., Zhang, Q., Yuan, Q., Wang, B., Lin, H., Lu, Y., Han, X., and Chen, W. ShortGPT: Layers in large language models are more redundant than you expect. In Findings of the Association for Computational Linguistics: ACL 2025 , pp. 20192–20204, 2025. Merity, S., Xiong, C., Bradbury, J., and Socher, R. Pointer sentinel mixture models. In International Conference on Learning Representations , 2017. Mistral AI. Mistral-small-24b-base-2501. 
+
+https://huggingface.co/mistralai/ Mistral-Small-24B-Base-2501 , 2025. Muralidharan, S., Sreenivas, S. T., Joshi, R., Chochowski, M., Patwary, M., Shoeybi, M., Catanzaro, B., Kautz, J., and Molchanov, P. Compact language models via prun-ing and knowledge distillation. In Advances in Neural Information Processing Systems , 2024. Nair, P. A., Datta, P., Dean, J., Jain, P., and Kusupati, A. Matryoshka quantization. In International Conference on Machine Learning , 2025. Nie, S., Zhu, F., You, Z., Zhang, X., Ou, J., Hu, J., Zhou, J., Lin, Y., Wen, J.-R., and Li, C. Large language diffusion models. In Advances in Neural Information Processing Systems , 2025. Park, Y., Hyun, J., Cho, S., Sim, B., and Lee, J. W. Any-precision LLM: Low-cost deployment of multiple, different-sized LLMs. In International Conference on Machine Learning , 2024. Paster, K., Santos, M. D., Azerbayev, Z., and Ba, J. Open-WebMath: An open dataset of high-quality mathematical web text. In International Conference on Learning Rep-resentations , 2024. 11 One Model, Every Size 
+
+Qwen Team. Qwen3 technical report. CoRR ,abs/2505.09388, 2025. Qwen Team. Qwen3.8-27B. https://huggingface. co/Qwen/Qwen3.8-27B , 2026. Raffel, C., Shazeer, N., Roberts, A., Lee, K., Narang, S., Matena, M., Zhou, Y., Li, W., and Liu, P. J. Exploring the limits of transfer learning with a unified text-to-text transformer. Journal of Machine Learning Research , 21 (140):1–67, 2020. Sakaguchi, K., Le Bras, R., Bhagavatula, C., and Choi, Y. WinoGrande: An adversarial Winograd schema challenge at scale. Communications of the ACM , 64(9):99–106, 2021. Shafipour, R., Harrison, D., Horton, M., Marker, J., Bedayat, H., Mehta, S., Rastegari, M., Najibi, M., and Naderiparizi, S. SeedLM: Compressing LLM weights into seeds of pseudo-random generators. In International Conference on Learning Representations , 2025. Singh, A., Natarajan, V., Shah, M., Jiang, Y., Chen, X., Batra, D., Parikh, D., and Rohrbach, M. Towards VQA models that can read. In IEEE/CVF Conference on Com-puter Vision and Pattern Recognition , pp. 8317–8326, 2019. Song, J., Oh, K., Kim, T., Kim, H., Kim, Y., and Kim, J.-J. SLEB: Streamlining LLMs through redundancy verification and elimination of transformer blocks. In In-ternational Conference on Machine Learning , pp. 46136– 46155, 2024. Sun, M., Liu, Z., Bair, A., and Kolter, J. Z. A simple and effective pruning approach for large language models. In 
+
+International Conference on Learning Representations ,2024. Team OLMo, Walsh, P., Soldaini, L., Groeneveld, D., Lo, K., Arora, S., Bhagia, A., Gu, Y., Huang, S., Jordan, M., Lambert, N., Schwenk, D., Tafjord, O., Anderson, T., Atkinson, D., Brahman, F., Clark, C., Dasigi, P., Dziri, N., Guerquin, M., Ivison, H., Koh, P. W., Liu, J., Malik, S., Merrill, W., Miranda, L. J. V., Morrison, J., Murray, T., Nam, C., Pyatkin, V., Rangapur, A., Schmitz, M., Skjonsberg, S., Wadden, D., Wilhelm, C., Wilson, M., Zettlemoyer, L., Farhadi, A., Smith, N. A., and Hajishirzi, H. 2 OLMo 2 furious. CoRR , abs/2501.00656, 2025. Tseng, A., Chee, J., Sun, Q., Kuleshov, V., and De Sa, C. QuIP#: Even better LLM quantization with Hadamard incoherence and lattice codebooks. In International Con-ference on Machine Learning , pp. 48630–48656, 2024a. Tseng, A., Sun, Q., Hou, D., and De Sa, C. QTIP: Quanti-zation with trellises and incoherence processing. In Ad-vances in Neural Information Processing Systems , 2024b. Wang, J., Chen, Y.-G., Lin, I.-C., Li, B., and Zhang, G. L. Basis sharing: Cross-layer parameter sharing for large language model compression. In International Confer-ence on Learning Representations , 2025a. Wang, X., Wang, P., Wang, B., Zhang, D., Zhou, Y., and Qiu, X. BitStack: Any-size compression of large language models in variable memory environments. In Interna-tional Conference on Learning Representations , 2025b. Wang, X., Zheng, Y., Wan, Z., and Zhang, M. SVD-LLM: Truncation-aware singular value decomposition for large language model compression. In International Confer-ence on Learning Representations , 2025c. Wei, Y., Wang, Z., Liu, J., Ding, Y., and Zhang, L. Magi-coder: Empowering code generation with OSS-Instruct. In International Conference on Machine Learning , pp. 52632–52657, 2024. Wu, C., Li, J., Zhou, J., Lin, J., Gao, K., Yan, K., Yin, S., Bai, S., Xu, X., Chen, Y., Chen, Y., Tang, Z., Zhang, Z., Wang, Z., Yang, A., Yu, B., Cheng, C., Liu, D., Li, D., Zhang, H., Meng, H., Wei, H., Ni, J., Chen, K., Cao, K., Peng, L., Qu, L., Wu, M., Wang, P., Yu, S., Wen, T., Feng, W., Xu, X., Wang, Y., Zhang, Y., Zhu, Y., Wu, Y., Cai, Y., and Liu, Z. Qwen-Image technical report. CoRR ,abs/2508.02324, 2025. Xia, M., Gao, T., Zeng, Z., and Chen, D. Sheared LLaMA: Accelerating language model pre-training via structured pruning. In International Conference on Learning Repre-sentations , 2024. Xu, J., Liu, X., Wu, Y., Tong, Y., Li, Q., Ding, M., Tang, J., and Dong, Y. ImageReward: Learning and evaluating human preferences for text-to-image generation. In Ad-vances in Neural Information Processing Systems , 2023. Yang, H., Kohaut, S., Ye, Z., Dhami, D. S., and Kersting, K. T-ReX: Learning tile-reuse indexes for structured model compression. In Advances in Neural Information Processing Systems , 2026. Ye, J., Xie, Z., Zheng, L., Gao, J., Wu, Z., Jiang, X., Li, Z., and Kong, L. Dream 7B: Diffusion large language models. CoRR , abs/2508.15487, 2025. Yue, X., Ni, Y., Zheng, T., Zhang, K., Liu, R., Zhang, G., Stevens, S., Jiang, D., Ren, W., Sun, Y., Wei, C., Yu, B., Yuan, R., Sun, R., Yin, M., Zheng, B., Yang, Z., Liu, Y., Huang, W., Sun, H., Su, Y., and Chen, W. MMMU: A massive multi-discipline multimodal understanding and reasoning benchmark for expert AGI. In IEEE/CVF Conference on Computer Vision and Pattern Recognition ,pp. 9556–9567, 2024. 12 One Model, Every Size 
+
+Zellers, R., Holtzman, A., Bisk, Y., Farhadi, A., and Choi, Y. HellaSwag: Can a machine really finish your sentence? In Proceedings of the 57th Annual Meeting of the Asso-ciation for Computational Linguistics , pp. 4791–4800, 2019. Zhang, K., Li, B., Zhang, P., Pu, F., Cahyono, J. A., Hu, K., Liu, S., Zhang, Y., Yang, J., Li, C., and Liu, Z. LMMs-Eval: Reality check on the evaluation of large multimodal models. In Findings of the Association for Computational Linguistics: NAACL 2025 , pp. 881–916, 2025. Zhong, L., Wan, F., Chen, R., Quan, X., and Li, L. Block-Pruner: Fine-grained pruning for large language models. In Findings of the Association for Computational Linguis-tics: ACL 2025 , pp. 5065–5080, 2025. 13 One Model, Every Size 
+
+# A. Proof of Theorem 3.2 
+
+Write s = ∥t∥/σ and let K → ∞ ; the high-resolution limit is the regime in which the typical nearest-neighbour distance is small against ∥t∥, so that ρK → 0.
+
+One candidate. Given t, a candidate c ∼ N (0 , σ 2Id) lies within relative distance ρ of t with probability 
+
+P (ρ | t) = 
+
+Z
+
+> ∥c−t∥≤ ρ∥t∥
+
+φσ (c) dc = Vd (ρ∥t∥)d φσ (t)  1 + o(1)  (ρ → 0) ,
+
+where Vd is the volume of the unit ball and φσ the Gaussian density, which is continuous and hence nearly constant on the small ball. Inserting φσ (t) = (2 πσ 2)−d/ 2e−∥ t∥2/2σ2
+
+gives P (ρ | t) = Cd(s) ρd (1 + o(1)) with 
+
+Cd(s) = Vd (2 π)−d/ 2 sd e−s2/2,
+
+which depends on t only through s; σ cancels because ρ is relative. 
+
+K candidates. The candidates are independent given t, so Pr( ρK > ρ | t) = (1 − P (ρ | t)) K . Set ρ = κK −1/d for a fixed 
+
+κ > 0. Then P (ρ | t) = Cd(s) κdK−1(1 + o(1)) , and 
+
+Pr  ρK > κK −1/d t =
+
+
+
+1 − Cd(s) κd
+
+> K
+
+ 1 + o(1) K
+
+−→ exp   − Cd(s) κd.
+
+Median over t. Since s2 = ∥t∥2/σ 2 ∼ χ2 
+
+> d
+
+and the conditional probabilities are bounded by 1, dominated convergence gives 
+
+Pr  ρK > κK −1/d  −→ Gd(κ) = Es
+
+exp   − Cd(s) κd .Gd is continuous and strictly decreasing from 1 at κ = 0 to 0 as κ → ∞ , so Gd(κd) = 1 /2 has a unique solution κd, and the median of ρK is κdK−1/d (1 + o(1)) . The law of s depends only on d, so κd does as well; averaging over t removes the dependence of Cd on ∥t∥/σ . For a single t, the same argument gives the conditional median (ln 2 /C d(s)) 1/d K−1/d , the form used in the proof sketch. 
+
+# B. Spending Index Bits 
+
+At a fixed budget of B = 16 d β bits per position, Equation (3) with d = 16 gives the replaced fraction as a function of the pointer width, 
+
+r(b) = 257 .125 − B
+
+256 − b ,
+
+so one more bit forces a fraction ∆r ≈ r/ (256 − b) of additional positions to be replaced, about 0.2% of all tiles at r = 0 .4.With the decoupled selection of Section 3.1, the total output error is 
+
+E(b) ≈ ¯ρ(b)2 X
+
+> p∈S(r(b))
+
+Ip,
+
+where S(r) holds the r least important positions and ¯ρ(b)2 falls by 2−1/8 per bit (Theorem 3.2). The extra bit pays off whenever ∆r · Imarg 
+
+P 
+
+> p∈S
+
+Ip
+
+< 1 − 2−1/8 ≈ 0.083 ,
+
+with Imarg the importance of the positions at the margin of the selection. Because importance is heavy-tailed, the replaced positions carry a small share of the total, and the condition holds over a wide range of b.
+
+# C. Scaling Across Model Sizes 
+
+Figure 4 measures the relative replacement error of random 4 × 4 targets in six Qwen3 models from 0.6B to 32B and in the mixture-of-experts model Qwen3-30B-A3B, with 60% of the tiles retained. The error within a window of 32,768 tiles does not depend on the model (0.616–0.620), since the window holds the same number of candidates. The error within 14 One Model, Every Size 10 7 10 8 10 9   
+
+> kept tiles in the model K
+> 0.30 0.35 0.40 0.45 0.50 0.55 0.60 rel. nearest-neighbour distance
+> 0.6B 1.7B 4B 8B 14B 32B own window type pool whole-model pool MoE 30B-A3B (whole model)
+> K1/16
+
+Figure 4. Relative replacement error for the own window, the same-type pool and the whole-model pool across Qwen3 models from 0.6B to 32B and Qwen3-30B-A3B; dotted: K−1/16 .
+
+a whole-model pool falls from 0.411 for 0.6B ( K = 1 .65 × 10 7 retained tiles) to 0.311 for 32B ( K = 1 .17 × 10 9), and the ratio to the window error matches (K/K win )−1/16 to within 0.008 for every model; a fit over the six models gives an exponent of −0.065 against −1/16 = −0.0625 . The mixture-of-experts model falls on the same curve ( K = 1 .12 × 10 9,error 0.313). Its expert tiles are interchangeable: 99.2% of the nearest neighbours of an expert tile lie in another expert, which is 1 − 1/128 , the share expected for random points spread over 128 experts. When the same targets are compared within their own window and within a larger pool during compression of Qwen3-8B, the measured ratio lies within 2–6% of the prediction and is mostly better, both for same-type pools (0.575–0.688 against 0.598–0.702) and for the whole-model pool (0.517–0.559 against 0.553); 95–98% of the chosen sources come from another layer. We find no sign of a mismatch between layers that would make a cross-layer candidate worth less than a local one. 
+
+# D. Tile Size 
+
+For d = 16 the computed values agree with the measured whole-model pools of Section C: 0.311 for Qwen3-32B with 
+
+K = 1 .17 × 10 9 ≈ 230 , against 0.304 here. 
+
+# E. Tile Shape 
+
+Selection by importance needs to measure importance correctly. The exact contribution of a tile to the output is Ip =tr( TpΣj T ⊤ 
+
+> p
+
+) with the input covariance Σj of its w channels; the score of Equation (2) uses ˆIp = ∥Tp∥2ej , which spreads the energy of the w channels evenly over the tile, although in LLMs a few channels carry most of the activation energy. 
+
+Lemma E.1. If a tile spans a single input channel ( w = 1 ), then ˆIp = Ip, and the Euclidean nearest neighbour minimises 
+
+εp.Proof. For w = 1 , Σj = ej is a scalar, so tr( T Σj T ⊤) = ∥T ∥2ej for any T , including T = ∆ p.All shapes of the same size d share the same geometry, so the shape does not matter for filling; for selection, w = 1 makes the importance exact. All shapes find equally close partners ( ρ within 0.003; with random targets the whole-model error is also within 1% across shapes on Qwen3-0.6B, -8B and -14B). The estimate of importance degrades with the number of input channels a tile spans: for w = 1 it is exact, as Theorem E.1 states, and for w = 16 it picks a different tile in 17% of the choices and pays 9% more true error. Almost all of the gap comes from spreading the channel energies evenly: for the replacement error of the replaced tiles, the diagonal estimate P 
+
+> ij
+
+(∆ p)2 
+
+> ij
+
+E[x2 
+
+> j
+
+] reaches a Spearman correlation of 0.993 or higher with the exact εp for every shape, against 0.860–0.983 for the even spread, so correlations between channels are negligible. Narrow tiles ( w ≤ 2) lower perplexity by about 5% and raise accuracy by 1.7–1.9 points over 4 × 4 tiles. ( 1 × 16 retains slightly more tiles because of rounding, 29.87% instead of 30.06% compression.) With a whole-model pool and the bitmap index, the gain of 8 × 2 over 15 One Model, Every Size                              
+
+> Table 12. Qwen3-8B calibrated on a domain other than C4 (Section 4.6). Overlap: fraction of kept tiles shared with the C4-calibrated model at the same ratio. In-domain PPL: held-out code or math text; WikiText-2 and Avg. (5-task zero-shot) are general quality. C4 calibration reaches 11.13 / 2.297 / 6.622 (WikiText-2 / code / math PPL) and 68.21 Avg. at 30%, and 12.72 / 2.555 / 7.732 and 64.38 Avg. at 50%; dense is 9.72 / 2.138 / 5.538. Calibration Ratio Overlap In-domain PPL ↓WikiText-2 PPL ↓Avg. ↑
+> Code 30% 86.7% 2.258 11.17 68.11 Math 30% 90.5% 6.587 11.20 68.76 Code 50% 91.9% 2.529 13.43 63.51 Math 50% 94.3% 7.665 13.01 63.83
+
+4 × 4 shrinks to 0.3% in perplexity (10.34 against 10.37). 
+
+# F. Calibration Set and Pool Size 
+
+TileWeaver needs few calibration sequences: from 32 to 256 sequences, perplexity varies by less than 1% and accuracy by 0.3 points, because importance depends on the calibration data only through the input energies of the columns. The pool size matters much more. At the same total storage, enlarging the pool from 216 to the whole model lowers perplexity from 12.56 to 10.37 and raises accuracy by 3.2 points, although every extra pointer bit forces slightly more tiles to be replaced; this is the trade-off of Section B, measured end to end. 
+
+Calibration domain. Table 12 gives the full numbers behind the calibration-data paragraph of Section 4.6: calibrating Qwen3-8B on code (Wei et al., 2024) or mathematical text (Paster et al., 2024) instead of C4 keeps 87–94% of the same kept tiles and lowers in-domain perplexity by 1–2% over the C4-calibrated model, while general perplexity and accuracy are close to the C4-calibrated model and worse than it would need to be to call the domain shift useful; importance depends on the calibration data mostly through input energies shared across domains. 
+
+# G. Planning Cost 
+
+Nearest-neighbour search. For models up to 14B we search exactly with a fused GPU kernel; for the 24B and 32B models, for the size sweeps of Section 4.2 and for the generated pool we use an inverted-file index with 65,536 lists (131,072 for the generated pool) and 64 probes. On the configurations where we ran both, the two searches change perplexity by at most 0.5%. For Qwen3-8B at 30%, the inverted-file search (65,536 lists, 32 probes) takes 355 s on one GPU, against about 8 GPU-hours (16 shards) for the exact search; WikiText-2 perplexity is 10.34 against 10.37 and the 5-task average 70.15 against 69.83, both within the 0.5% criterion above. Planning is a one-time cost per target size and needs one GPU. In the size sweeps of Section 4.2, where nearest neighbours are found with an inverted-file index, computing importance, selecting, filling and evaluating one compressed model took on average 1.8 GPU-hours for Qwen3-32B, 1.6 for OLMo-2-32B, 1.1 for Mistral-Small-24B and 0.7 for OLMo-2-13B on an NVIDIA A100-SXM4-80GB, including the evaluation of perplexity and five zero-shot tasks. All 65 compressed models of Figure 5 took 73 GPU-hours in total. 
+
+# H. Full Results of the Comparison with Training-Free Compression 
+
+Table 13 gives the per-task accuracies and the exact storage behind Table 1. All baselines use their official code and default settings, LLM-Pruner without recovery fine-tuning, with seed 0 and the same calibration data. T-ReX draws candidates only from a group of 1,024 columns of the same row and charges a 16-bit index to every tile; at 50% it replaces 65% of the tiles, with a median relative error of 0.72–0.77 in every layer, and collapses (a rerun reproduces its perplexity within 0.4%). Its own evaluation does not include 50%. Adaptations were limited to what the architectures require. LLM-Pruner prunes whole key–value head groups; on OLMo-2, whose query and key normalizations span the whole projection, their weights are pruned together with the removed heads. BlockPruner removes attention or MLP blocks together with the post-norm that follows them on OLMo-2. SliceGPT folds the pre-branch normalization into the adjacent linear layers, which OLMo-2 does not have, so it is not applicable there. SVD-LLM uses its truncation-aware whitening and truncation only (no parameter update or LoRA), 256 calibration sequences of 2048 tokens, and the same rank ratio for all linear layers, chosen so that the whole model reaches the target; we replaced its attention copy for an old library version by the models’ own attention (its 16 One Model, Every Size 
+
+head dimension was hard-coded), computed eigenvalues on the host where the GPU solver failed for the largest matrices, and, for one matrix of Qwen3-32B whose Cholesky factorization failed with the default shift of 10 −6, increased the shift tenfold until it succeeded. COMPOT uses its official default recipe with dynamic allocation across projections and the same calibration data; for a few matrices of OLMo-2-32B its own Cholesky fallback was used. Realized ratios deviate slightly from the targets because LLM-Pruner removes whole head groups and BlockPruner whole blocks. 
+
+Table 13. Full results of Table 1: whole-model compression at 20%, 30% and 50% of the total memory. Stored: memory in 16-bit parameters, including the index. WikiText-2 perplexity and zero-shot accuracy (normalized where available). Model Method Ratio Stored PPL ↓ ARC-c ARC-e HellaS. PIQA WinoG. Avg. ↑
+
+Qwen3-8B Original 0% 8.19B 9.72 56.48 81.06 74.96 77.69 68.03 71.64 LLM-Pruner 20.00% 6.55B 17.26 32.51 54.29 59.62 73.56 60.14 56.02 SliceGPT 19.92% 6.56B 33.06 34.64 59.64 57.53 71.98 63.69 57.50 BlockPruner 20.07% 6.55B 28.64 38.40 61.62 51.81 69.21 58.80 55.97 SVD-LLM 20.01% 6.55B 27.78 40.96 60.65 60.92 72.74 65.35 60.12 COMPOT 20.00% 6.55B 13.14 49.74 71.21 72.41 76.82 68.90 67.82 T-ReX 20.00% 6.55B 14.35 43.52 69.49 60.97 74.05 62.98 62.20 TileWeaver 20.09% 6.55B 10.09 56.31 80.89 73.17 77.26 67.80 71.09 
+
+LLM-Pruner 30.00% 5.73B 33.11 25.77 42.72 45.45 65.83 52.72 46.50 SliceGPT 29.90% 5.74B 46.39 27.39 45.54 47.95 67.90 61.01 49.96 BlockPruner 31.14% 5.64B 52.40 32.34 52.31 41.33 66.38 54.70 49.41 SVD-LLM 30.01% 5.73B 75.63 28.33 46.25 47.03 67.41 59.19 49.64 COMPOT 30.00% 5.73B 19.42 44.62 68.01 65.64 74.54 67.25 64.01 T-ReX 30.00% 5.73B 32.53 32.42 55.64 50.36 69.37 58.72 53.30 TileWeaver 30.09% 5.73B 10.37 55.20 78.96 71.73 76.71 66.54 69.83 
+
+LLM-Pruner 49.98% 4.10B 955.25 23.12 29.97 27.88 52.72 53.20 37.38 SliceGPT 49.98% 4.10B 110.22 21.08 33.21 33.55 58.49 52.01 39.67 BlockPruner 50.49% 4.05B 1684.53 23.81 33.00 29.46 55.28 49.41 38.19 SVD-LLM 50.02% 4.09B 970.73 21.76 28.54 29.47 55.11 50.51 37.08 COMPOT 50.01% 4.09B 109.78 23.89 39.39 39.86 64.15 55.80 44.62 T-ReX 50.00% 4.10B 10959.67 27.13 25.59 27.08 51.03 49.57 36.08 TileWeaver 49.96% 4.10B 11.28 51.45 76.39 67.72 75.79 68.19 67.91 
+
+Qwen3-14B Original 0% 14.77B 8.64 60.32 82.74 78.78 79.87 73.09 74.96 LLM-Pruner 19.98% 11.82B 14.17 42.58 70.79 69.49 76.44 61.80 64.22 SliceGPT 20.00% 11.82B 25.40 38.57 64.52 64.00 74.92 68.51 62.10 BlockPruner 20.45% 11.75B 18.39 39.76 65.82 56.79 70.46 58.33 58.23 SVD-LLM 20.00% 11.81B 23.73 43.94 67.89 66.83 75.08 69.93 64.73 COMPOT 20.00% 11.81B 10.57 54.86 75.38 76.49 78.24 71.59 71.31 T-ReX 20.00% 11.81B 11.80 49.23 72.64 68.62 75.68 68.35 66.90 TileWeaver 20.09% 11.80B 8.85 58.53 82.07 78.02 80.09 73.88 74.52 
+
+LLM-Pruner 30.03% 10.33B 26.87 32.42 56.06 58.69 71.33 58.33 55.37 SliceGPT 30.06% 10.33B 44.35 31.48 52.65 54.53 70.57 65.27 54.90 BlockPruner 30.35% 10.29B 36.57 34.13 52.23 46.28 64.91 54.22 50.35 SVD-LLM 30.02% 10.34B 51.88 35.15 58.29 54.43 71.71 65.98 57.11 COMPOT 30.00% 10.34B 14.44 49.66 72.18 72.44 77.69 72.14 68.82 T-ReX 30.00% 10.34B 15.62 41.30 67.38 59.57 72.74 63.77 60.95 TileWeaver 30.04% 10.33B 9.22 59.39 82.15 77.19 79.71 72.06 74.10 
+
+LLM-Pruner 50.01% 7.38B 213.63 23.63 34.72 30.81 57.34 51.07 39.51 SliceGPT 50.02% 7.38B 133.94 23.38 37.33 37.89 60.23 56.51 43.07 BlockPruner 50.06% 7.38B 659.40 25.77 32.15 29.49 54.46 50.43 38.46 SVD-LLM 50.01% 7.38B 237.16 22.61 32.49 33.86 59.58 53.28 40.36 COMPOT 50.01% 7.38B 61.24 31.31 51.52 49.92 68.66 63.61 53.00 T-ReX 50.00% 7.38B 211.53 23.04 38.30 31.09 58.27 48.62 39.86 TileWeaver 50.01% 7.38B 9.80 54.35 80.22 73.76 78.40 71.90 71.73 
+
+Qwen3-32B Original 0% 32.76B 7.61 60.67 83.00 82.62 81.88 72.77 76.19 LLM-Pruner 20.84% 25.94B 11.47 45.48 68.27 75.21 77.80 62.98 65.95 SliceGPT 19.94% 26.23B 14.34 48.29 72.73 71.92 76.33 75.30 68.91 BlockPruner 20.45% 26.06B 11.72 54.35 75.42 69.58 76.44 63.85 67.93 SVD-LLM 20.02% 26.20B 13.59 49.74 70.71 74.66 77.42 72.38 68.98 
+
+17 One Model, Every Size 
+
+Model Method Ratio Stored PPL ↓ ARC-c ARC-e HellaS. PIQA WinoG. Avg. ↑
+
+COMPOT 20.00% 26.21B 8.82 58.87 78.66 81.22 80.47 70.96 74.04 T-ReX 20.00% 26.21B 9.82 55.80 77.44 76.62 78.40 70.56 71.76 TileWeaver 20.00% 26.21B 7.80 60.15 82.53 82.29 81.61 74.19 76.15 
+
+LLM-Pruner 29.17% 23.20B 14.68 38.31 58.33 71.08 75.57 60.85 60.83 SliceGPT 30.03% 22.92B 22.89 36.09 58.04 61.57 73.39 70.48 59.91 BlockPruner 30.25% 22.85B 18.36 41.04 68.10 57.19 72.63 53.35 58.46 SVD-LLM 30.00% 22.93B 25.79 40.61 64.27 66.87 75.08 70.01 63.37 COMPOT 30.01% 22.93B 9.58 56.06 75.63 79.33 79.76 73.32 72.82 T-ReX 30.00% 22.93B 11.94 49.32 73.86 71.15 76.61 67.09 67.61 TileWeaver 30.00% 22.93B 8.00 59.64 82.62 81.89 81.50 72.22 75.57 
+
+LLM-Pruner 50.01% 16.38B 147.88 26.88 35.82 41.90 60.55 49.57 42.94 SliceGPT 50.05% 16.37B 78.46 24.15 38.22 39.81 61.59 58.56 44.47 BlockPruner 50.22% 16.31B 76.21 25.00 41.46 34.83 58.71 51.62 42.32 SVD-LLM 50.00% 16.38B 156.30 25.68 39.52 39.79 64.15 58.17 45.46 COMPOT 50.00% 16.38B 24.77 44.03 68.52 66.44 75.63 71.27 65.18 T-ReX 50.00% 16.38B 32.77 30.03 51.89 48.10 65.89 56.27 50.44 TileWeaver 49.98% 16.39B 8.35 58.79 81.52 80.44 80.09 71.11 74.39 
+
+OLMo-2-32B Original 0% 32.23B 4.23 62.12 85.98 85.95 82.92 78.30 79.05 LLM-Pruner 19.74% 25.87B 7.66 45.22 72.69 78.28 79.00 72.45 69.53 SliceGPT not applicable (post-norm architecture) 
+
+BlockPruner 20.10% 25.75B 9.31 55.03 80.56 78.99 78.56 72.93 73.21 SVD-LLM 20.01% 25.78B 9.14 46.59 76.89 74.44 78.84 74.43 70.24 COMPOT 20.00% 25.79B 5.47 60.75 85.61 84.00 81.66 78.45 78.09 T-ReX 19.90% 25.82B 6.69 52.73 80.85 80.84 79.76 77.51 74.34 TileWeaver 19.99% 25.79B 4.45 62.20 85.98 85.42 83.03 79.08 79.14 
+
+LLM-Pruner 30.03% 22.55B 11.48 37.20 62.50 73.03 76.44 66.22 63.08 SliceGPT not applicable (post-norm architecture) 
+
+BlockPruner 30.89% 22.28B 16.63 45.39 71.89 70.25 75.24 68.59 66.27 SVD-LLM 30.01% 22.56B 12.58 39.93 69.61 67.89 76.22 70.72 64.87 COMPOT 30.00% 22.56B 6.95 51.19 77.69 79.82 78.94 74.98 72.52 T-ReX 29.95% 22.58B 8.44 45.73 75.04 76.27 77.04 74.82 69.78 TileWeaver 29.96% 22.58B 4.63 62.80 86.15 84.91 82.92 78.85 79.13 
+
+LLM-Pruner 50.03% 16.11B 55.21 26.37 39.60 50.80 66.65 52.80 47.24 SliceGPT not applicable (post-norm architecture) 
+
+BlockPruner 51.29% 15.70B 63.19 26.19 46.04 41.99 60.83 53.35 45.68 SVD-LLM 50.02% 16.11B 42.80 27.47 45.83 45.37 65.72 60.14 48.91 COMPOT 50.01% 16.12B 16.43 36.77 65.19 64.06 73.34 69.38 61.75 T-ReX 49.91% 16.15B 20.23 29.52 49.54 54.88 68.55 64.80 53.46 TileWeaver 49.99% 16.12B 5.15 61.77 85.82 83.80 81.45 78.06 78.18 
+
+Mistral-24B Original 0% 23.57B 5.29 62.80 84.68 83.43 82.43 79.40 78.55 LLM-Pruner 20.02% 18.85B 10.88 52.99 77.61 77.83 77.75 68.82 71.00 SliceGPT 19.94% 18.87B 15.43 38.48 59.64 69.80 75.90 75.30 63.82 BlockPruner 20.42% 18.76B 19.09 44.80 69.91 62.63 75.03 66.54 63.78 SVD-LLM 20.00% 18.86B 20.89 41.21 65.07 64.88 76.17 73.95 64.26 COMPOT 20.00% 18.86B 7.51 56.83 81.99 79.27 81.23 78.06 75.48 T-ReX 19.96% 18.87B 22.49 52.39 78.20 74.95 74.97 69.14 69.93 TileWeaver 19.96% 18.87B 5.49 62.71 84.09 83.60 82.05 79.56 78.40 
+
+LLM-Pruner 30.00% 16.50B 21.19 39.93 64.44 68.00 73.18 60.85 61.28 SliceGPT 29.97% 16.51B 27.11 29.35 46.34 56.24 69.42 69.53 54.18 BlockPruner 30.07% 16.48B 53.58 31.57 50.25 48.83 66.59 55.72 50.59 SVD-LLM 30.01% 16.50B 39.74 30.03 50.84 52.98 71.22 68.35 54.68 COMPOT 30.00% 16.50B 10.94 51.02 78.83 75.71 79.92 76.32 72.36 T-ReX 29.91% 16.52B 112.02 42.49 65.49 66.49 67.41 58.41 60.06 TileWeaver 29.97% 16.51B 5.69 61.60 84.60 83.61 81.88 78.93 78.12 
+
+LLM-Pruner 50.02% 11.78B 738.01 25.43 33.59 34.34 58.76 49.64 40.35 SliceGPT 50.07% 11.77B 71.32 21.84 31.94 34.85 57.94 56.43 40.60 BlockPruner 51.07% 11.53B 4209.84 25.00 29.80 27.79 52.01 50.20 36.96 SVD-LLM 50.01% 11.78B 1615.92 25.00 27.99 31.28 52.50 49.57 37.27 
+
+18 One Model, Every Size 50 60 70 80 Zero-shot avg. (%)            
+
+> 4B 8B 14B 32B
+> Qwen3 50 60 70 80
+> 7B 13B 32B
+> OLMo-2 50 60 70 80
+> 7B-v0.3 Small-24B
+> Mistral 20 50 100 Size relative to the largest model (%) 810 15 20 30 WikiText-2 perplexity
+> 4B 8B 14B 32B
+> 20 50 100 Size relative to the largest model (%) 456810
+> 7B 13B 32B
+> 20 50 100 Size relative to the largest model (%) 56810 15 20
+> Small-24B
+> TileWeaver from the largest model TileWeaver from the second-largest model Natively trained models Best training-free baseline
+
+Figure 5. One model, every size. Zero-shot accuracy (top) and WikiText-2 perplexity (bottom) against the whole-model size relative to the largest model of the family (16-bit storage, including the index). Each curve compresses one pretrained model with TileWeaver, without training, in steps of 5% (largest model, 10–80%) or 10% (second-largest model, 10–70%). Diamonds: the natively trained models of the same family from 4B (Qwen3) and 7B (OLMo-2) up, the smaller ones being out of reach (Section 4.2); grey lines: the best of the six training-free baselines from the same source models at 20%, 30% and 50% (Table 1); grey triangles mark baselines outside the plotted range. Mistral-7B-v0.3 uses a different tokenizer, so only its accuracy is shown. Model Method Ratio Stored PPL ↓ ARC-c ARC-e HellaS. PIQA WinoG. Avg. ↑
+
+COMPOT 50.00% 11.79B 53.52 31.74 54.29 53.86 69.53 66.30 55.14 T-ReX 49.88% 11.81B 7590.51 25.34 27.19 26.86 51.69 51.07 36.43 TileWeaver 49.99% 11.79B 6.69 60.84 84.68 82.66 82.15 76.24 77.31 
+
+# I. Full Results of the Size Sweeps 
+
+Table 14 lists every point of Figure 5. Ratios are the realized compression of the total storage; the size-matched points of Table 2 appear at their exact ratios. The standard error of the five-task average is about 0.5 points per model (binomial over the test questions), and that of MMLU (Table 2) about 0.4. The natively trained models underlying Figure 5 and Table 14 are listed in Table 15. 
+
+Table 14. TileWeaver on the five source models of Figure 5: compression ratio, whole-model size in GB (16-bit), WikiText-2 perplexity, and zero-shot accuracy on the five tasks (normalized where available) with their mean. Source model Ratio GB PPL ↓ ARC-c ARC-e HellaS. PIQA WinoG. Avg. ↑
+
+Qwen3-32B 10.0% 58.98 7.71 60.41 83.46 82.31 81.39 71.98 75.91 15.0% 55.68 7.74 60.58 83.54 82.26 81.94 72.45 76.15 20.0% 52.42 7.80 60.15 82.53 82.29 81.61 74.19 76.15 25.0% 49.16 7.89 59.98 81.86 81.82 81.56 73.16 75.68 30.0% 45.87 8.00 59.64 82.62 81.89 81.50 72.22 75.57 35.0% 42.60 8.07 58.11 81.40 81.47 81.18 71.27 74.69 40.0% 39.32 8.14 58.36 81.65 81.41 81.18 73.16 75.15 45.0% 36.05 8.23 59.47 82.15 80.53 80.69 73.64 75.30 50.0% 32.77 8.35 58.79 81.52 80.44 80.09 71.11 74.39 55.0% 29.50 8.48 56.40 79.63 79.73 79.60 71.82 73.44 60.0% 26.23 8.68 58.87 82.24 79.11 80.90 71.51 74.53 
+
+19 One Model, Every Size 
+
+Source model Ratio GB PPL ↓ ARC-c ARC-e HellaS. PIQA WinoG. Avg. ↑
+
+65.0% 22.94 9.04 56.31 78.11 78.21 78.84 72.22 72.74 70.0% 19.66 9.41 51.71 74.03 77.22 78.35 71.35 70.53 75.1% 16.34 9.55 54.01 75.38 75.71 78.29 70.88 70.85 80.0% 13.11 10.42 54.78 79.08 73.59 76.44 69.93 70.76 Qwen3-14B 10.1% 26.55 8.76 60.07 82.62 78.75 80.14 72.69 74.85 20.1% 23.60 8.85 58.53 82.07 78.02 80.09 73.88 74.52 30.0% 20.66 9.22 59.39 82.15 77.19 79.71 72.06 74.10 40.0% 17.71 9.67 57.94 80.43 75.92 78.51 70.88 72.74 50.0% 14.77 9.80 54.35 80.22 73.76 78.40 71.90 71.73 60.0% 11.82 10.16 54.86 81.06 71.58 77.09 70.80 71.08 70.0% 8.86 11.32 52.13 76.89 68.53 76.33 70.09 68.79 OLMo-2-32B 10.0% 58.05 4.31 62.03 86.11 85.71 82.92 77.98 78.95 14.9% 54.83 4.38 63.14 86.41 85.54 83.30 78.30 79.34 20.0% 51.58 4.45 62.20 85.98 85.42 83.03 79.08 79.14 25.0% 48.37 4.53 62.80 85.94 85.14 82.92 78.69 79.10 30.0% 45.15 4.63 62.80 86.15 84.91 82.92 78.85 79.13 35.0% 41.93 4.74 62.03 85.44 84.78 81.50 78.45 78.44 40.0% 38.70 4.85 60.75 86.11 84.42 81.61 78.14 78.21 45.0% 35.47 4.99 61.18 86.15 84.33 81.66 77.43 78.15 50.0% 32.24 5.15 61.77 85.82 83.80 81.45 78.06 78.18 55.0% 29.02 5.32 59.64 84.85 83.67 81.12 78.37 77.53 57.5% 27.42 5.42 59.30 84.76 83.14 80.85 77.51 77.11 59.9% 25.82 5.52 58.87 84.05 83.09 80.74 78.22 76.99 65.0% 22.58 5.78 59.73 84.13 82.20 80.47 77.74 76.85 70.0% 19.35 6.04 57.17 83.16 81.28 79.92 77.74 75.85 75.0% 16.14 6.38 55.03 82.03 80.67 80.09 78.06 75.18 77.3% 14.62 6.58 53.50 81.78 80.62 80.25 76.95 74.62 77.4% 14.58 6.60 53.07 81.06 80.43 79.98 77.82 74.47 79.9% 12.93 6.92 51.79 79.00 79.58 80.58 77.27 73.64 OLMo-2-13B 9.9% 24.71 5.14 53.58 80.72 83.55 81.94 77.98 75.55 20.0% 21.96 5.33 55.89 82.24 83.05 82.21 77.51 76.18 30.0% 19.21 5.58 54.18 81.27 82.45 81.94 77.27 75.42 40.0% 16.47 5.88 54.01 81.40 81.84 80.96 76.56 74.95 50.0% 13.73 6.26 52.73 80.35 81.23 80.36 75.69 74.07 60.0% 10.98 6.82 54.27 80.64 79.67 79.92 74.74 73.85 70.0% 8.23 7.62 51.45 77.23 77.06 78.67 72.77 71.44 OLMo-2-7B 29.9% 10.23 6.79 53.58 80.81 78.36 80.63 71.98 73.07 49.9% 7.31 7.70 50.09 78.79 76.03 78.18 70.09 70.64 70.0% 4.38 10.16 41.64 72.60 68.64 75.46 66.93 65.05 Mistral-Small-24B 10.0% 42.45 5.36 63.40 84.51 83.37 82.15 79.87 78.66 14.9% 40.10 5.42 63.05 84.51 83.47 82.10 78.69 78.36 20.0% 37.73 5.49 62.71 84.09 83.60 82.05 79.56 78.40 25.0% 35.38 5.58 62.46 84.13 83.40 82.10 79.40 78.30 30.0% 33.02 5.70 61.60 84.60 83.61 81.88 78.93 78.12 35.0% 30.66 5.82 61.69 84.30 83.32 81.66 77.90 77.77 40.0% 28.30 6.00 61.69 84.13 83.33 81.99 77.98 77.82 42.8% 26.98 6.14 60.84 84.22 83.13 82.15 77.43 77.55 45.0% 25.94 6.27 59.81 83.92 82.65 82.43 76.56 77.07 50.0% 23.58 6.70 60.84 84.68 82.66 82.15 76.24 77.31 55.0% 21.22 7.01 59.81 82.53 82.16 82.10 75.37 76.39 60.0% 18.88 7.49 60.24 83.54 81.44 81.61 74.66 76.30 64.0% 16.96 8.26 57.59 83.08 80.59 80.85 74.59 75.34 65.0% 16.51 8.72 57.68 82.45 80.31 81.12 75.37 75.39 69.3% 14.48 9.43 56.74 83.25 79.05 80.14 73.80 74.60 70.0% 14.15 9.68 56.40 82.95 78.67 80.41 73.40 74.37 75.0% 11.79 14.48 55.55 80.93 73.81 77.80 69.61 71.54 80.0% 9.43 19.74 47.53 73.57 71.05 73.67 65.19 66.20 
+
+20 One Model, Every Size 
+
+Table 15. Natively trained models of Figure 5: size in GB (16-bit), WikiText-2 perplexity and mean zero-shot accuracy over five tasks. PPL is omitted for Mistral-7B-v0.3 (not comparable across tokenizers, as in Table 2). Model GB PPL ↓ Avg. ↑
+
+Qwen3-0.6B 1.19 20.96 52.13 Qwen3-1.7B 3.44 16.67 61.11 Qwen3-4B 8.05 13.64 68.43 Qwen3-8B 16.38 9.72 71.64 Qwen3-14B 29.54 8.64 74.96 Qwen3-32B 65.52 7.60 76.19 OLMo-2-1B 2.97 9.27 64.95 OLMo-2-7B 14.60 6.10 75.36 OLMo-2-13B 27.43 5.00 76.09 OLMo-2-32B 64.47 4.23 79.05 Mistral-7B-v0.3 14.50 – 74.27 Mistral-Small-24B 47.15 5.28 78.55 
+
+# J. Combining TileWeaver with Quantization 
+
+TileWeaver keeps every stored weight in 16 bits, but its kept tiles can be quantized like any weight. Here the kept tiles are stored in 4 bits with row groups (the same tile row of 32 neighbouring kept tiles, 128 weights per group, with a 16-bit scale and zero point), and the 5% most used kept tiles in 8 bits; replaced tiles remain pointers. Table 16 lists these models with the bits per weight of the linear layers and the whole-model size, next to GPTQ, AWQ and AQLM checkpoints of the same models at similar rates. Around 3 bits per weight, TileWeaver with 4-bit kept tiles is on par with the scalar quantizers (for Qwen3-32B, 8.59 at 3.01 bits against 9.21 and 8.73 at 3.15 bits), and it remains usable at 2.3–2.5 bits, where scalar 2-bit quantization collapses; the learned vector quantizer AQLM is comparable or better at 2–3 bits, and at 4 bits plain quantization is better. With the generated pool and the same kept tiles, Qwen3-8B at 70% reaches 13.73 at 2.15 bits per weight, against 23.03 at 1.92 bits with the kept-tile pool. A systematic study of the combination is left for future work. 
+
+Table 16. TileWeaver with 4-bit kept tiles and weight-only quantizers on Qwen3. Bits: bits per weight of the linear layers including all indices, scales and pointers; GB: whole-model storage; PPL: WikiText-2; Avg.: mean zero-shot accuracy over five tasks. GPTQ, AWQ and AQLM are publicly released checkpoints of these models; GPTQ and AWQ use group size 128. Model Method Setting Bits GB PPL ↓ Avg. ↑
+
+Qwen3-8B TileWeaver + 4 bit 30% 3.48 5.51 10.75 68.42 TileWeaver + 4 bit 40% 3.11 5.19 11.18 67.79 TileWeaver + 4 bit 50% 2.75 4.88 11.86 65.91 TileWeaver + 4 bit 60% 2.34 4.52 13.97 62.58 TileWeaver + 4 bit 70% 1.92 4.16 23.03 56.00 TileWeaver + 4 bit 75% 1.64 3.91 105.10 46.87 TileWeaver (generated) + 4 bit 50% 2.83 4.95 11.26 68.50 TileWeaver (generated) + 4 bit 70% 2.15 4.36 13.73 64.72 GPTQ 4-bit, g128 4.16 6.10 10.09 70.05 GPTQ 3-bit, g128 3.15 5.23 11.47 66.06 GPTQ 2-bit, g128 2.15 4.35 146.10 36.27 AWQ 4-bit, g128 4.16 6.10 10.14 69.97 AWQ 3-bit, g128 3.15 5.22 11.84 65.54 AQLM 4-bit 4.01 5.97 10.43 71.18 AQLM 3-bit 3.01 5.10 12.51 68.90 AQLM 2-bit 2.31 4.49 13.27 65.61 Qwen3-14B TileWeaver + 4 bit 20% 3.91 9.57 8.93 73.82 TileWeaver + 4 bit 30% 3.55 8.98 9.45 72.98 TileWeaver + 4 bit 45% 3.04 8.14 9.90 71.77 TileWeaver + 4 bit 50% 2.87 7.86 10.02 71.23 TileWeaver + 4 bit 60% 2.49 7.23 10.51 70.14 TileWeaver + 4 bit 70% 2.10 6.58 12.02 66.91 TileWeaver + 4 bit 75% 1.88 6.21 14.36 63.08 TileWeaver + 4 bit 80% 1.60 5.75 37.24 52.24 GPTQ 4-bit, g128 4.16 9.98 8.85 73.91 GPTQ 3-bit, g128 3.15 8.32 10.18 71.56 
+
+21 One Model, Every Size 
+
+Table 17. Text-only evaluation of Qwen3.8-27B with its language model compressed by TileWeaver, calibrated on text alone (Section 4.5). PPL: WikiText-2; Avg.: mean zero-shot accuracy over five tasks. Ratio PPL ↓ Avg. ↑
+
+Original 7.05 74.43 20% 7.12 74.48 30% 7.29 75.86 50% 7.58 74.89 
+
+Table 18. Image generation with Qwen-Image compressed by TileWeaver (Section 4.5), against the original model, on MJHQ-1K. LPIPS is to the output of the original model at the same seed and prompt (not applicable at 0%). Ratio ImageReward ↑ CLIP ↑ LPIPS ↓
+
+Original 1.243 27.11 –20% 1.218 27.09 0.245 30% 1.218 27.08 0.296 50% 1.204 26.94 0.367 70% 1.153 26.63 0.435 Model Method Setting Bits GB PPL ↓ Avg. ↑
+
+AWQ 4-bit, g128 4.16 9.98 8.83 74.24 AWQ 3-bit, g128 3.15 8.31 9.66 71.50 Qwen3-32B TileWeaver + 4 bit 20% 3.96 18.58 7.96 75.40 TileWeaver + 4 bit 30% 3.65 17.37 8.18 74.58 TileWeaver + 4 bit 50% 3.01 14.84 8.59 73.70 TileWeaver + 4 bit 55% 2.85 14.23 8.73 72.56 TileWeaver + 4 bit 60% 2.69 13.61 8.93 73.34 TileWeaver + 4 bit 70% 2.33 12.22 9.70 70.13 GPTQ 4-bit, g128 4.16 19.34 7.92 75.58 GPTQ 3-bit, g128 3.15 15.41 9.21 72.18 AWQ 4-bit, g128 4.16 19.32 7.83 75.74 AWQ 3-bit, g128 3.15 15.39 8.73 71.90 
+
+# K. Full Results Beyond Autoregressive Language Models 
+
+Table 17 gives the text-only perplexity and zero-shot accuracy behind the vision-language paragraph of Section 4.5, at the ratios of Table 4 plus the original model; the compressed model is only ever asked for text in these runs. Table 18 gives the image-generation metrics behind the image-generation paragraph of Section 4.5 at every evaluated ratio, including LPIPS to the original model’s output at 50%. 22

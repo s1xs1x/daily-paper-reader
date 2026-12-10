@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-09</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-10</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 17 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-09 04:53:32 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-10 08:30:41 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日筛选17篇论文（精读6篇、速读11篇），聚焦模型压缩与低比特推理。最值得关注的是BiLSTM情感分类器面向CPU部署的嵌入感知剪枝、蒸馏与量化（10.0分），以及TempQuant自适应温度量化（8.0分）。普通读者可优先看前者的部署思路，再结合BitPrefill等低比特加速工作判断落地可行性。</p>
+<p>今日精读6篇、速读11篇，共筛出17篇，重点聚焦大模型量化与高效推理。最值得看的是《Quantization Scientist》（9.0/10）用智能体自动发现LLM服务的量化配方，以及《CommitQuant》（8.0/10）针对多模态扩散语言模型的量化方案。普通读者可先读这两篇精读文章的摘要，再按需跟进混合线性注意力KV缓存量化等速读方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,7 +81,7 @@
     <strong class="dpr-home-dashboard-count">6 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Where the Weights Are: Embedding-Aware Pruning, Distillation, and Quantization of BiLSTM Sentiment Classifiers for CPU Deployment">Where the Weights Are: Embedding-Aware Pruning, Distillation, and Quantization of BiLSTM Sentiment Classifiers for CPU Deployment</span></li><li><span class="dpr-home-dashboard-paper-title" title="TempQuant: Learning Adaptive Temperatures for Quantized Language Models">TempQuant: Learning Adaptive Temperatures for Quantized Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="BQ-LoRA: Binary-Quantized Low-Rank Adapters as Implicit Regularizers for Parameter-Efficient Fine-Tuning">BQ-LoRA: Binary-Quantized Low-Rank Adapters as Implicit Regularizers for Parameter-Efficient Fine-Tuning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Quantization Scientist: Agent-Driven Discovery of Optimized Quantization Recipes for LLM Serving">Quantization Scientist: Agent-Driven Discovery of Optimized Quantization Recipes for LLM Serving</span></li><li><span class="dpr-home-dashboard-paper-title" title="CommitQuant: Commitment-Aware Quantization for Multimodal Diffusion Language Models">CommitQuant: Commitment-Aware Quantization for Multimodal Diffusion Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling">CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling</span></li></ul>
   </div>
   <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>6</strong></span></div>
 </section>
@@ -94,7 +94,7 @@
     <strong class="dpr-home-dashboard-count">11 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SoU-RHS: Bayesian Structured Sparsity for Compact Architecture Recovery in CNNs">SoU-RHS: Bayesian Structured Sparsity for Compact Architecture Recovery in CNNs</span></li><li><span class="dpr-home-dashboard-paper-title" title="BitPrefill: W1.58A4 Tensor-Core Acceleration for Compute-Bound LLM Prefill">BitPrefill: W1.58A4 Tensor-Core Acceleration for Compute-Bound LLM Prefill</span></li><li><span class="dpr-home-dashboard-paper-title" title="Exploring the Potential of Ultra-Low-Bit Inference on LLM Accelerators">Exploring the Potential of Ultra-Low-Bit Inference on LLM Accelerators</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="RTAQ: Reasoning Termination Aware Quantization for Mixture of Experts Architectures">RTAQ: Reasoning Termination Aware Quantization for Mixture of Experts Architectures</span></li><li><span class="dpr-home-dashboard-paper-title" title="Multiplier-less Neural Network Inference for Low-Power Embedded LSTMs">Multiplier-less Neural Network Inference for Low-Power Embedded LSTMs</span></li><li><span class="dpr-home-dashboard-paper-title" title="Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs">Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs</span></li></ul>
   </div>
   <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>11</strong></span></div>
 </section>

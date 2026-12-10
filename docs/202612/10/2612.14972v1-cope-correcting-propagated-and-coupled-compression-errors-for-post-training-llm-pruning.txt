@@ -1,0 +1,1583 @@
+Title: CoPE: Correcting Propagated and Coupled Compression Errors for Post-Training LLM Pruning
+
+URL Source: https://arxiv.org/pdf/2612.14972v1
+
+Published Time: Thu, 10 Dec 2026 03:17:57 GMT
+
+Number of Pages: 17
+
+Markdown Content:
+# CoPE: Correcting Propagated and Coupled Compression Errors for Post-Training LLM Pruning 
+
+# Heming Lu 1∗, Chao Zhang 1∗, Hang Zou 2, Li Wang 3, Samson Lasaulce 4, Lingyan Zhang 1†, Kehua Guo 1,5 , Merouane Debbah 2
+
+> 1
+
+School of Computer Science and Engineering, Central South University 
+
+> 2
+
+Research Institute for Digital Future, Khalifa University, Abu Dhabi, UAE 
+
+> 3
+
+School of Mathematics and Statistics, Central South University 
+
+> 4
+
+CRAN, University of Lorraine, CNRS, Nancy, France 
+
+> 5
+
+School of Artificial Intelligence, Central South University heminglu@csu.edu.cn, lingyan_zhang@csu.edu.cn 
+
+Abstract 
+
+Post-training pruning reduces the inference cost of large language models without retraining. Most existing methods prune each linear layer in isolation, overlooking errors prop-agated from previously pruned layers and errors introduced when projections involved in the same attention operation are pruned independently. We present CoPE , which formu-lates post-training pruning as a sequence of dependent sparse projections. Each projection is defined by a corrected tar-get and two curvature matrices constructed from the model pruned so far, allowing propagated and coupled errors to be expressed within the same sparse reconstruction objective. For propagated errors, CoPE estimates the inherited output residual from paired dense and progressively pruned streams and uses it to shift the projection target before mask selec-tion. For coupled errors, CoPE first prunes one projection. It then uses the pruned projection to set the target and cur-vature for pruning its partner against the dense pre-softmax attention logits. Across OPT and LLaMA models, integrating CoPE into Wanda, SparseGPT, and OBR improves perfor-mance under both unstructured and semi-structured sparsity, reducing perplexity by up to 46% while retaining practical post-training efficiency. These results extend layer-wise prun-ing beyond isolated weight reconstruction by correcting errors across sequential pruning steps and interdependent attention operations. 
+
+Code — https://github.com/lhm2002/CoPE 
+
+# Introduction 
+
+Large language models (LLMs) achieve strong performance but incur substantial memory and inference costs (Vaswani et al. 2017; Zhang et al. 2022). Post-training pruning reduces these costs without task-specific retraining by imposing un-structured or semi-structured sparsity on a pretrained model. Recent one-shot methods make this process practical through layer-wise second-order reconstruction or activation-aware saliency (Frantar and Alistarh 2023; Sun et al. 2024; Guo, 
+
+> ∗
+
+These authors contributed equally. 
+
+> †
+
+Corresponding author. 
+
+Benini, and Li 2026). Their efficiency comes from decom-posing a Transformer into independent reconstruction prob-lems, one for each weight matrix. Independent reconstruction discards two dependencies created by sequential pruning. First, propagated error ac-cumulates because every preceding mask changes the acti-vations received by later layers. Second, coupled error arises when multiple linear projections are evaluated only through a composed operation: matching their individual outputs need not preserve the output of their composition. Both depen-dencies are determined by earlier pruning decisions, yet con-ventional layer-wise objectives construct each new mask as if the layer still operated in isolation. Post-training quantization has studied related dependen-cies: GPTAQ and QEP align a quantized layer along the com-pressed activation trajectory, while BOA derives attention-aware curvature for individual projections (Li et al. 2025; Arai and Ichikawa 2025; Kim et al. 2025). These results do not supply the missing pruning objective. Standard weight quantization retains the dense parameter layout and assigns a quantized value at every coordinate, whereas pruning makes a discrete mask decision about which coordinates remain available for compensation. Moreover, propagated alignment and coupled curvature cannot simply be added as indepen-dent corrections. Once a sparse mask has been chosen, it changes both the residual that the next projection must re-cover and the geometry used to select the next mask. The missing piece is therefore a sparse projection that uses the model pruned so far to determine both quantities before choosing the next mask. We address this gap with CoPE , a unified error-aware sparse-projection framework. CoPE parameterizes every pruning step by a corrected center and two symmetric positive-definite curvature matrices. The center specifies the dense target to be approximated, while the matrices induce the output- and input-side metric under which a sparse ap-proximation is chosen. Propagated-error correction is the first special case: paired dense and compressed streams es-timate the inherited output residual, which shifts the center before mask selection while leaving the pruning backend un-arXiv:2612.14972v1 [cs.LG] 9 Dec 2026 changed. Coupled-operation correction is the second special case: CoPE first prunes one projection, then derives both the center and curvature for its partner from the remaining er-ror of the composed pre-softmax logits. For Q–K pruning, this formulation yields a residual-aware, Kronecker-factored quadratic that captures the dependence of key pruning on the already-pruned query and supports both row-wise and block-coupled solvers. The same projection principle there-fore corrects errors across sequential layers and across cou-pled operations without treating them as unrelated modules. We evaluate CoPE on OPT and LLaMA models under 50– 70% unstructured sparsity and 2:4/4:8 semi-structured spar-sity. Across these settings, integrating CoPE into SparseGPT, Wanda, and OBR consistently improves the matched back-bones, with particularly large gains in high-sparsity configu-rations, while retaining one-shot post-training efficiency. Our main contributions are: 
+
+• We formulate CoPE as a unified sparse-projection frame-work that incorporates errors inherited from earlier prun-ing steps through a corrected target and two curvature matrices. 
+
+• We derive propagated-error correction and Q–K-coupled pruning as two special cases of this framework, showing how the corresponding targets and curvature matrices are constructed from the progressively pruned model. 
+
+• We validate CoPE with SparseGPT, Wanda, and OBR on OPT and LLaMA models across unstructured and semi-structured sparsity. Integrating CoPE into existing prun-ing methods consistently improves language-modeling performance with modest one-time pruning overhead and no inference-time cost. 
+
+# Related Work 
+
+Layer-Wise Post-Training Compression 
+
+Post-training compression reduces the cost of a pretrained model without end-to-end retraining. Most practical methods make this problem tractable by processing one linear layer at a time. Each layer is assigned a local target, usually its dense output on a calibration set, and the compressed weights are chosen to minimize the corresponding reconstruction error. This layer-wise decomposition is shared by both post-training pruning and post-training quantization (PTQ). For pruning, Optimal Brain Damage and Optimal Brain Surgeon introduced Hessian-based saliency and compensa-tion after weight removal (LeCun, Denker, and Solla 1989; Hassibi, Stork, and Wolff 1993). Optimal Brain Compression (OBC) later turned this principle into a practical layer-wise framework (Frantar, Singh, and Alistarh 2022). SparseGPT scales the same second-order reconstruction view to large language models through a shared input Hessian and block-wise updates, while Wanda uses activation-weight saliency to construct masks with much lower calibration cost (Frantar and Alistarh 2023; Sun et al. 2024). Subsequent methods im-prove mask allocation, mask refinement, or restoration within this pipeline. Examples include DSnoT and OWL (Zhang et al. 2024; Yin et al. 2024), APT and OPTIMA (Zhao et al. 2024; Mozaffari et al. 2025), MaskLLM (Fang et al. 2024), Sparsity Induction (Jiang et al. 2026), and OBR (Guo, Benini, and Li 2026). Despite different mask constraints and solvers, these methods primarily evaluate each layer against a locally constructed reconstruction objective. Layer-wise PTQ follows a closely related formulation. OBQ applies inverse-Hessian compensation after each rounding decision, and GPTQ makes this procedure prac-tical for large Transformers through shared curvature and batched Cholesky updates (Frantar, Singh, and Alistarh 2022; Frantar et al. 2023). AWQ and SmoothQuant instead rescale channels to protect activation-salient weights or bal-ance weight and activation ranges (Lin et al. 2024; Xiao et al. 2023). Rotation- and transformation-based methods, in-cluding QuIP#, QuaRot, SpinQuant, and FlatQuant, reshape weights and activations before applying a low-bit quantizer (Tseng et al. 2024; Ashkboos et al. 2024; Liu et al. 2025; Sun et al. 2025). Although their error models differ, these meth-ods still obtain scalability by reducing model compression to a sequence of layer-wise calibration problems. 
+
+Beyond Layer-Wise Reconstruction 
+
+A limitation of independent layer-wise compression is that the input to a later layer changes after earlier layers have been compressed. GPTAQ addresses this trajectory mismatch in PTQ by using inputs from the progressively quantized model while matching the corresponding full-precision output (Li et al. 2025). QEP derives a corrected continuous target for this asymmetric objective and scales the correction to reduce overfitting (Arai and Ichikawa 2025). Recent work (Li et al. 2026) further accounts for errors introduced by the evolving compensated weights. These methods show that propagated error should modify the objective of a later compression step, rather than be treated only as an error observed after compression. Compression errors can also arise within one Transformer block. Attention uses several projections through composed operations, so preserving every projection independently need not preserve the complete attention computation. BOA captures this dependency for PTQ by replacing the usual input-only curvature with attention-aware Kronecker fac-tors (Kim et al. 2025). This makes the sensitivity of a quan-tized projection depend on the other projections involved in the attention operation. Propagated-error correction and attention-aware curvature therefore address two distinct fail-ures of purely layer-wise PTQ: changes inherited from earlier layers and dependencies between coupled projections. These advances do not directly resolve the pruning prob-lem. Quantization retains a value at every weight location, whereas pruning must decide which weights are removed and therefore unavailable for later compensation. The propagated or coupled error must consequently influence mask selection before weights are discarded. Existing post-training pruning has mainly improved layer-wise saliency, sparsity allocation, or compensation under a locally defined target; it has not systematically incorporated errors from earlier masks or cou-pled projections when constructing the next sparse objective. CoPE addresses this gap by using the pruning decisions al-ready made to determine both the corrected target and the curvature for the next mask. Thus, going beyond layer-wise compression has been actively studied in PTQ, but remains insufficiently investigated in post-training pruning. 
+
+# Methodology 
+
+CoPE uses the model pruned so far to construct the objective for the next pruning decision. It represents both propagated and coupled errors through one sparse projection specified by a corrected target U and left and right curvature matri-ces (HL, HR). The propagated-error case changes the tar-get while remaining row-separable; the Q–K case fixes the pruned query and uses its remaining logit error to determine both the key target and cross-row curvature. We first de-fine this common projection, then derive the two cases and their compatible row-wise or block-coupled solvers. Proof sketches accompany the propositions, with complete deriva-tions in the appendix. 
+
+Unified Pruning Objective 
+
+Both error-correction problems derived below reduce to the same sparse projection after completing the square. Let 
+
+Cρ contain matrices satisfying the required unstructured or 
+
+N :M sparsity. Given a corrected dense target U ∈ Rm×d
+
+and symmetric positive-definite curvature matrices HL ∈
+
+Rm×m and HR ∈ Rd×d, CoPE solves 
+
+ΠCρ (U; HL, HR) = arg min ˆ︂ 
+
+> W∈C ρ
+
+12 Tr [︂ HL(ˆ︂ W − U)HR(ˆ︂ W − U)⊤]︂ .
+
+(1) The three arguments separate error modeling from sparse optimization. The target U specifies the dense weights that the sparse matrix should approximate after correction. The two curvature matrices determine how strongly errors are pe-nalized along output and input directions, since the objective equals 12 ∥H1/2 
+
+> L
+
+(ˆ︂ W − U)H1/2 
+
+> R
+
+∥2 
+
+> F
+
+. Damping is used when an empirical curvature is singular so that this metric and the required linear systems remain well defined. When HL = I, Eq. (1) separates across output rows and can be solved by a standard layer-wise pruning backend using the corrected target U. When HL̸ = I, errors in different output rows interact, requiring either a row-wise relaxation or a block-coupled solver. The following two subsections derive how propagated and Q–K-coupled errors determine 
+
+(U, HL, HR) and which solver applies. 
+
+Correcting Propagated Error 
+
+Consider a linear module with dense weight W ∈ Rm×d.We process modules in execution order and run the same N
+
+calibration tokens through a dense reference model and the model pruned so far. Their inputs to the current module are 
+
+Xr and Xc, respectively. The output error inherited from earlier masks is 
+
+R = Xr W⊤ − XcW⊤. (2) A conventional layer-wise objective reconstructs XcW⊤ and therefore accepts R. CoPE instead allows the current weights to absorb a controlled fraction of this error: 
+
+min ˆ︂ 
+
+> W∈C ρ
+
+12N⃦⃦⃦ Xc(ˆ︂ W − W)⊤ − αR⃦⃦⃦ 2
+
+> F
+
++ λ
+
+2⃦⃦⃦ˆ︂ W − W⃦⃦⃦ 2
+
+> F
+
+.
+
+(3) Here α ∈ [0 , 1] controls the correction. Setting α = 0 recov-ers the usual local target, whereas α = 1 attempts to recover the complete reference output. Intermediate values reduce over-correction when the residual is estimated from a small calibration set or cannot be represented by the chosen sparse mask. 
+
+Proposition 1 (Residual-aware sparse projection) Define the input curvature Hλ, residual cross-term B, and corrected target U by 
+
+Hλ = 1
+
+N X⊤ 
+
+> c
+
+Xc + λI, B = αN R⊤Xc, (4) 
+
+U = W + BH −1 
+
+> λ
+
+. (5) 
+
+Then Eq. (3) is equivalent, up to a constant independent of ˆ︂ 
+
+W, to ˆ︂ 
+
+W⋆ = Π Cρ (U; I, Hλ). (6) 
+
+Proof sketch. Let ∆W =ˆ︂ W − W. Expanding Eq. (3) gives the quadratic 12 Tr(∆ WH λ∆W⊤) − Tr( B∆W⊤) + 
+
+C. Its unconstrained stationary point is D = BH −1 
+
+> λ
+
+.Completing the square around D produces Eq. (6) with 
+
+U = W + D; the sparsity constraint is unchanged. The appendix gives the complete expansion. Proposition 1 converts propagated output error into a shift of the pruning center. The cross-term B maps the inherited residual into weight coordinates, and H−1 
+
+> λ
+
+scales this correc-tion by the input sensitivity: directions with larger curvature are changed more conservatively. The coefficient α controls how much propagated error is assigned to the current layer, while λ stabilizes poorly observed directions. Crucially, Eq. (6) has HL = I and is therefore the row-separable regime of the unified objective. Classical pruning backends can solve it by replacing the dense weights with 
+
+U. OBS and SparseGPT use H−1 
+
+> λ
+
+for saliency and compen-sation, OBR applies its group restoration to (U, Hλ), and Wanda evaluates its native score using U and Xc. CoPE can therefore be integrated seamlessly into existing layer-wise pruning methods: it supplies the corrected target and curva-ture, while each method retains its original mask-selection and compensation procedure. 
+
+Correcting Q–K Coupling 
+
+Before the softmax, query and key projections are connected directly through matrix multiplication, with no intervening nonlinear operation. Attention therefore depends on their composed logits, not on either projection alone. For one head with Wq , Wk ∈ Rr×d, the dense reference logits are 
+
+Lr = ( Xr W⊤ 
+
+> q
+
+)( Xr W⊤ 
+
+> k
+
+)⊤. (7) We first prune the query using Proposition 1, and then fix both its sparse weights and output: ˆ︂ 
+
+Wq = Π Cρ (Uq ; I, Hλ,q ), Aq = Xcˆ︂ W⊤ 
+
+> q
+
+. (8) Joint optimization over sparse Wq and Wk is bilinear and nonconvex. Fixing the pruned query removes this bilinearity, so the remaining problem is a quadratic in the key. The logit error left for the key is 
+
+Rqk = Lr − Aq WkX⊤ 
+
+> c
+
+. (9) We restore a controlled fraction of this error by solving 
+
+min ˆ︂  
+
+> Wk∈C ρ
+
+12N 2⃦⃦⃦ Aq (ˆ︂ Wk − Wk)X⊤ 
+
+> c
+
+− αqk Rqk ⃦⃦⃦ 
+
+> 2
+> F
+
+. (10) As with α, choosing αqk < 1 limits over-correction when the calibration residual is noisy or the target cannot be rep-resented at the required sparsity. The factor N 2 averages the reconstruction error over the N × N token-pair logits. The two-sided curvature is not imposed heuristically. For 
+
+∆Wk =ˆ︂ Wk − Wk, vectorizing the quadratic term in Eq. (10) gives the exact undamped Hessian (︃ 
+
+1
+
+N X⊤ 
+
+> c
+
+Xc)︃ ⊗(︃ 1
+
+N A⊤ 
+
+> q
+
+Aq)︃ .
+
+The Kronecker structure follows from multiplying the key perturbation by Aq on the left and X⊤ 
+
+> c
+
+on the right. We damp the two factors separately because empirical factors can be singular and a full (rd ) × (rd ) solve is impractical. This damped factorization preserves the two-sided structure while requiring only an r × r and a d × d system. 
+
+Proposition 2 (Q–K-coupled sparse projection) Under the damped Kronecker approximation, define 
+
+Hqk L = 1
+
+N A⊤ 
+
+> q
+
+Aq + λLI, (11) 
+
+Hqk R = 1
+
+N X⊤ 
+
+> c
+
+Xc + λRI,
+
+Bqk = αqk 
+
+N 2 A⊤ 
+
+> q
+
+Rqk Xc, (12) 
+
+Uk = Wk + ( Hqk L )−1Bqk (Hqk R )−1. (13) 
+
+The key update is the unified projection ˆ︂ 
+
+W⋆k = Π Cρ (Uk; Hqk L , Hqk R ). (14) 
+
+Proof sketch. Writing ∆Wk =ˆ︂ Wk − Wk and expanding Eq. (10) gives a two-sided quadratic  
+
+> 12
+
+Tr( Hqk L ∆WkHqk R ∆W⊤ 
+
+> k
+
+) − Tr( Bqk ∆W⊤ 
+
+> k
+
+) + C under the damped Kronecker approximation. Its stationary point satisfies Hqk L DkHqk R = Bqk . Completing the square around 
+
+Dk = ( Hqk L )−1Bqk (Hqk R )−1 yields Eq. (14). The appendix provides the complete trace expansion. Proposition 2 shows how the pruned query affects both parts of the next pruning problem. Through Rqk and Bqk ,it shifts the key center toward recovery of the dense log-its. Through Hqk L , it also determines how errors are shared across key rows, while Hqk R retains the usual input-channel geometry. If the remaining logit residual is zero, the center shift vanishes, but the query-dependent curvature still mea-sures the sensitivity of key perturbations. The result therefore separates correction of the target from coupling of the error metric. We further extend this formulation to rotary position em-beddings (RoPE) and grouped-query attention (GQA). GQA is handled by aggregating the objectives of all query heads sharing the same key head, while RoPE leads to a position-aware quadratic whose separable curvature approximation preserves the practical two-sided CoPE solver. The complete derivations are provided in the appendix. We consider two practical solvers for Eq. (14): a row-wise relaxation that is directly compatible with existing pruning backends, and a more costly block-coupled solver that retains the left curvature. In the first approach, we keep the coupled center Uk from Eq. (13) but relax only the left metric in the sparse projection by setting it to I. The resulting problem is ˆ︂ 
+
+Wk = Π Cρ (Uk; I, Hqk R ). (15) The left curvature still affects mask selection through Uk =
+
+Wk + ( Hqk L )−1Bqk (Hqk R )−1; only its cross-row interac-tions are omitted from the subsequent projection. The prob-lem is thus row-separable and has the same solver form as propagated-error correction, while retaining a center derived from the composed Q–K logits. This relaxation trades cross-row curvature information for direct compatibility with ex-isting pruning backends. The second approach retains Hqk L more directly but avoids an exact solver that would couple all key rows and become costly as the head dimension grows. We partition the rows into small blocks {I t} and neglect curvature terms between different blocks. This approximation interpolates between the row-wise relaxation (block size one) and the full cross-row geometry (one block containing all rows). Within a block, suppose row i has been sparsified and let the row vector 
+
+δi =ˆ︁ wk,i − uk,i ∈ R1×d denote its compression error. Holding this row fixed and minimizing the block objective over the remaining rows J = It \{ i} gives the compensation update 
+
+Uk, J ← Uk, J −(︂ Hqk L, J J )︂ 
+
+> −1
+
+Hqk L, J iδi. (16) Equation (16) is the conditional minimizer, not an extra cor-rection heuristic: compressing one row changes the optimal working targets of the still-uncompressed rows in the same block. Rows are then processed sequentially with the shared right curvature Hqk R . The appendix derives this update, its Schur-complement cost, and the exact Kronecker fixed-mask solution. Thus, block size explicitly controls the trade-off between cross-row fidelity and cost without changing the unified Q–K objective. All linear systems are solved by damped Cholesky factor-ization; the displayed inverses need not be formed explicitly. The Q–K step reuses the input-side curvature; the block-coupled variant adds only the head-wise r × r factor Hqk L .The N × N logit residual is also never materialized because its cross-term factorizes into matrices already accumulated for the two curvature factors. Algorithm 1 summarizes the procedure; complete proofs, cross-row compensation, and residual factorization are in the appendix. Model Pruner CoPE 50% sparsity 60% 70% Unstr. 2:4 4:8 Unstr. Unstr. WT2 C4 WT2 C4 WT2 C4 WT2 C4 WT2 C4 LLaMA-3.2-1B Dense: 9.75/14.02 SparseGPT × 15 .21 27 .74 25 .31 51 .79 19 .76 39 .79 24 .62 51 .89 73 .56 178 .21 
+
+✓ 14 .61 26 .38 23 .90 49 .99 18 .77 37 .89 23 .14 49 .62 51 .31 131 .20 
+
+Wanda × 22 .67 35 .45 91 .95 144 .11 41 .48 64 .47 70 .51 114 .85 357 .92 532 .70 
+
+✓ 20 .20 33 .33 62 .65 108 .45 35 .25 59 .79 52 .51 93 .07 193 .10 316 .34 
+
+OBR × 15 .01 27 .60 22 .95 50 .31 18 .49 37 .20 24 .99 53 .51 55 .19 131 .77 
+
+✓ 14 .44 26 .58 21 .82 48 .68 17 .67 36 .12 22 .82 49 .32 46 .85 111 .92 
+
+OPT-6.7B Dense: 10.86/12.71 SparseGPT × 11 .32 15 .34 13 .02 18 .76 11 .98 16 .65 12 .41 19 .80 17 .75 39 .26 
+
+✓ 11 .34 15 .29 12 .85 18 .18 11 .88 16 .52 12 .33 19 .34 17 .07 37 .09 
+
+Wanda × 12 .04 16 .46 15 .85 21 .60 13 .65 17 .95 15 .00 22 .70 80 .51 143 .62 
+
+✓ 11 .92 16 .38 15 .40 20 .55 13 .34 17 .72 14 .64 21 .87 44 .41 77 .52 
+
+OBR × 11 .17 16 .16 12 .72 20 .03 11 .76 17 .56 12 .25 21 .56 18 .66 45 .30 
+
+✓ 11 .14 16 .06 12 .61 19 .33 11 .73 17 .32 12 .14 20 .87 16 .95 41 .67 
+
+LLaMA-2-7B Dense: 5.47/7.26 SparseGPT × 6.54 9.62 8.68 14 .60 7.26 11 .28 8.33 13 .73 16 .75 35 .50 
+
+✓ 6.49 9.59 8.32 14 .06 7.09 11 .08 8.03 13 .18 15 .26 33 .94 
+
+Wanda × 6.78 9.38 11 .33 16 .19 8.25 11 .47 9.93 14 .57 57 .96 77 .28 
+
+✓ 6.70 9.35 10 .79 15 .93 7.97 11 .26 9.40 14 .04 51 .34 72 .40 
+
+OBR × 6.41 9.55 8.44 14 .83 7.22 11 .52 8.15 13 .92 16 .48 36 .14 
+
+✓ 6.37 9.51 8.05 14 .03 7.06 11 .27 7.82 13 .25 14 .78 32 .84 
+
+LLaMA-3.1-8B Dense: 6.24/9.54 SparseGPT × 8.27 14 .83 12 .22 25 .42 9.78 18 .86 11 .66 23 .80 23 .30 61 .63 
+
+✓ 8.17 14 .59 11 .67 24 .24 9.48 18 .22 11 .09 22 .87 21 .20 55 .43 
+
+Wanda × 9.30 15 .30 20 .25 35 .97 13 .03 22 .01 19 .53 35 .06 94 .51 171 .40 
+
+✓ 8.92 14 .85 17 .98 33 .17 11 .95 20 .74 17 .20 32 .02 73 .34 132 .30 
+
+OBR × 8.19 14 .71 11 .95 26 .08 9.74 19 .09 12 .02 25 .02 24 .80 65 .80 
+
+✓ 8.07 14 .46 11 .29 24 .57 9.44 18 .91 11 .33 23 .72 22 .36 59 .22 
+
+LLaMA-2-13B Dense: 4.88/6.73 SparseGPT × 5.71 8.54 7.09 11 .83 6.26 9.79 6.93 11 .42 13 .24 29 .01 
+
+✓ 5.69 8.52 6.89 11 .49 6.17 9.64 6.77 11 .14 12 .19 27 .35 
+
+Wanda × 5.83 8.38 8.29 12 .53 6.70 9.81 7.51 12 .23 28 .75 52 .46 
+
+✓ 5.77 8.35 7.95 12 .18 6.55 9.66 7.37 11 .44 26 .08 50 .06 
+
+OBR × 5.61 8.54 6.87 11 .99 6.14 9.86 6.75 11 .61 12 .38 27 .93 
+
+✓ 5.59 8.52 6.69 11 .59 6.08 9.75 6.60 11 .31 11 .25 25 .65 
+
+LLaMA-2-70B Dense: 3.32/5.71 SparseGPT × 4.10 6.68 4.98 8.40 4.49 7.38 4.89 8.26 7.83 15 .27 
+
+✓ 4.09 6.67 4.92 8.25 4.46 7.33 4.83 8.10 7.11 13 .96 
+
+Wanda × 4.15 6.56 5.26 8.23 4.67 7.21 5.05 8.00 8.98 14 .98 
+
+✓ 4.16 6.58 5.16 8.08 4.64 7.19 5.02 7.93 8.09 13 .60 
+
+OBR × 4.03 6.65 4.88 8.46 4.46 7.41 4.80 8.21 7.19 14 .44 
+
+✓ 4.03 6.64 4.83 8.28 4.43 7.35 4.75 8.09 6.59 13 .24 
+
+Table 1: Perplexity (PPL ↓) of OPT-6.7B and LLaMA models on WikiText-2 (WT2) and C4. The 50% block compares unstructured (Unstr.), 2:4, and 4:8 pruning at the same overall sparsity, while the 60% and 70% blocks use unstructured pruning. Dense WT2/C4 PPL is shown below each model name. In the CoPE column, × denotes the original pruning method and ✓
+
+denotes the same method enhanced with CoPE. Within each matched pair, the better result is bolded. 
+
+# Experiments 
+
+Experimental Setup 
+
+Models and calibration data. We evaluate post-training pruning on representative models from the OPT (Zhang et al. 2022), LLaMA 2 (Touvron et al. 2023), and LLaMA 3 (Grattafiori et al. 2024) families. All methods use the same fixed WikiText-2 calibration set consisting of 128 samples, each with a sequence length of 2,048 tokens, together with an identical calibration protocol. We prune the linear projec-tions within each Transformer block while keeping the em-Algorithm 1 CoPE pruning procedure 
+
+Require: Dense model, calibration set, sparsity ρ, trust co-efficients α, α qk .
+
+Ensure: Pruned model.  
+
+> 1:
+
+for each Transformer block in execution order do  
+
+> 2:
+
+Collect the reference and progressively pruned acti-vations (Xr , Xc). 
+
+> 3:
+
+for each ordinary projection and the query do  
+
+> 4:
+
+Form R, Hλ, B, U and apply Proposition 1.  
+
+> 5:
+
+end for  
+
+> 6:
+
+Fix ˆ︂ Wq and form Aq and Rqk . 
+
+> 7:
+
+Form Hqk L , Hqk R , Bqk , Uk. 
+
+> 8:
+
+Prune the key with the right-curvature or block-coupled solver derived from Proposition 2.  
+
+> 9:
+
+end for  
+
+> 10:
+
+return Pruned model. beddings, normalization layers, biases, and language-model head dense. 
+
+Evaluation metrics. We report perplexity (PPL) on WikiText-2 (WT2) (Merity et al. 2017) and C4 (Raffel et al. 2020), where WT2 measures in-domain performance and C4 evaluates cross-corpus generalization. We also evalu-ate zero-shot accuracy using the lm-eval harness (Gao et al. 2023) on PIQA (Bisk et al. 2020), BoolQ (Clark et al. 2019), HellaSwag (Zellers et al. 2019), ARC-easy and ARC-challenge (Clark et al. 2018), and WinoGrande (Sakaguchi et al. 2020), and report the average accuracy across the six tasks. 
+
+Pruning methods and implementation details. We ap-ply CoPE to Wanda, SparseGPT, and OBR, comparing each pruning backbone with its CoPE-enhanced counterpart. We evaluate unstructured sparsity at 50%, 60%, and 70%, to-gether with 2:4 and 4:8 semi-structured sparsity at 50%. Most post-training pruning methods use block-wise acti-vation caching, so activations are not recomputed after each projection is pruned and may deviate from the actual com-pressed trajectory. Although true-sequential pruning avoids this mismatch, it incurs substantially higher runtime. We therefore adopt the standard non-true-sequential setting and restrict propagated-error correction to attention modules, where stale activations are less likely to distort the correc-tion target. For coupled Q–K restoration, we omit cross-row compensation because the estimated Hqk L is unstable on large models, and instead derive the key target Uk from the full-precision Q–K output. Unless otherwise specified, we set 
+
+αqk = α to avoid an additional tuned hyperparameter and maintain a consistent protocol across models and pruning backbones. All experiments are conducted on a single com-pute node equipped with 8× NVIDIA H200 GPUs. 
+
+Main Results 
+
+Table 1 summarizes the perplexity results on the OPT and LLaMA models. Across the reported LLaMA and OPT set-tings, enabling CoPE reduces WT2 and C4 PPL in nearly all settings for Wanda, SparseGPT, and OBR. The improvement                                
+
+> Model Pruner CoPE Avg. Acc. ↑
+> LLaMA-3.2-1B SparseGPT ×40 .60
+> ✓41 .02
+> Wanda ×36 .42
+> ✓37 .40
+> OBR ×39 .04
+> ✓39 .24
+> OPT-6.7B SparseGPT ×48 .70
+> ✓48 .93
+> Wanda ×40 .62
+> ✓42 .41
+> OBR ×46 .99
+> ✓47 .35
+> LLaMA-2-7B SparseGPT ×43 .98
+> ✓44 .62
+> Wanda ×39 .79
+> ✓38 .49
+> OBR ×46 .10
+> ✓46 .13
+
+Table 2: Average zero-shot accuracy (%) under 70% un-structured sparsity. The average is computed over six down-stream tasks. Bold values indicate the better result within each matched pruner–CoPE pair. is generally modest at 50% unstructured sparsity on larger models, but becomes more pronounced as the sparsity in-creases or the model size decreases. This trend is expected be-cause sequential activation drift becomes more severe when pruning introduces larger layer-wise reconstruction errors. At the same 50% overall sparsity, 2:4 and 4:8 masks are typically more restrictive than unstructured masks because every local group must satisfy a fixed pattern. Consequently, they often yield higher PPL, especially on smaller models. Nevertheless, CoPE improves every matched semi-structured result in Table 1, showing that the proposed target correction is not tied to a particular mask structure or pruning solver. Table 2 reports the average zero-shot accuracy over six 
+
+lm-eval tasks. CoPE achieves modest improvements or comparable performance in most settings, with matched dif-ferences typically within one percentage point (up to +1 .79 
+
+points on OPT-6.7B with Wanda, and one 1.30 -point drop on LLaMA-2-7B with Wanda). Overall, CoPE largely preserves downstream accuracy while improving perplexity, suggest-ing that gains in token-level likelihood do not always translate proportionally to discrete-task performance. 
+
+Ablation Study 
+
+We ablate CoPE’s main components, trust-coefficient sensi-tivity, and computational overhead. 
+
+Contribution of individual components. Table 3 shows that both propagated-error correction and coupled Q–K restoration improve the OBR baseline when applied indi-vidually. The larger gain from coupled restoration confirms Method Prop. Q–K WT2 ↓ C4 ↓ Avg. ↑                       
+
+> OBR ××34 .42 82 .11 41 .65
+> + Propagated correction ✓×32 .46 79 .85 41 .91
+> + Coupled Q–K ×✓32 .04 77 .96 42 .03
+> + Coupled Q–K ( HL)×✓31 .97 78 .01 41 .97
+> Full CoPE ✓✓30 .19 76 .68 42 .26
+
+Table 3: Component-wise ablation of CoPE on LLaMA-3.2-3B at 70% unstructured sparsity. “Prop.” denotes propagated-error correction, and “Q–K” denotes coupled Q–K restora-tion. The HL variant additionally applies compensation across correlated output rows. Avg. is the mean accuracy over six zero-shot tasks.                      
+
+> Model Sparsity αWT2 ↓C4 ↓Avg. ↑
+> LLaMA-2-7B 2:4
+> 0.110 .79 15 .93 56 .62
+> 0.210 .46 15 .44 56 .09 0.311 .07 16 .66 54 .35 0.516 .73 27 .20 47 .42
+
+Table 4: Sensitivity of Wanda+CoPE to α on LLaMA-2-7B under 2:4 sparsity. Avg. is the mean accuracy over six zero-shot tasks.                            
+
+> Pruner CoPE Time (min) ↓Relative time GiB ↓
+> SparseGPT ×4.56 1.00 ×6.02
+> ✓7.73 1.70 ×6.02
+> Wanda ×3.39 1.00 ×3.03
+> ✓6.51 1.92 ×3.49
+> OBR ×48 .53 1.00 ×6.02
+> ✓51 .74 1.07 ×6.02
+
+Table 5: Pruning time and peak GPU memory on LLaMA-3.1-8B under 2:4 sparsity, measured on a single NVIDIA H200 GPU. Relative time is normalized by the corresponding pruning backbone without CoPE. the importance of preserving interactions between the Q and K projections rather than reconstructing them independently. Cross-row compensation provides only marginal and in-consistent improvements, suggesting that unrestricted prop-agation across output rows may introduce additional esti-mation noise. Combining propagated-error correction with coupled Q–K restoration yields the best overall result, in-dicating that the two components address complementary sources of pruning error. 
+
+Sensitivity to the trust coefficient. Table 4 shows that moderate residual correction is most effective: α = 0 .2
+
+achieves the lowest WT2 and C4 perplexity, whereas α = 0 .1
+
+yields the highest average zero-shot accuracy. Increasing α
+
+beyond 0.2 substantially degrades both metrics due to over-compensation, so we set α = 0 .1 by default for the best overall trade-off. 
+
+Computational efficiency. Table 5 shows that CoPE adds a nearly constant absolute overhead across all three backbones—more noticeable for the faster Wanda and SparseGPT pipelines, yet small for OBR. This overhead stems from propagated-target construction and does not alter the underlying pruning solver’s complexity. 
+
+Discussion and Limitations 
+
+The experiments lead to three main observations. First, residual-aware target construction is complementary to the pruning solver: CoPE consistently lowers PPL when com-bined with Wanda, SparseGPT, or OBR, without changing their mask constraints or internal compensation rules. Sec-ond, the benefit becomes more visible under aggressive spar-sity, where propagated reconstruction errors are larger and correcting the pruning target is therefore more important. Third, mask structure remains a major source of difficulty even at a fixed sparsity ratio; semi-structured pruning is usu-ally more challenging than unstructured pruning, yet CoPE remains effective under both constraints. The zero-shot results further show that CoPE preserves or moderately improves average downstream accuracy in most settings, consistent with the observation that lower perplexity does not always yield proportional gains on discrete tasks. We therefore position CoPE as a solver-compatible module that improves language-modeling reconstruction and perplexity robustness while preserving downstream performance. CoPE also inherits limitations of calibration-based post-training pruning. Its residual and curvature estimates are obtained from a finite calibration set and can lead to over-correction when the trust coefficient is too large. The Q– K objective restores pre-softmax logits and fixes the query before optimizing the key, making the procedure calibration-local and order-dependent rather than globally optimal. 
+
+# Conclusion 
+
+We presented CoPE , a unified framework that makes prop-agated and coupled errors part of the pruning objective rather than treating them as unavoidable consequences of layer-wise compression. CoPE corrects the target used for mask selection along the progressively pruned trajectory and, within self-attention, conditions key pruning on the realized sparse query. This formulation converts both dependencies into sparse projection problems that remain compatible with established pruning backends. Our results reveal when this correction is most valu-able. The gains are generally modest when pruning errors are small, but become substantially larger under aggres-sive sparsity, restrictive semi-structured masks, and smaller models, where local reconstruction errors accumulate more rapidly and the remaining weights have less capacity to com-pensate. These regimes are also central to memory- and compute-constrained deployment, including edge and on-device LLMs. Importantly, CoPE preserves the target spar-sity and sparse inference graph without adding inference-time parameters; its cost is limited to a one-time pruning-stage overhead that is small for second-order restoration methods and moderate for faster pruning backends. CoPE therefore offers a practical way to improve existing pruning pipelines precisely in the high-compression regimes where conventional layer-wise reconstruction is least reliable. Acknowledgments 
+
+We are grateful to all co-authors for their dedicated contribu-tions to this work, and we thank the anonymous reviewers for their constructive feedback, which helped improve the quality of this paper. This work is partially supported by the National Natural Science Foundation of China (Nos. U24A20333, 62472443, and 62401635), the Natural Science Foundation of Hunan Province (No. 2024JJ3032), the Noncommunica-ble Chronic Diseases National Science and Technology Ma-jor Project (Nos. 2023ZD0508200 and 2023ZD0508201), the Scientific Research Program of Furong Laboratory (No. 2025PT5009), and the Xiangjiang Lab Project (No. 25XJ01004). 
+
+# References 
+
+Arai, Y.; and Ichikawa, Y. 2025. Quantization Error Prop-agation: Revisiting Layer-Wise Post-Training Quantization. In Advances in Neural Information Processing Systems , vol-ume 38, 151916–151951. Ashkboos, S.; Mohtashami, A.; Croci, M. L.; Li, B.; Cameron, P.; Jaggi, M.; Alistarh, D.; Hoefler, T.; and Hens-man, J. 2024. QuaRot: Outlier-Free 4-Bit Inference in Ro-tated LLMs. Advances in Neural Information Processing Systems , 37: 100213–100240. Bisk, Y.; Zellers, R.; Le Bras, R.; Gao, J.; and Choi, Y. 2020. PIQA: Reasoning about Physical Commonsense in Natural Language. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 34, 7432–7439. Clark, C.; Lee, K.; Chang, M.-W.; Kwiatkowski, T.; Collins, M.; and Toutanova, K. 2019. BoolQ: Exploring the Sur-prising Difficulty of Natural Yes/No Questions. In Proceed-ings of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies, Volume 1 (Long and Short Papers) ,2924–2936. Association for Computational Linguistics. Clark, P.; Cowhey, I.; Etzioni, O.; Khot, T.; Sabharwal, A.; Schoenick, C.; and Tafjord, O. 2018. Think You Have Solved Question Answering? Try ARC, the AI2 Reasoning Chal-lenge. arXiv preprint arXiv:1803.05457 .Fang, G.; Yin, H.; Muralidharan, S.; Heinrich, G.; Pool, J.; Kautz, J.; Molchanov, P.; and Wang, X. 2024. MaskLLM: Learnable Semi-Structured Sparsity for Large Language Models. In Advances in Neural Information Processing Sys-tems , volume 37, 7736–7758. Frantar, E.; and Alistarh, D. 2023. SparseGPT: Massive Lan-guage Models Can Be Accurately Pruned in One-Shot. In 
+
+Proceedings of the 40th International Conference on Ma-chine Learning , volume 202 of Proceedings of Machine Learning Research , 10323–10337. Frantar, E.; Ashkboos, S.; Hoefler, T.; and Alistarh, D. 2023. GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers. In International Conference on Learning Representations .Frantar, E.; Singh, S. P.; and Alistarh, D. 2022. Opti-mal Brain Compression: A Framework for Accurate Post-Training Quantization and Pruning. In Advances in Neural Information Processing Systems , volume 35, 4475–4488. Gao, L.; Tow, J.; Abbasi, B.; Biderman, S.; Black, S.; DiPofi, A.; Foster, C.; Golding, L.; Hsu, J.; Le Noac’h, A.; Li, H.; McDonell, K.; Muennighoff, N.; Ociepa, C.; Phang, J.; Reynolds, L.; Schoelkopf, H.; Skowron, A.; Sutawika, L.; Tang, E.; Thite, A.; Wang, B.; Wang, K.; and Zou, A. 2023. A Framework for Few-Shot Language Model Evaluation. Grattafiori, A.; Dubey, A.; Jauhri, A.; Pandey, A.; Kadian, A.; Al-Dahle, A.; Letman, A.; Mathur, A.; Schelten, A.; Vaughan, A.; et al. 2024. The Llama 3 Herd of Models. 
+
+arXiv preprint arXiv:2407.21783 .Guo, H.; Benini, L.; and Li, Y. 2026. Optimal Brain Restora-tion for Joint Quantization and Sparsification of LLMs. In 
+
+International Conference on Learning Representations .Hassibi, B.; Stork, D. G.; and Wolff, G. J. 1993. Optimal Brain Surgeon and General Network Pruning. In Proceedings of the IEEE International Conference on Neural Networks ,volume 1, 293–299. Jiang, M.; Li, Z.; Liu, X.; Zhang, J.; Chen, M.; and Gu, Q. 2026. Sparsity Induction for Accurate Post-Training Prun-ing of Large Language Models. In 2026 IEEE Interna-tional Conference on Acoustics, Speech and Signal Process-ing (ICASSP) , 19317–19321. IEEE. Kim, J.; Kim, H.-Y.; Cho, E.; Lee, C.; Kim, J.; and Jeon, Y. 2025. BoA: Attention-Aware Post-Training Quantization without Backpropagation. In Proceedings of the 42nd Inter-national Conference on Machine Learning , volume 267 of 
+
+Proceedings of Machine Learning Research , 30132–30152. LeCun, Y.; Denker, J. S.; and Solla, S. A. 1989. Optimal Brain Damage. In Advances in Neural Information Process-ing Systems , volume 2, 598–605. Li, S.; Deng, J.; Xu, K.; Deng, R.; Gu, H.; Jiang, M.; Shen, H.; and Huang, K. 2026. Rethinking Residual Errors in Compensation-based LLM Quantization. In International Conference on Learning Representations .Li, Y.; Yin, R.; Lee, D.; Xiao, S.; and Panda, P. 2025. GP-TAQ: Efficient Finetuning-Free Quantization for Asymmet-ric Calibration. In Proceedings of the 42nd International Conference on Machine Learning , volume 267 of Proceed-ings of Machine Learning Research , 36690–36706. Lin, J.; Tang, J.; Tang, H.; Yang, S.; Chen, W.-M.; Wang, W.-C.; Xiao, G.; Dang, X.; Gan, C.; and Han, S. 2024. AWQ: Activation-Aware Weight Quantization for On-Device LLM Compression and Acceleration. In Proceedings of Machine Learning and Systems , volume 6, 87–100. Liu, Z.; Zhao, C.; Fedorov, I.; Soran, B.; Choudhary, D.; Krishnamoorthi, R.; Chandra, V.; Tian, Y.; and Blankevoort, T. 2025. SpinQuant: LLM Quantization with Learned Rota-tions. In International Conference on Learning Representa-tions .Merity, S.; Xiong, C.; Bradbury, J.; and Socher, R. 2017. Pointer Sentinel Mixture Models. In International Confer-ence on Learning Representations .Mozaffari, M.; Kushnir, S.; Mehri Dehnavi, M.; and Yazdan-bakhsh, A. 2025. OPTIMA: Optimal One-shot Pruning for LLMs via Quadratic Programming Reconstruction. arXiv preprint arXiv:2512.13886 .Raffel, C.; Shazeer, N.; Roberts, A.; Lee, K.; Narang, S.; Matena, M.; Zhou, Y.; Li, W.; and Liu, P. J. 2020. Explor-ing the Limits of Transfer Learning with a Unified Text-to-Text Transformer. Journal of Machine Learning Research ,21(140): 1–67. Sakaguchi, K.; Le Bras, R.; Bhagavatula, C.; and Choi, Y. 2020. WinoGrande: An Adversarial Winograd Schema Chal-lenge at Scale. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 34, 8732–8740. Sun, M.; Liu, Z.; Bair, A.; and Kolter, J. Z. 2024. A Simple and Effective Pruning Approach for Large Language Models. In International Conference on Learning Representations .Sun, Y.; Liu, R.; Bai, H.; Bao, H.; Zhao, K.; Li, Y.; Hu, J.; Yu, X.; Hou, L.; Yuan, C.; Jiang, X.; Liu, W.; and Yao, J. 2025. FlatQuant: Flatness Matters for LLM Quantization. In Pro-ceedings of the 42nd International Conference on Machine Learning , volume 267 of Proceedings of Machine Learning Research , 57587–57613. Touvron, H.; Martin, L.; Stone, K.; Albert, P.; Almahairi, A.; Babaei, Y.; Bashlykov, N.; Batra, S.; Bhargava, P.; Bhosale, S.; et al. 2023. Llama 2: Open Foundation and Fine-Tuned Chat Models. arXiv preprint arXiv:2307.09288 .Tseng, A.; Chee, J.; Sun, Q.; Kuleshov, V.; and De Sa, C. 2024. QuIP#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks. In Proceedings of the 41st International Conference on Machine Learning , volume 235 of Proceedings of Machine Learning Research , 48630– 48656. Vaswani, A.; Shazeer, N.; Parmar, N.; Uszkoreit, J.; Jones, L.; Gomez, A. N.; Kaiser, L.; and Polosukhin, I. 2017. At-tention Is All You Need. In Advances in Neural Information Processing Systems , volume 30, 5998–6008. Xiao, G.; Lin, J.; Seznec, M.; Wu, H.; Demouth, J.; and Han, S. 2023. SmoothQuant: Accurate and Efficient Post-Training Quantization for Large Language Models. In Proceedings of the 40th International Conference on Machine Learning ,volume 202 of Proceedings of Machine Learning Research ,38087–38099. Yin, L.; Wu, Y.; Zhang, Z.; Hsieh, C.-Y.; Wang, Y.; Jia, Y.; Li, G.; Jaiswal, A. K.; Pechenizkiy, M.; Liang, Y.; Bendersky, M.; Wang, Z.; and Liu, S. 2024. Outlier Weighed Layer-wise Sparsity (OWL): A Missing Secret Sauce for Pruning LLMs to High Sparsity. In Proceedings of the 41st Inter-national Conference on Machine Learning , volume 235 of 
+
+Proceedings of Machine Learning Research , 57101–57115. Zellers, R.; Holtzman, A.; Bisk, Y.; Farhadi, A.; and Choi, Y. 2019. HellaSwag: Can a Machine Really Finish Your Sentence? In Proceedings of the 57th Annual Meeting of the Association for Computational Linguistics , 4791–4800. Association for Computational Linguistics. Zhang, S.; Roller, S.; Goyal, N.; Artetxe, M.; Chen, M.; Chen, S.; Dewan, C.; Diab, M.; Li, X.; Lin, X. V.; Mihaylov, T.; Ott, M.; Shleifer, S.; Shuster, K.; Simig, D.; Koura, P. S.; Sridhar, A.; Wang, T.; and Zettlemoyer, L. 2022. OPT: Open Pre-trained Transformer Language Models. arXiv preprint arXiv:2205.01068 .Zhang, Y.; Zhao, L.; Lin, M.; Sun, Y.; Yao, Y.; Han, X.; Tanner, J.; Liu, S.; and Ji, R. 2024. Dynamic Sparse No Training: Training-Free Fine-tuning for Sparse LLMs. In 
+
+International Conference on Learning Representations .Zhao, P.; Sun, F.; Shen, X.; Yu, P.; Kong, Z.; Wang, Y.; and Lin, X. 2024. Pruning Foundation Models for High Accuracy without Retraining. In Findings of the Association for Computational Linguistics: EMNLP 2024 , 9681–9694. Association for Computational Linguistics. A Complete Proof of Residual Projection 
+
+Let ∆W =ˆ︂ W − W. The unconstrained part of Eq. (3) is 
+
+L(∆ W) = 12N ∥Xc∆W⊤ − αR∥2 
+
+> F
+
++ λ
+
+2 ∥∆W∥2 
+
+> F
+
+.
+
+(17) Let Sc = X⊤ 
+
+> c
+
+Xc. Expanding the squared Frobenius norm and applying cyclic invariance of the trace gives 
+
+L(∆ W) = 12N Tr(∆ WS c∆W⊤)
+
+− αN Tr( R⊤Xc∆W⊤)+ λ
+
+2 Tr(∆ W∆W⊤) + α2
+
+2N ∥R∥2 
+
+> F
+
+.
+
+(18) Substituting the definitions in Eq. (4) reduces this expression to 
+
+L(∆ W) = 12 Tr(∆ WH λ∆W⊤) − Tr( B∆W⊤) + C, 
+
+(19) where C = α2∥R∥2 
+
+> F
+
+/(2 N ) is independent of ˆ︂ W. Because 
+
+Hλ is symmetric positive definite, the first-order stationary condition ∆WH λ = B admits the unique solution D =
+
+BH −1 
+
+> λ
+
+. Since DH λ = B, completing the square in Eq. (19) yields 
+
+L(ˆ︂ W) = 12 Tr [︁ (∆ W − D)Hλ(∆ W − D)⊤]︁ + C′
+
+= 12 Tr [︂ (ˆ︂ W − U)Hλ(ˆ︂ W − U)⊤]︂ + C′,
+
+(20) where U = W + D and C′ = C − 12 Tr( DH λD⊤). This transformation changes neither the feasible set Cρ nor any term that depends on the sparse mask. Minimizing Eq. (20) over Cρ therefore yields Eq. (6), completing the proof of Proposition 1. 
+
+A.1 Fixed-Mask Pruning Backend 
+
+For a fixed pruned index set Pi in output row i, let ui,ˆ︁ wi ∈
+
+Rd denote the i-th rows of U and ˆ︂ W written as column vectors. Introducing Lagrange multipliers for the zero-mask constraint ˆ︁ wi, Pi = 0 and solving the resulting KKT system yields the optimal OBS/OBR-style update ˆ︁ 
+
+wi = ui − Q:,Pi (QPi,Pi )−1ui, Pi , (21) where Q = H−1 
+
+> λ
+
+. The associated increase in the quadratic objective is 
+
+∆Li(Pi) = 12 u⊤ 
+
+> i, Pi
+
+(QPi,Pi )−1ui, Pi . (22) Consequently, for N :M semi-structured sparsity (retaining 
+
+N of M weights within a candidate group G of size M ), the exact pruned subset of size M − N is 
+
+P⋆i = arg min  
+
+> Pi⊆G |P i|=M−N
+
+u⊤ 
+
+> i, Pi
+
+(QPi,Pi )−1ui, Pi . (23) For singleton pruning ( Pi = {j}), this expression directly reduces to the CoPE saliency score 
+
+sCoPE  
+
+> ij
+
+= u2
+
+> ij
+
+2Qjj 
+
+. (24) 
+
+A.2 Implementation Settings: Block-Wise Caching vs. True-Sequential Execution 
+
+Proposition 1 decouples residual-target correction from the curvature metric and applies in principle to any pruned linear projection in a Transformer block, including both attention and MLP sublayers. In practice, how compressed activations 
+
+Xc are propagated across sublayers introduces a trade-off between fidelity and calibration runtime: 
+
+• Block-wise caching (non-true-sequential, default). To avoid repeated forward passes inside each Transformer block, calibration activations are cached once at the block boundary before pruning its sublayers. Under this caching scheme, MLP inputs become stale once the preceding at-tention sublayer is pruned; applying propagated residual shifts to MLP weights using stale inputs risks biased tar-get shifts and overcorrection. Our default implementation therefore applies propagated residual shifts only to atten-tion projections, while MLP projections are still pruned by the underlying backend without target shifts. 
+
+• True-sequential execution (optional). Refreshing com-pressed activations Xc after pruning upstream submod-ules aligns every projection with the true progressively pruned trajectory. Enabling true-sequential refresh can further improve perplexity at the expense of higher cali-bration and pruning time. 
+
+Damping and trust-coefficient protocol. Across all mod-els, sparsity structures, and pruning backends, curvature damping ( λ, λL, λR) is set to 1% of the mean diagonal of the corresponding Hessian factor and increased multiplicatively if Cholesky factorization fails. The shared trust coefficient is fixed to α = 0 .1 without per-model tuning; while not uni-versally per-model optimal, it provides a robust cross-model default (see Table 8 in Appendix D). 
+
+# B Complete Proof of Q–K Sequential Projection and Its Solvers 
+
+B.1 Proof of the Q–K Projection 
+
+For compactness, set A = Aq , X = Xc, ∆ = ∆ Wk, and 
+
+R = Rqk . Expanding Eq. (10) gives 
+
+Lqk (∆) = 12N 2 Tr( A⊤A∆X⊤X∆⊤)
+
+− αqk 
+
+N 2 Tr( A⊤RX ∆⊤) + C, 
+
+(25) where C = α2
+
+> qk
+
+∥R∥2 
+
+> F
+
+/(2 N 2) is independent of ˆ︂ Wk. The left quadratic factor arises from the pruned-query output A,while the right factor arises from the compressed-stream in-put X. Substituting the damped curvature factors in Eq. (11) and the residual cross-term in Eq. (12) yields the regularized quadratic 
+
+Lqk (∆) = 12 Tr( Hqk L ∆Hqk R ∆⊤) − Tr( Bqk ∆⊤) + C. (26) Because both curvature factors are symmetric positive defi-nite after damping, the first-order stationary condition is the two-sided matrix equation 
+
+Hqk L DkHqk R = Bqk , (27) whose unique solution is Dk = ( Hqk L )−1Bqk (Hqk R )−1. Us-ing Hqk L DkHqk R = Bqk to complete the square gives 
+
+Lqk (∆) = 12 Tr [︂ Hqk L (∆ − Dk)Hqk R (∆ − Dk)⊤]︂ + C′,
+
+(28) where C′ = C − 12 Tr( Hqk L DkHqk R D⊤ 
+
+> k
+
+) is independent of ˆ︂ 
+
+Wk. Setting Uk = Wk + Dk gives ∆ − Dk =ˆ︂ Wk − Uk.Since this reparameterization leaves Cρ unchanged, minimiz-ing Eq. (28) over Cρ proves Eq. (14) and completes the proof of Proposition 2. 
+
+B.2 Right-Curvature Relaxation 
+
+The right-curvature relaxation is applied after computing the coupled center Uk, rather than by omitting Hqk L from the original quadratic. Let Ek =ˆ︂ Wk − Uk. Replacing only the left metric in Eq. (14) with I yields 
+
+Lright (Ek) = 12 Tr( EkHqk R E⊤ 
+
+> k
+
+). (29) Minimizing this objective over Cρ recovers Eq. (15). Be-cause the left metric is the identity, the relaxed problem decouples across key rows. However, its target remains 
+
+Uk = Wk + ( Hqk L )−1Bqk (Hqk R )−1, so both the pruned query and the left curvature continue to guide mask selec-tion; the relaxation omits cross-row interactions only during the subsequent sparse solve. 
+
+B.3 Block-Coupled Solver with Left Curvature 
+
+To retain the cross-row geometry encoded by Hqk L , let I be a row block, define the submatrix G = Hqk L [I, I], and let 
+
+E =ˆ︂ Wk, I − Uk, I . The block-restricted objective is 
+
+LI (E) = 12 Tr( GEH qk R E⊤). (30) Suppose row i ∈ I is compressed first. Let J = I \ { i} and let the row vector δi =ˆ︁ wk,i − uk,i ∈ R1×d denote the com-pression error of row i. Holding row i fixed while leaving the remaining rows in J unconstrained, differentiating Eq. (30) with respect to EJ gives 
+
+GJ J EJ Hqk R + GJ iδiHqk R = 0. (31) Because both GJ J and Hqk R are nonsingular, 
+
+E⋆ 
+
+> J
+
+= −G−1 
+
+> J J
+
+GJ iδi, (32) which yields the working-target shift in Eq. (16). Thus, the error introduced by sparsifying row i is compensated by the remaining uncompressed rows in the same block, analo-gous to BOA-style cross-row error compensation (Kim et al. 2025). Substituting Eq. (32) back into Eq. (30) yields the condi-tional cost 
+
+∆Li = γi
+
+2 δiHqk R δ⊤ 
+
+> i
+
+, γi = gii −GiJ G−1 
+
+> J J
+
+GJ i. (33) The Schur-complement scalar γi > 0 measures the portion of row i’s error that cannot be absorbed by the other rows in the block. After compressing row i, we update the working targets of J according to Eq. (32) and proceed iteratively on the remaining subblock, yielding the sequential block-coupled solver described in the main text. For completeness, the coupled quadratic can also be solved for an arbitrary fixed mask in vectorized form. Let Ek =ˆ︂ 
+
+Wk − Uk. The identity 
+
+Tr( Hqk L EkHqk R E⊤ 
+
+> k
+
+) = vec( Ek)⊤(Hqk R ⊗ Hqk L ) vec( Ek)
+
+(34) shows that the global coupled Hessian and its inverse factor-ize as 
+
+Hqk = Hqk R ⊗ Hqk L , H−1 
+
+> qk
+
+= ( Hqk R )−1 ⊗ (Hqk L )−1.
+
+(35) For a fixed vectorized pruned index set P, define uk =vec( Uk) and Qqk = H−1 
+
+> qk
+
+. The exact coupled restoration for ˆ︁ 
+
+wk = vec( ˆ︂ Wk) is then ˆ︁ 
+
+wk = uk − Qqk, :,P (Qqk, P,P )−1uk, P . (36) Although Eq. (35) avoids explicitly forming the full Kro-necker Hessian, inverting Qqk, P,P for an entire head can still be expensive. Restricting coupling to small row blocks pre-serves local cross-row interactions while reusing the shared input-side factor Hqk R .
+
+B.4 Factored Residual Cross-Term 
+
+The N × N logit residual Rqk need not be materialized explicitly. Define Qr = Xr W⊤ 
+
+> q
+
+and Kr = Xr W⊤ 
+
+> k
+
+. Substi-tuting Rqk = Qr K⊤ 
+
+> r
+
+− Aq WkX⊤ 
+
+> c
+
+into A⊤ 
+
+> q
+
+Rqk Xc yields 
+
+A⊤ 
+
+> q
+
+Rqk Xc = ( A⊤ 
+
+> q
+
+Qr )( K⊤ 
+
+> r
+
+Xc)
+
+− (A⊤ 
+
+> q
+
+Aq )Wk(X⊤ 
+
+> c
+
+Xc), (37) which requires only r × r, r × d, and d × d matrices. 
+
+B.5 Surrogate Scope and Role of Left Curvature 
+
+Two modeling distinctions clarify the relationship between the derivation above and the practical solver evaluated in the main text: 
+
+• Unmasked pre-softmax Q–K surrogate. Equa-tions (10)–(14) optimize unmasked pre-softmax Q–K log-its over calibration token pairs rather than the full causally masked softmax attention operation. This surrogate pre-serves a tractable single-Kronecker factorization across calibration sequences, whereas a sum of per-sequence causally masked softmax losses does not generally admit a single Kronecker product. 
+
+• Target-level Hqk L vs. cross-row compensation (CR). 
+
+In the default row-separable solver (Eq. (15)), the left curvature Hqk L is still used to form the pruned-query-conditioned key target Uk = Wk +(Hqk L )−1Bqk (Hqk R )−1 prior to mask selection, while cross-row compensation (CR, Eq. (16)) is omitted during sparse projection. Empirically, enabling CR substantially reduces the local Q–K logit reconstruction MSE, yet pro-duces small and inconsistent changes in global perplex-ity at substantially higher pruning cost (Table 6 in Ap-pendix D). This local–global mismatch motivates future loss-aware (e.g., gradient- or Fisher-based) left curvature 
+
+HL within the same CoPE interface. 
+
+# C Extension to Rotary Position Embeddings and Grouped-Query Attention 
+
+The Q–K derivation in the main text uses single-head no-tation without explicit positional transformations. We now extend the coupled Q–K objective to rotary position embed-dings (RoPE) and grouped-query attention (GQA), as used in the evaluated LLaMA models. GQA is handled exactly by aggregating the objectives of all query heads sharing the same key head. Under RoPE, the coupled reconstruction re-mains an exact convex quadratic in the shared key weights, whose exact Hessian is generally a sum of Kronecker prod-ucts; a separable moment approximation then recovers the two-sided CoPE projection used by the practical solver. 
+
+C.1 RoPE- and GQA-Aware Score Reconstruction 
+
+Let N be the number of calibration tokens, d the input dimen-sion, and r the dimension of one attention head. We write column vectors xr,t , xc,t ∈ Rd for the dense-reference and progressively compressed inputs at token position t, respec-tively, and stack them row-wise as 
+
+Xr =
+
+⎡⎢⎣
+
+x⊤
+
+> r, 1
+
+...
+
+x⊤
+
+> r,N
+
+⎤⎥⎦ , Xc =
+
+⎡⎢⎣
+
+x⊤
+
+> c, 1
+
+...
+
+x⊤
+
+> c,N
+
+⎤⎥⎦ ∈ RN ×d. (38) Let Pt ∈ Rr×r denote the RoPE rotation matrix at to-ken position t. Since RoPE consists of block-diagonal two-dimensional rotations, Pt is orthogonal: 
+
+P⊤ 
+
+> t
+
+Pt = PtP⊤ 
+
+> t
+
+= Ir . (39) Consider a single GQA key head g, and let 
+
+Hg = {h : π(h) = g}, Mg = |H g |, (40) where π(h) maps query head h to its associated key head. Standard multi-head attention corresponds to the special case 
+
+Mg = 1 .For each query head h ∈ H g , let Whq ∈ Rr×d be its dense weight and ˆ︂ Whq ∈ C ρ be the sparse query weight already obtained by CoPE. The RoPE-transformed reference and compressed queries at position t are 
+
+qhr,t = PtWhq xr,t , qhc,t = Ptˆ︂ Whq xc,t . (41) Stacking these vectors row-wise gives 
+
+Qhr =
+
+⎡⎢⎣
+
+(qhr, 1)⊤
+
+...
+
+(qhr,N )⊤
+
+⎤⎥⎦ , Qhc =
+
+⎡⎢⎣
+
+(qhc, 1)⊤
+
+...
+
+(qhc,N )⊤
+
+⎤⎥⎦ ∈ RN ×r .
+
+(42) Similarly, let Wgk ∈ Rr×d be the dense weight of shared key head g. Its reference-stream and compressed-stream key vectors at position s are 
+
+kgr,s = PsWgkxr,s , kg 
+
+> 0,s
+
+= PsWgkxc,s , (43) which we stack row-wise into Kgr , Kg 
+
+> 0
+
+∈ RN ×r . The dense-reference and pre-update compressed score matrices for query head h are 
+
+Lh,g r = Qhr (Kgr )⊤, Lh,g  
+
+> 0
+
+= Qhc (Kg
+
+> 0
+
+)⊤. (44) The conventional 1/√r scaling factor is omitted because it multiplies the entire objective by a positive constant and leaves the minimizer unchanged. The logit residual remain-ing after fixing the sparse query head is 
+
+Rh,g = Lh,g r − Lh,g  
+
+> 0
+
+. (45) Let ˆ︂ Wgk ∈ C ρ denote the sparse key weight and define the perturbation 
+
+∆g =ˆ︂ Wgk − Wgk. (46) The resulting perturbation of the attention score at query position t and key position s is 
+
+[Jh,g (∆ g )] t,s = ( qhc,t )⊤Ps∆g xc,s . (47) Aggregating across all query heads in Hg yields the exact RoPE- and GQA-aware restoration objective 
+
+min ˆ︂  
+
+> Wgk∈C ρ
+
+12Mg N 2∑︂ h∈H g⃦⃦ 
+
+Jh,g (∆ g ) − αqk Rh,g ⃦⃦ 2 
+
+> F
+
+. (48) 
+
+C.2 Exact Quadratic and Sum-of-Kronecker Hessian 
+
+Proposition 3 (Exact RoPE–GQA quadratic and Hessian) 
+
+For each key position s, define the position-dependent cur-vature 
+
+Gg,s = 1
+
+Mg∑︂ h∈H g
+
+P⊤ 
+
+> s
+
+(Qhc )⊤Qhc Ps ∈ Rr×r, (49) 
+
+and the aggregated residual cross-term 
+
+Bg = αqk 
+
+Mg N 2∑︂ h∈H g
+
+> N
+
+∑︂ 
+
+> s=1
+
+P⊤ 
+
+> s
+
+(Qhc )⊤Rh,g  
+
+> :,s
+
+x⊤ 
+
+> c,s
+
+∈ Rr×d.
+
+(50) 
+
+Then the objective in Eq. (48) equals 
+
+Lg (∆ g ) = 12N 2
+
+> N
+
+∑︂ 
+
+> s=1
+
+Tr (︁ Gg,s ∆g xc,s x⊤
+
+> c,s
+
+(∆ g )⊤)︁ 
+
+− Tr (︁ Bg (∆ g )⊤)︁ + C, (51) 
+
+where C is independent of ˆ︂ Wgk. Under column-wise vector-ization, the exact Hessian of Lg is 
+
+Hexact  
+
+> g
+
+= 1
+
+N 2
+
+> N
+
+∑︂ 
+
+> s=1
+
+(︁ 
+
+xc,s x⊤
+
+> c,s
+
+)︁ ⊗ Gg,s . (52) Proof. For fixed h and s, column s of the score perturbation is 
+
+Jh,g (∆ g ):,s = Qhc Ps∆g xc,s . (53) Its squared Euclidean norm satisfies ⃦⃦ 
+
+Qhc Ps∆g xc,s ⃦⃦ 22 = x⊤
+
+> c,s
+
+(∆ g )⊤P⊤ 
+
+> s
+
+(Qhc )⊤Qhc Ps∆g xc,s 
+
+= Tr (︁ P⊤ 
+
+> s
+
+(Qhc )⊤Qhc Ps∆g xc,s x⊤
+
+> c,s
+
+(∆ g )⊤)︁ .
+
+(54) Averaging over h ∈ H g and summing over s = 1 , . . . , N 
+
+yields the first term of Eq. (51). Similarly, the inner-product cross-term is ⟨︁ 
+
+Qhc Ps∆g xc,s , Rh,g 
+
+> :,s
+
+⟩︁ = ( Rh,g  
+
+> :,s
+
+)⊤Qhc Ps∆g xc,s 
+
+= Tr (︁ P⊤ 
+
+> s
+
+(Qhc )⊤Rh,g  
+
+> :,s
+
+x⊤
+
+> c,s
+
+(∆ g )⊤)︁ .
+
+(55) Summing over h and s with factor αqk /(Mg N 2) yields 
+
+Tr( Bg (∆ g )⊤). Finally, applying the vectorization identity 
+
+Tr( A∆C∆⊤) = vec(∆) ⊤(C⊤ ⊗ A) vec(∆) (56) to each summand in Eq. (51) yields Eq. (52), completing the proof. 
+
+Convexity and normal equations. For any Z ∈ Rr×d,
+
+vec( Z)⊤Hexact  
+
+> g
+
+vec( Z) = 1
+
+Mg N 2∑︂ h∈H g
+
+> N
+
+∑︂ 
+
+> s=1
+
+⃦⃦ 
+
+Qhc PsZx c,s ⃦⃦ 22 ≥ 0.
+
+(57) Hence, once the sparse query heads are fixed, the RoPE– GQA objective remains a convex quadratic in the shared key weight. Defining the exact linear curvature operator 
+
+Hg [Z] = 1
+
+N 2
+
+> N
+
+∑︂ 
+
+> s=1
+
+Gg,s Zx c,s x⊤
+
+> c,s
+
+, (58) the unconstrained optimum Dexact  
+
+> g
+
+satisfies 
+
+Hg [Dexact  
+
+> g
+
+] = Bg . (59) With isotropic damping λ > 0, the unique damped solution satisfies 
+
+Hg [Dexact  
+
+> g
+
+] + λDexact  
+
+> g
+
+= Bg . (60) Equation (52) also explains why RoPE does not generally preserve a single Kronecker product: Gg,s depends explicitly on key position s because the relative rotation P⊤ 
+
+> t
+
+Ps cannot be factored out across distinct query–key position pairs. The exact Hessian is therefore a sum of Kronecker products. 
+
+C.3 Separable CoPE Approximation 
+
+To retain the practical two-sided CoPE solver, we decouple the position-dependent input and output moments by defining 
+
+Hrope  
+
+> R,g
+
+= 1
+
+N X⊤ 
+
+> c
+
+Xc + λRId, (61) and 
+
+Hrope  
+
+> L,g
+
+= 1
+
+N 2
+
+> N
+
+∑︂ 
+
+> s=1
+
+Gg,s + λLIr
+
+= 1
+
+Mg N 2∑︂ h∈H g
+
+> N
+
+∑︂ 
+
+> s=1
+
+P⊤ 
+
+> s
+
+(Qhc )⊤Qhc Ps + λLIr .
+
+(62) Approximating the exact curvature by the single Kronecker product 
+
+Hexact  
+
+> g
+
+≈ Hrope  
+
+> R,g
+
+⊗ Hrope  
+
+> L,g
+
+(63) yields the separable quadratic objective ˜︁ 
+
+Lg (∆ g ) = 12 Tr (︂ Hrope  
+
+> L,g
+
+∆g Hrope  
+
+> R,g
+
+(∆ g )⊤)︂ 
+
+− Tr (︁ Bg (∆ g )⊤)︁ + C. (64) Notably, in Eq. (64) only the quadratic curvature is factorized while the residual cross-term Bg remains exact with respect to both RoPE and GQA; we next describe the exact fac-tored evaluation of Bg and the faster covariance-factorized approximation ˜︁ Bg used in our default implementation. 
+
+Proposition 4 (Separable RoPE–GQA sparse projection) 
+
+Assume that Hrope  
+
+> L,g
+
+and Hrope  
+
+> R,g
+
+are symmetric positive definite after damping, and define 
+
+Dg =(︂ Hrope 
+
+> L,g
+
+)︂ 
+
+> −1
+
+Bg(︂ Hrope 
+
+> R,g
+
+)︂ 
+
+> −1
+
+, Ugk = Wgk + Dg .
+
+(65) 
+
+Then minimizing Eq. (64) over Cρ is equivalent, up to a constant independent of ˆ︂ Wgk, to the unified sparse projection ˆ︂ 
+
+Wg,⋆ k = arg min ˆ︂  
+
+> Wgk∈C ρ
+
+12 Tr [︂ Hrope  
+
+> L,g
+
+(ˆ︂ Wgk − Ugk)
+
+· Hrope  
+
+> R,g
+
+(ˆ︂ Wgk − Ugk)⊤]︂ . (66) 
+
+Proof. The first-order stationary condition of Eq. (64) is 
+
+Hrope  
+
+> L,g
+
+Dg Hrope  
+
+> R,g
+
+= Bg . (67) Completing the square around Dg gives ˜︁ 
+
+Lg (∆ g ) = 12 Tr [︂ Hrope  
+
+> L,g
+
+(∆ g − Dg )Hrope  
+
+> R,g
+
+(∆ g − Dg )⊤]︂ + C′
+
+= 12 Tr [︂ Hrope  
+
+> L,g
+
+(ˆ︂ Wgk − Ugk)Hrope  
+
+> R,g
+
+(ˆ︂ Wgk − Ugk)⊤]︂ + C′,
+
+(68) where C′ = C − 12 Tr( Hrope  
+
+> L,g
+
+Dg Hrope  
+
+> R,g
+
+D⊤ 
+
+> g
+
+) is independent of ˆ︂ Wgk. Minimizing over Cρ proves Eq. (66). 
+
+Exactness in special cases. The factorization in Eq. (63) becomes exact (up to damping) whenever Gg,s is indepen-dent of s. This occurs in the no-RoPE case ( Ps = Ir ), for any position-independent orthogonal transformation, or when the aggregated query covariance is rotationally invariant. In par-ticular, without RoPE, 
+
+Hexact  
+
+> g
+
+=(︃ 1
+
+N X⊤ 
+
+> c
+
+Xc)︃ ⊗
+
+⎛⎝ 1
+
+Mg N∑︂ h∈H g
+
+(Qhc )⊤Qhc
+
+⎞⎠ ,
+
+(69) which directly recovers the Kronecker curvature in the main text when Mg = 1 .
+
+C.4 Factored RoPE–GQA Residual Cross-Term 
+
+As in the single-head case, the N × N residual matrix Rh,g 
+
+need not be materialized. Define the r × r query moment matrices 
+
+Shcr = ( Qhc )⊤Qhr , Shcc = ( Qhc )⊤Qhc . (70) 
+
+Proposition 5 (Factored RoPE–GQA residual cross-term) 
+
+The residual cross-term in Eq. (50) can be computed without forming Rh,g as 
+
+Bg = αqk 
+
+Mg N 2∑︂ h∈H g
+
+> N
+
+∑︂ 
+
+> s=1
+
+P⊤
+
+> s
+
+(︁ Shcr kgr,s − Shcc kg
+
+> 0,s
+
+)︁ x⊤
+
+> c,s
+
+.
+
+(71) 
+
+Proof. Column s of the logit residual is 
+
+Rh,g  
+
+> :,s
+
+= Qhr kgr,s − Qhc kg
+
+> 0,s
+
+. (72) Left-multiplying by (Qhc )⊤ gives 
+
+(Qhc )⊤Rh,g  
+
+> :,s
+
+= ( Qhc )⊤Qhr kgr,s − (Qhc )⊤Qhc kg
+
+> 0,s
+
+= Shcr kgr,s − Shcc kg
+
+> 0,s
+
+. (73) Substituting Eq. (73) into Eq. (50) yields Eq. (71). Consequently, the implementation requires only r × r
+
+query moments, per-token key vectors, and rank-one updates to an r × d accumulator, completely avoiding storage of any 
+
+N × N attention score matrix. 
+
+Practical factored cross-term ˜︁ Bg . Curvature statistics in our implementation are collected from RoPE-rotated queries and keys. To avoid accumulating per-token outer products across all s = 1 , . . . , N in Eq. (71), our default solver con-structs a fast factored surrogate ˜︁ Bg from global input covari-ances and averaged rotary conjugations, replacing the em-pirical mean of rotary–activation products with the product of their means (neglecting position-wise covariance between rotary rotations and key inputs). All main-table results use this factored ˜︁ Bg , which trades a small perplexity gap against exact token-wise Bg for substantially faster pruning (Table 7 in Appendix D). 
+
+C.5 Compatibility with the Practical Solvers 
+
+In the unified projection notation of Eq. (1), the full RoPE– GQA-aware projection is ˆ︂ 
+
+Wg,⋆ k = Π Cρ(︂ Ugk; Hrope  
+
+> L,g
+
+, Hrope 
+
+> R,g
+
+)︂ . (74) For the row-separable solver used in the main experiments, CoPE retains the RoPE–GQA-corrected center Ugk while relaxing the left metric to the identity: ˆ︂ 
+
+Wg,⋆ k = Π Cρ(︂ Ugk; Ir , Hrope 
+
+> R,g
+
+)︂ . (75) Thus, both RoPE and all query heads sharing key head g
+
+continue to guide mask selection through Ugk even when cross-row compensation is omitted.                                
+
+> Model Variant WT2 ↓C4 ↓Time (min) ↓
+> LLaMA-3.1-8B SparseGPT 12 .22 25 .42 4.56
+> SparseGPT+CR 12 .09 25 .08 42 .47
+> +CoPE 11 .67 24 .24 7.73
+> +CoPE+CR 11 .63 24 .38 43 .44
+> LLaMA-2-13B SparseGPT 7.09 11 .83 6.38
+> SparseGPT+CR 7.08 11 .80 67 .41
+> +CoPE 6.89 11 .49 8.66
+> +CoPE+CR 6.89 11 .49 68 .95
+
+Table 6: Effect of cross-row compensation (CR) on perplexity and pruning runtime on LLaMA-3.1-8B and LLaMA-2-13B under SparseGPT 2:4 sparsity (NVIDIA H200). Within each model block, the best result in each column is bolded. When the block-coupled solver is enabled, the conditional cross-row update retains the exact same form as Eq. (16): 
+
+Ugk, J ← Ugk, J −(︂ Hrope  
+
+> L,g
+
+[J , J ])︂ −1
+
+Hrope  
+
+> L,g
+
+[J , i ]δi. (76) In summary, fixing the sparse query projections leaves a convex quadratic problem in the shared key weight. GQA is handled exactly by aggregating the objectives of all query heads associated with each key head, while RoPE makes the exact curvature position-dependent and produces the sum-of-Kronecker Hessian in Eq. (52). The separable derivation in Eq. (64) preserves the exact RoPE–GQA residual cross-term Bg alongside the Kronecker approximation in Eq. (63), while the default fast implementation further replaces Bg
+
+with the covariance-factorized surrogate ˜︁ Bg to avoid token-wise accumulation. 
+
+# D Additional Ablation and Runtime Analyses 
+
+D.1 Cross-Row Compensation Overhead on Larger Models 
+
+Table 6 evaluates the runtime overhead and perplexity im-pact of enabling cross-row compensation (CR) via Hqk L
+
+on LLaMA-3.1-8B and LLaMA-2-13B under SparseGPT 2:4 sparsity (measured on a single NVIDIA H200 GPU). While CR yields slight or mixed perplexity changes (e.g., on LLaMA-3.1-8B, CoPE+CR improves WT2 from 11.67 to 11.63 but slightly degrades C4 from 24.24 to 24.38; on LLaMA-2-13B, both WT2 and C4 remain unchanged at 6.89 and 11.49), it increases pruning time by roughly 5.6×–8.0×
+
+for CoPE (from 7.73 to 43.44 min on 8B and from 8.66 to 68.95 min on 13B). These results support omitting CR in our default row-separable solver. 
+
+D.2 Exact vs. Separable RoPE Cross-Term 
+
+In the practical RoPE–GQA solver, CoPE approximates the position-dependent product of rotary and activation mo-ments via ˜︁ Bg to avoid per-token accumulation. Table 7 com-pares this default formulation against using the exact residual cross-term Bg from Eq. (50) on LLaMA-2-7B under Wanda 2:4 sparsity. Computing exact Bg improves perplexity from Variant WT2 ↓ C4 ↓ Time (min) ↓          
+
+> +CoPE (default, ˜︁ Bg)10 .79 15 .93 4.43
+> +CoPE (exact Bg)10 .57 15 .65 10 .10
+
+Table 7: Comparison between the default factored RoPE cross-term ˜︁ Bg and the exact cross-term Bg on LLaMA-2-7B under Wanda 2:4 sparsity. Bold values indicate the better result in each column.                              
+
+> Model Metric α= 0 .1α= 0 .2α= 0 .3α= 0 .5
+> LLaMA-3.2-3B WT2 ↓15 .13 15 .20 15 .54 17 .11
+> C4 ↓30 .60 30 .81 31 .23 36 .07
+> LLaMA-3.1-8B WT2 ↓11 .67 11 .32 11 .14 11 .81
+> C4 ↓24 .24 23 .80 23 .43 24 .45
+
+Table 8: Additional sensitivity to α under SparseGPT 2:4 sparsity (128 WikiText-2 calibration samples). Bold values indicate the lowest perplexity per row. 10.79/15.93 to 10.57/15.65 (WT2/C4), but more than dou-bles pruning runtime from 4.43 min to 10.10 min. The de-fault approximation thus preserves practical post-training ef-ficiency with a modest accuracy trade-off. 
+
+D.3 Additional Trust-Coefficient Sensitivity 
+
+Complementing the Wanda ablation in Table 4, Table 8 eval-uates sensitivity to the trust coefficient α on LLaMA-3.2-3B and LLaMA-3.1-8B under SparseGPT 2:4 sparsity (128 WikiText-2 calibration samples). While the per-model op-timum varies slightly ( α = 0 .1 is best on LLaMA-3.2-3B at 15.13/30.60, whereas α = 0 .3 reaches 11.14/23.43 on LLaMA-3.1-8B), larger values such as α = 0 .5 consistently degrade perplexity due to over-compensation. Thus, setting 
+
+α = 0 .1 by default provides a robust cross-model choice without per-model hyperparameter tuning. 
+
+# E Additional Perplexity and Downstream Results 
+
+This section complements the main experiments with per-plexity results on the remaining OPT models and task-level zero-shot accuracies. All evaluations follow the same paired protocol as in the main text: for each pruning backbone, ×
+
+denotes the original method and ✓ denotes the same method augmented with CoPE, isolating the effect of our plug-and-play correction from differences across pruning algorithms. 
+
+E.1 Additional Perplexity Results on OPT 
+
+Table 9 reports perplexity results for the remaining four OPT models (OPT-125M through OPT-2.7B), complement-ing OPT-6.7B in Table 1. Across these models, CoPE achieves consistent perplexity gains in the vast majority of configurations, with the improvements becoming particu-larly pronounced and uniform in the high-sparsity regime, such as 70% unstructured sparsity. These results confirm that the residual-based objective shift generalizes across model scales, pruning criteria, and sparsity structures: oc-casional minor variations at lower sparsity are substantially outweighed by the increasingly marked gains as compression becomes more aggressive. 
+
+E.2 Detailed Zero-Shot Accuracy 
+
+Perplexity directly measures token-level likelihood, but it does not fully characterize downstream task performance. We therefore complement the perplexity evaluation with the task-level zero-shot accuracies in Table 10, which expands the average accuracies in Table 2 into six individual bench-marks and additionally includes LLaMA-3.2-3B under the same paired protocol. Overall, CoPE improves the average zero-shot accuracy across almost all matched settings (with an average gain of 0.43 percentage points). While individual tasks exhibit small, model-dependent fluctuations, the overall trend demonstrates that CoPE’s substantial perplexity reduc-tions do not come at the expense of downstream capability; instead, it consistently preserves or moderately improves the zero-shot accuracy of the underlying pruned model. Model Pruner CoPE 50% sparsity 60% 70% Unstr. 2:4 4:8 Unstr. Unstr. WT2 C4 WT2 C4 WT2 C4 WT2 C4 WT2 C4 OPT-125M Dense: 27.65/26.56 SparseGPT × 33.28 36.65 44.77 56.08 38.42 44.60 45.80 58.28 104.25 170.78 
+
+✓ 32.62 35.75 43.03 52.98 37.07 42.38 42.67 53.13 85.07 130.49 
+
+Wanda × 37.16 37.36 71.26 69.38 49.77 50.16 66.30 72.87 287.19 289.00 
+
+✓ 36.39 36.89 63.72 64.52 46.06 47.69 58.68 67.64 216.81 245.59 
+
+OBR × 31.73 35.43 41.35 58.79 35.68 43.61 41.72 58.31 82.84 171.41 
+
+✓ 31.60 34.95 40.07 53.67 35.40 42.38 40.47 54.81 76.26 153.09 
+
+OPT-350M Dense: 22.00/22.59 SparseGPT × 28.89 32.17 41.66 53.05 33.92 40.30 39.26 49.88 82.93 123.03 
+
+✓ 27.68 31.39 38.58 48.49 32.13 37.68 38.07 46.72 74.82 112.45 
+
+Wanda × 35.21 38.01 102.03 102.63 57.20 58.99 80.53 88.14 568.10 446.28 
+
+✓ 33.47 37.06 85.06 90.50 50.98 54.38 71.32 79.93 394.50 347.96 
+
+OBR × 28.81 35.14 49.80 65.96 37.06 47.53 47.08 67.10 214.71 321.90 
+
+✓ 27.52 33.30 40.86 55.34 33.12 42.00 40.55 56.84 91.13 151.58 
+
+OPT-1.3B Dense: 14.62/16.07 SparseGPT × 27.20 27.15 30.11 36.23 27.24 29.58 29.92 39.36 48.76 96.05 
+
+✓ 27.11 26.52 29.30 33.55 26.51 27.74 29.97 38.70 44.98 87.47 
+
+Wanda × 18.88 22.42 27.16 31.85 22.07 25.88 25.34 34.24 91.69 118.69 
+
+✓ 18.96 22.31 26.89 31.41 22.16 25.69 24.99 33.44 77.60 107.89 
+
+OBR × 25.84 22.98 26.95 32.57 25.99 29.91 30.03 43.27 53.89 129.83 
+
+✓ 26.10 22.76 27.31 32.03 25.63 28.03 29.20 40.20 46.86 99.44 
+
+OPT-2.7B Dense: 12.47/14.34 SparseGPT × 12.84 17.20 14.83 21.99 13.63 19.01 14.39 21.61 21.57 44.14 
+
+✓ 12.82 17.16 14.67 21.51 13.55 18.89 14.24 21.25 20.33 39.70 
+
+Wanda × 13.86 18.49 19.85 26.52 15.98 21.15 18.29 27.13 229.15 269.08 
+
+✓ 13.80 18.38 19.32 26.57 15.84 21.08 18.01 27.16 164.08 221.71 
+
+OBR × 12.82 17.89 14.91 23.42 13.67 20.09 14.88 24.77 24.89 55.70 
+
+✓ 12.80 17.76 14.66 22.55 13.58 19.74 14.62 23.69 21.19 44.06 
+
+Table 9: Additional perplexity results on the remaining OPT models (OPT-125M through OPT-2.7B; OPT-6.7B is reported in Table 1). PPL ( ↓) is reported on WikiText-2 (WT2) and C4. The 50% block includes unstructured, 2:4, and 4:8 pruning at the same overall sparsity, while the 60% and 70% blocks use unstructured pruning. Dense WT2/C4 PPL is shown below each model. The symbols × and ✓ denote the original pruner and the same pruner augmented with CoPE, respectively. Within each matched pair, the lower PPL is shown in bold. Model Pruner CoPE PIQA BoolQ HellaSwag ARC-e ARC-c WinoGrande Avg. LLaMA-3.2-1B SparseGPT × 55.39 49.42 30.66 35.10 22.44 50.59 40.60 
+
+✓ 55.55 53.03 30.16 36.15 21.33 49.88 41.02 
+
+Wanda × 53.16 37.80 28.36 28.66 22.01 48.54 36.42 
+
+✓ 53.43 39.97 28.71 29.84 21.33 51.14 37.40 
+
+OBR × 56.04 41.16 30.45 33.04 20.99 52.57 39.04 
+
+✓ 55.11 43.33 30.46 32.95 21.59 52.01 39.24 
+
+LLaMA-3.2-3B SparseGPT × 57.89 60.31 33.81 37.71 21.67 50.12 43.59 
+
+✓ 57.83 60.61 34.49 37.92 21.76 51.38 44.00 
+
+Wanda × 54.62 44.77 29.29 30.85 21.84 48.62 38.33 
+
+✓ 55.06 48.07 29.71 31.14 21.76 48.93 39.11 
+
+OBR × 55.88 57.77 31.84 33.25 20.65 50.51 41.65 
+
+✓ 57.94 57.65 31.94 34.81 20.31 50.91 42.26 
+
+OPT-6.7B SparseGPT × 62.68 61.07 41.99 45.33 25.34 55.80 48.70 
+
+✓ 63.55 61.35 42.10 45.83 25.17 55.56 48.93 
+
+Wanda × 54.57 58.53 28.67 31.86 20.90 49.17 40.62 
+
+✓ 57.34 62.17 29.82 33.84 21.16 50.12 42.41 
+
+OBR × 60.88 57.49 40.41 42.63 24.83 55.72 46.99 
+
+✓ 61.53 58.20 40.47 44.07 24.57 55.25 47.35 
+
+LLaMA-2-7B SparseGPT × 57.89 58.23 35.62 35.56 23.55 53.04 43.98 
+
+✓ 57.62 59.45 35.58 36.03 24.32 54.70 44.62 
+
+Wanda × 52.83 55.93 29.80 29.55 21.93 48.70 39.79 
+
+✓ 52.72 46.51 29.03 30.35 21.67 50.67 38.49 OBR × 58.60 61.87 36.75 39.73 25.43 54.22 46.10 
+
+✓ 58.49 61.59 37.28 40.36 24.15 54.93 46.13 
+
+Table 10: Detailed zero-shot accuracy at 70% unstructured sparsity. Accuracy (%, ↑) is reported on PIQA, BoolQ, HellaSwag, ARC-easy (ARC-e), ARC-challenge (ARC-c), and WinoGrande, together with their unweighted average. All models are cali-brated on WikiText-2. The symbols × and ✓ denote the original pruner and the same pruner augmented with CoPE, respectively. Within each matched pair, the higher accuracy is shown in bold.

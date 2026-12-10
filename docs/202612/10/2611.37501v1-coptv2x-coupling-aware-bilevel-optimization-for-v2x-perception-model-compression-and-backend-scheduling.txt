@@ -1,0 +1,343 @@
+Title: CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling
+
+URL Source: https://arxiv.org/pdf/2611.37501v1
+
+Published Time: Mon, 30 Nov 2026 05:18:13 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+# COPT V2X: C OUPLING -A WARE BILEVEL OPTIMIZATION FOR 
+
+# V2X P ERCEPTION MODEL COMPRESSION AND BACKEND 
+
+# SCHEDULING 
+
+Chengzhi Ji 1 Yuming Ge 2 ChengZhong Xu 3 Ziyuan Pu 1,* 
+
+> 1
+
+School of Transportation, Southeast University, Nanjing 211189, China 
+
+> 2
+
+Key Laboratory of Internet of Vehicle Technical Innovation and Testing, Ministry of Industry and Information Technology, China Academy of Information and Communications Technology, Beijing 100191, China 
+
+> 3
+
+Department of Computer and Information Science, Faculty of Science and Technology, University of Macau, Macao SAR, China 
+
+> *
+
+Corresponding author: ziyuanpu@seu.edu.cn 
+
+## ABSTRACT 
+
+Cooperative vehicle-to-everything (V2X) perception extends sensing coverage, but deploying its computationally demanding models on resource-constrained edge devices requires balancing accuracy, latency, and energy consumption. Model compression and backend scheduling are often optimized separately, even though pruning and quantization reshape operators and execution paths, while backend capabilities determine whether those changes yield deployment gains. We present CoptV2X, a coupling-aware bilevel optimization framework that coordinates hardware-aware compression search with candidate-specific execution-schedule optimization. Computation-graph dependencies and hardware capabilities jointly define a compact feasible search space. Within this space, an outer loop explores pruning and quantization configurations, an inner loop tunes backend execution, and multi-metric cost models prioritize promising candidates under a limited hardware-measurement budget. Measured results feed back into subsequent search rounds. We evaluate three representative cooperative-perception models on DAIR-V2X and OPV2V, using 1,789 and 2,170 evaluation samples, respectively, across NVIDIA H800 and Jetson AGX Orin platforms. Under an accuracy-loss budget of ∆AP 70 ≤ 0.10 , CoptV2X reduces latency and energy consumption by 28.03% and 32.94% on average, respectively, over the strongest feasible decoupled baseline across the two H800 backend profiles, while achieving an average inference speedup of 12 .94 × over the original deployments on Jetson AGX Orin. These results demonstrate the value of jointly optimizing model compression and backend execution for efficient V2X perception deployment. 
+
+## 1 Introduction 
+
+Vehicle-to-everything (V2X) cooperative perception has become an important paradigm for safer and smarter au-tonomous driving. By connecting roadside units (RSUs) with onboard sensors, it builds a shared perception system that extends each vehicle’s observable range and improves scene understanding under occlusion [1, 2]. Since V2X perception depends on timely information exchange and fusion across agents, delayed messages may inject stale observations into fused perception. This can cause a mismatch with the current traffic state and potentially affect downstream planning and control. As shown in Fig. 1(a), by injecting perception latency into the V2XVerse closed-loop driving evaluation [3], we observe that the driving score (DS) decreases as perception latency increases, while collision and timeout rates rise. These observations demonstrate that cooperative perception must operate within a limited latency budget to preserve closed-loop driving performance. Meanwhile, the complex feature-extraction, fusion, and detection modules used by current V2X models impose substantial latency and energy costs on edge platforms. Efficient V2X perception deployment must therefore reduce both inference latency and energy consumption without materially degrading perception accuracy [4, 5]. From the perspective of the Roofline model [6], inference latency can be reduced through two complementary paths [7]: reducing the workload through pruning and quantization, and improving execution efficiency through compilation, operator scheduling, and memory-access optimization. In practice, these two paths are tightly coupled [8, 9]. Compression changes operator shapes and data formats, thereby inducing different feasible and efficient backend arXiv:2611.37501v1 [cs.AI] 27 Nov 2026 Ji et al. 0 200 400 500 600 800 1000              
+
+> Perception latency τperc (ms)
+> 40 50 60 70 80 90 100
+> Honest DS
+> (a)
+> Honest DS Collision Timeout 010 20 30 40 50 60
+> Rate (%)
+> 010 20 30 40 50 60 70
+> Equivalent channel pruning rate (%)
+> 010 20 30 40 50
+> Measured latency (ms)
+> (b)
+> FP32 FP16 INT8
+
+Figure 1: Motivating evidence for software–hardware co-optimization. (a) Closed-loop performance under injected perception latency. (b) Measured latency of channel-pruned candidates under FP32, FP16, and INT8 execution. 
+
+schedules. Conversely, hardware capabilities and backend support determine whether compression yields actual deployment acceleration. The measurements in Fig. 1(b) support this point: across 60 channel-width candidates under FP32, FP16, and INT8 execution, latency generally decreases with stronger pruning. However, the curves exhibit crossings and fluctuations, and the acceleration benefit of quantization varies with channel configuration. Recent studies have made substantial progress in both software compression search and hardware execution optimization. On the software side, methods assign mixed precision bit-widths to different layers [10], search for joint pruning-quantization configurations [11, 12] and further use automated search to identify better compression configurations [13]. On the hardware side, methods generate efficient kernels through fast tensor compilation [14], build shared scheduling spaces for dynamic shapes [15] and use tensor-program search to generate better execution configurations [16]. However, existing methods still commonly model the software and hardware optimization spaces separately. This separation leads to two limitations: compression methods often lack feedback from hardware execution constraints, while compilation and scheduling methods usually optimize a fixed computational graph and provide limited backward guidance for model compression. Consequently, the optimization process may easily converge to suboptimal solutions. Some recent studies have explored joint optimization of model structure and execution strategy, such as architecture–schedule co-search [8] and graph-layout/loop-level co-optimization [9]. However, they still provide limited characterization of the bidirectional dependence between pruning/quantization configurations and the hardware scheduling space they induce. To address these challenges, we propose CoptV2X, a bilevel multi-objective software–hardware co-search method for efficient V2X perception deployment. CoptV2X focuses on two core problems: how to construct a compact, scenario-specific feasible space under graph and backend constraints and how to efficiently explore this space for Pareto-optimal deployments. Our contributions are summarized as follows: • We formulate V2X perception deployment as constrained multi-objective optimization over structured prun-ing, numerical precision, and backend schedules. We develop a dual-constraint space-construction method that derives a compact, scenario-specific feasible space under graph-dependency and hardware-capability constraints. • We construct a bilevel framework in which the outer loop explores compression configurations with hardware feedback, while the inner loop optimizes candidate-specific execution schedules. This structure preserves software–backend coupling without flattening the joint space, while multi-metric cost models screen candidates before inner-loop tuning to reduce measurement cost. • We evaluate CoptV2X on representative V2X perception models across multiple deployment backends and hardware platforms. Under a common accuracy-loss budget, CoptV2X reduces latency and energy consumption by 28.03% and 32.94% on average, respectively, over the strongest feasible decoupled baseline on H800 with only marginal accuracy degradation, while delivering an average inference speedup of 12 .94 × over the original deployments on Jetson AGX Orin. 2Ji et al. 
+
+## 2 Method 
+
+2.1 Overview 
+
+CoptV2X is a software–hardware co-optimization framework for efficient deployment of cooperative V2X perception models on edge devices. It automatically searches for deployment configurations that balance perception accuracy, inference latency, and energy consumption. Fig. 2 presents the module-wise contributions to the end-to-end inference latency of representative V2X perception models under the specified hardware and backend configuration. The multi-scale bird’s-eye-view (BEV) backbone contributes substantially more to the inference latency than the other modules and constitutes a major computational bottleneck on both the RSU and vehicle sides. CoptV2X therefore treats the multi-scale BEV backbone as the primary target for structural optimization. 13.8%~16.5% 5.6%~11.8% 16.8%~28.5% 49.7%~57.8% Latency contribution 
+
+> S3 S2 S1 ... Lidar data Camera data Voxelization Image processing
+> ...
+> Multi-scale BEV Backbone
+> Post processing
+> cls head
+> bbox head
+> dir head
+> Lidar Feature Fusion Camera Feature Fusion Detection Lidar 3D Detections Camera 3D Detections
+
+Figure 2: Module-wise latency breakdown of representative V2X perception models under the target hardware and backend. 
+
+As shown in Fig. 3, CoptV2X consists of two major modules: search-space construction and search-space exploration. The search-space construction module defines a general procedure for deriving a hardware-aware design space from a given model and target device. Based on this space, the search-space exploration module performs efficient multi-objective co-search across pruning, quantization, and scheduling decisions, and outputs Pareto deployment candidates for different deployment requirements. Hardware Schedule Search Scenario Filtering Hardware Characterization 
+
+Search-Space Construction 
+
+Graph Scan and Partition 
+
+Search Space 
+
+Optimal Deployments Auto-Vehicle RSU 
+
+Search-Space Exploration 
+
+Candidate Generation Cost Model Pareto Front Build & Measure 
+
+> Measured Metrics
+> (Latency/Energy/AP ）
+> Predicted Metrics
+> (Latency/Energy/AP ）
+> Evaluated Population for Next Generation Selected Software Candidate
+
+Figure 3: Overview of CoptV2X. The framework constructs a scenario-specific search space from the target model and hardware platform, then explores pruning, quantization, and scheduling configurations with measurement feedback to obtain Pareto deployment candidates. 
+
+3Ji et al. 
+
+2.2 Dual-Constraint Search-Space Construction 
+
+The joint design space consists of software compression configurations and hardware scheduling configurations, as illustrated in Fig. 4. In the software compression dimension, structured pruning and post-training quantization are used as the main optimization knobs. Compared with training-intensive compression alternatives, these two choices reduce computation and storage cost while requiring less retraining and architectural redesign [17, 18]. A software configuration is defined as x = ( p, q ), where p denotes the channel-width configuration of the dependency-coupled structural groups, and q denotes the quantization bit width. All software configurations that satisfy hardware capability constraints and computation-graph structural constraints form the software search space Θsw .In the hardware scheduling dimension, we follow the scheduling-space definitions used in existing tensor-program auto-tuning methods [16, 19]. The hardware scheduling space, denoted by Θhw , consists of backend optimization configurations involving loop tiling, memory layout, vectorization, and other schedule-level transformations. Ahardware scheduling configuration is denoted by s. A complete deployment candidate is denoted by c = ( x, s ).For a given deployment scenario, we formulate the joint design problem as the constrained multi-objective optimization task in Equation 1: 
+
+P⋆ρ = Pareto c∈Θρ
+
+ −AP( c), ℓ (c), e (c). (1) The feasible candidate set for scenario ρ is defined in Equation 2: 
+
+Θρ = {c = ( x, s ) | x ∈ Θsw , s ∈ Θhw , g ρ(c) ∈ C ρ}. (2) Here, ρ denotes a deployment scenario specified by the target model, target hardware platform, and backend capability profile. AP( c), ℓ(c), and e(c) denote the detection accuracy, latency, and energy consumption of candidate c on the target hardware, respectively. Cρ is the feasible region defined by hardware capability and deployment budget constraints, and gρ(c) maps candidate c to the corresponding constraint attributes. P⋆ρ is the set of Pareto-optimal candidates that satisfy the scenario constraints. Capability Extraction Backend Verification Benchmark Probes Mini Quant. Part ℬ2
+
+Mini Prune. Part ℬ1
+
+Graph Scan 𝐀 𝐀 
+
+𝐀 𝐀 hw Feasible Set Θ 𝐀  
+
+> Software Θsw
+> Hard 𝐀𩀀𝐀𣠀
+> Θhw
+> Scenario 𝐀
+
+Graph-constrained candidate set Software compression configurations Hardware capability information Characterizing Hardware and Backend Capabilities Hardware-filtered candidate set Scenario-Specific Feasible Candidate Set    
+
+> Model Hardware Backend
+> Figure 4: Search-space construction in CoptV2X. Graph dependency partitioning and hardware capability characterization jointly filter the raw search spaces to form a scenario-specific feasible set.
+
+The software compression space is already prohibitively large due to fine-grained pruning choices and the complex architecture of cooperative V2X perception models. Coupling quantization bit width with hardware scheduling further expands the raw joint space, making direct search impractical. We therefore explicitly construct software and hardware constraints through hardware capability characterization and computation-graph dependency partitioning, thereby compressing the raw space into a tractable set of configurations for subsequent optimization. 4Ji et al. 
+
+2.2.1 Hardware Capability Characterization 
+
+We describe the target hardware capability by H through three steps. (1) we extract the execution capabilities of the target hardware and compiler backend, covering operator support, numerical precision, quantization granularity, and memory-access constraints. (2) we compile candidate operators and subgraphs to verify whether they can be accepted by the target backend. (3) we run a small number of micro-benchmark probes to identify discrete constraints such as channel packing and low-precision kernel trigger conditions. Based on H, raw candidates are converted into deployment-relevant discrete configurations. For the k-th upper-level partition, the hardware-feasible local software candidate set is defined in Equation 3: 
+
+P hw  
+
+> k
+
+= {xk | xk ∈ Ωk, ψ hw (xk, H) = 1 }. (3) Here, P hw  
+
+> k
+
+is the local software candidate set retained after hardware capability filtering; Ωk is the pre-constraint candidate set of the partition, including pruning and quantization choices; and ψhw is the deployability predicate induced by H, which excludes software configurations unsupported by the hardware or backend. 
+
+2.2.2 Computation-Graph Scanning and Partitioning 
+
+To preserve graph consistency and tensor-shape legality during pruning, we adopt dependency-aware structured pruning based on computational graphs [20]. The network graph is scanned to group channel-coupled operators in dense and shape-fixed computation cores into dependency blocks. Each block defines a minimal pruning partition in B1, and pruning knobs are only assigned to these partitions rather than arbitrary individual layers. Quantization partitions B2 are constructed by merging complete pruning partitions, avoiding broken channel dependencies at quantization boundaries. The resulting graph partition is represented as G = ⟨B 1, B2⟩.Directly using all low-level dependency blocks as search variables still produces an excessively large space, on the order of 10 30 . Therefore, we further merge dependency blocks with similar semantic positions and identical hardware constraints into upper-level search partitions G′. For the k-th upper-level search partition, Equation 4 defines the candidate set retained after software-structure filtering: 
+
+Pk = {xk ∈ P hw  
+
+> k
+
+| ψsw (xk, G′) = 1 }. (4) Here, Pk is the local candidate set that satisfies both hardware capability and graph-partition constraints; ψsw is the software structure predicate induced by G′, which filters out configurations that break pruning partitions, quantization boundaries, or cross-layer channel dependencies. The resulting software search space is formed by all upper-level partition candidates, as shown in Equation 5, where K is the number of upper-level search partitions: 
+
+Θsw =
+
+> K
+
+Y
+
+> k=1
+
+Pk. (5) This gives an enumerable software search space whose candidates already satisfy the hardware capability and graph-structure constraints. 
+
+2.3 Bidirectionally Coupled Search-Space Exploration 2.3.1 Bilevel Search Architecture 
+
+The main challenge of software–hardware co-search comes from two sources. First, pruning and quantization configura-tions x change operator shapes and memory access patterns, making hardware scheduling s conditional on the software configuration. Second, Θhw has a large number of knobs. Flattening x and s into a single space would sharply increase dimensionality and generate many invalid candidates. To preserve this conditional dependence while controlling search dimension, we construct the bilevel exploration architecture illustrated in Fig. 5. Specifically, we develop a surrogate-assisted multi-objective evolutionary optimization framework for the outer search. Building on the sequential surrogate-update principle of sequential model-based optimization (SMBO) [21, 22], our framework incorporates multi-objective evolutionary candidate generation, predicted-Pareto-frontier screening, and conditional hardware-scheduling feedback, thereby avoiding a flattened joint search over software configurations and low-level schedules. It uses the pruning and quantization configuration x as the explicit search variable, and obtains hardware response signals through scheduling probes. At the beginning of search, the outer cost model is initialized using a cold-start dataset constructed from measured candidates and their multi-metric observations. Then, the multi-objective evolutionary 5Ji et al. Simulated Annealing Predicted Metrics      
+
+> 𝐀 𝐀 𝐀 sw
+> Software Search Space
+> Configuration Features Graph Features
+> AP → LightGBM
+> Latency → ExtraTrees
+> Energy → ExtraTrees
+> 𝐀
+> Nested-CV Selection Loop Tiling Memory Layout Vectorization Schedule Trans
+> Hardware Search Space 𝐀 𝐀,𝐀
+> Cost Model
+> Latency → XGBoost
+> Input Encoding
+> Build & Measure
+> 𝐀 𝐀𝐀𝐀 𝐀
+> Predicted Pareto Front Cold-Start Dataset 𝐀 𝐀𴀀𝐀 𝐀 Quantization Pruning
+> Pareto Front
+> 𝐀 i n
+> Cost Model
+> 𝐀 𝐀𝐀𝐀 𝐀
+> Outer dataflow Inner dataflow Feedback dataflow
+> NSGA-Ⅱ
+> × 𝐀
+
+Figure 5: Bilevel exploration in CoptV2X. The outer loop searches pruning and quantization configurations, whereas the inner loop optimizes backend schedules and feeds measured results back to the outer loop. D0out , Dτ
+
+> out
+
+, and Din denote the cold-start set, accumulated outer-loop observations, and inner-loop tuning records, respectively; ×R denotes R outer iterations. All other symbols are defined in the Method section. 
+
+strategy generates candidate configurations in Θsw , and the cost model rapidly evaluates them. Only candidates near the predicted Pareto frontier enter inner scheduling. The best schedule found by the inner search is instantiated and measured on the target hardware. The resulting metrics are added to the outer observation set to update the cost models and guide subsequent candidate ranking. This feedback incorporates backend behavior into the outer loop without exhaustively searching low-level schedules. Pruning and quantization configurations are therefore iteratively re-ranked according to their measured hardware performance. The inner scheduling search adopts an AutoTVM-style automatic tuning strategy [19]: it generates schedule candidates through simulated annealing and predicts their performance using an XGBoost cost model [23]. A small number of target-hardware measurements are used to calibrate the predictor and select a better schedule implementation. In addition, the framework provides a unified backend interface that allows other backends, such as TensorRT, to be integrated using their native tuning mechanisms. 
+
+2.3.2 Multi-Metric Cost Models 
+
+Compared with latency-oriented single-objective search in conventional neural architecture search (NAS), multi-metric joint search faces expensive sample acquisition, coupled objectives, and non-smooth metric responses. Smooth regres-sors may struggle with such locally irregular responses, whereas multilayer perceptron (MLP) or graph convolutional network (GCN)-based predictors usually require larger training sets [24, 25]. We therefore employ tree-based ensembles to construct target-specific cost predictors for the outer search. These models capture nonlinear interactions and threshold effects in mixed configuration features, making them well suited to our limited-sample and locally non-smooth evaluation setting. For the i-th candidate xτ,i at search iteration τ , the predicted value of metric r is defined in Equation 6: 
+
+bfr,τ (xτ,i ) = E(τ ) 
+
+> r
+
+(ϕ(xτ,i )) , r ∈ { ℓ, e, AP }, (6) where E(τ ) 
+
+> r
+
+denotes the predictor independently trained for metric r at iteration τ . The predictors share the same input representation ϕ(xτ,i ) but use separate model parameters and learning objectives, allowing them to accommodate the distinct scales and measurement characteristics of detection accuracy, latency, and energy consumption. The mapping from a compression configuration x to its instantiated computational graph is model-dependent and nonlinear. Similar compression configurations applied to different perception models may result in substantially different computational and memory characteristics. When only configuration variables are provided, a predictor must infer these structural differences from limited observations, which increases the difficulty of cross-model performance prediction. To address this limitation, we introduce a graph-aware input representation that combines configuration features with computational graph statistics, as defined in Equation 7: 
+
+ϕ(xτ,i ) = [ ϕcfg (xτ,i ), ϕ graph (xτ,i )] , (7) where ϕcfg (xτ,i ) is a numerical characteristic vector that encodes the pruning and quantization decisions associated with the candidate xτ,i and serves as the basic input to the cost model. ϕgraph (xτ,i ) summarizes the structure of the computational graph instantiated under the corresponding compression configuration, including the operator 6Ji et al. 
+
+composition and operator counts, computational cost, and parameter count. For each pool candidate, graph features are extracted before prediction through lightweight graph materialization and static analysis, without backend compilation or hardware execution. After deployment, only measured metrics are added to the outer observation set. This representation enables the predictors to learn nonlinear relationships between the realized graph structure and detection accuracy, latency, and energy consumption. Latency and energy use independent ExtraTrees regressors [26] trained on log1p -transformed labels. For AP , we use a LightGBM regressor [27] with the Huber loss and a residual target relative to each model’s median training-fold AP .All predictions are mapped back to their original metric spaces; Appendix A details the joint selection of model class, learning objective, and target transformation. 
+
+2.3.3 Candidate Generation 
+
+Candidate generation must preserve diverse trade-offs among AP , latency and energy, rather than compressing them into a fixed scalar. We therefore instantiate NSGA-II [28] as the outer candidate generation method. NSGA-II performs non-dominated sorting and crowding-distance selection based on the predicted metrics, and generates the next round of software candidates from Θsw . This mechanism avoids pre-defining fixed metric weights and maintains Pareto candidates that cover different deployment preferences. 
+
+## 3 Experiments 
+
+3.1 Experimental Setup 
+
+We evaluate CoptV2X on multiple cooperative perception models, including Pyramid [29], CoDriving [3], and F-Cooper [30], to assess its generalizability. We use the DAIR-V2X [31] and OPV2V [32] datasets according to each model’s evaluation protocol, with 1,789 and 2,170 evaluation samples, respectively. Experiments cover NVIDIA H800 and Jetson AGX Orin hardware platforms, with TensorRT as an alternative backend. Considering the deployment requirements of V2X perception, we use inference latency, energy consumption, and average precision at an intersection over union (IoU) threshold of 0.70 ( AP 70 ) as the primary evaluation metrics. For each model–backend profile, we enumerate its feasible software candidate pool and run 4 outer iterations with a batch size of 4, resulting in 16 new real-hardware evaluations. Inner tuning terminates according to backend-specific stopping criteria. To isolate structural and backend effects, latency is measured as CUDA execution time of the frozen deployed subnet, excluding data loading and host–device transfers. H800 energy is derived from NVML board power, whereas Orin energy uses the active-window VIN_SYS_5V0 rail. Because these measurements have different electrical boundaries, we do not report cross-hardware energy ratios. 
+
+3.2 Performance Across Hardware Platforms and Backends 
+
+Existing software–hardware co-optimization methods jointly explore network architectures and execution schedules [8, 9]. However, their optimization objectives, search spaces, and evaluation metrics differ from those used in this work, complicating direct comparisons. To enable controlled and reproducible evaluation, we construct four baselines that reflect representative model-deployment pipelines. Original/Default directly deploys the original model without model compression or scheduling optimization. Compression Only applies compression techniques, including pruning and quantization, without backend scheduling optimization [11, 33]. Schedule Only preserves the original computation graph and searches for efficient implementations exclusively through backend auto-tuning [16, 19]. Compress →
+
+Tune represents the sequential workflow commonly used in model deployment. In this workflow, model compression precedes backend-specific scheduling optimization [12, 34]. Given their different objectives and output formats, we adopt a unified representative-point comparison protocol. Under the constraint ∆AP 70 = AP orig 70 − AP 70 ≤ 0.10 , we select the lowest-latency feasible output from each method. We then compare AP 70 , latency, and energy consumption under identical hardware, backend, and measurement boundaries. The results are reported in Table 1. Table 1(a) summarizes the results under the Default/H800 profile. For each model, CoptV2X achieves the lowest latency and energy consumption among all feasible candidates. Compared with the best feasible decoupled baseline for each model and metric, CoptV2X reduces latency and energy consumption by 34.48% and 33.79% on average, respectively, across Pyramid, CoDriving, and F-Cooper. Furthermore, with only marginal accuracy degradation, the selected configurations deliver inference speedups of approximately 16 .86 ×, 7.72 ×, and 13 .60 × over the original deployments of the three models, respectively. 7Ji et al.                                                                                                                                                             
+
+> Pyramid CoDriving F-Cooper Profile Method AP 70 ↑Lat. (ms) ↓Energy (J) ↓AP 70 ↑Lat. (ms) ↓Energy (J) ↓AP 70 ↑Lat. (ms) ↓Energy (J) ↓
+> (a) Original/Default 0.63 56.32 20.27 0.40 11.58 1.10 0.63 117.53 28.98 Compression Only 0.55 16.74 2.78 0.38 1.91 0.29 0.59 9.13 2.30 Schedule Only 0.63 56.22 20.20 0.40 10.89 1.46 0.63 102.86 24.72 Compress →Tune 0.53 23.67 4.19 0.39 1.83 0.26 0.59 10.20 2.17
+> CoptV2X (Ours) 0.62 3.34 0.65 0.41 1.50 0.21 0.60 8.64 2.05
+> (b) Original/Default 0.63 3.22 1.16 0.40 1.85 0.70 0.63 11.80 6.76 Compression Only 0.54 0.52 0.13 0.42 0.36 0.10 0.60 2.58 1.16 Schedule Only 0.63 1.10 0.43 0.40 0.77 0.35 0.63 5.15 3.49 Compress →Tune 0.53 1.60 0.47 0.39 0.39 0.14 0.63 1.04 0.57
+> CoptV2X (Ours) 0.62 0.45 0.11 0.40 0.30 0.07 0.61 0.68 0.28
+> (c) Original/Default 0.63 128.75 1.06 0.29 68.98 0.56 0.63 559.34 4.97 Compression Only 0.54 12.43 0.11 0.32 8.48 0.07 0.60 41.25 0.36 Schedule Only 0.63 120.94 0.83 0.21 92.49 0.71 0.63 549.63 9.58 Compress →Tune 0.55 36.53 0.25 0.32 10.82 0.09 0.63 48.28 0.42
+> CoptV2X (Ours) 0.62 10.62 0.08 0.30 5.72 0.05 0.60 38.24 0.34
+
+Table 1: Unified deployment comparison under ∆AP 70 ≤ 0.10 : (a) Default/H800, (b) TensorRT/H800, and (c) TensorRT/Jetson AGX Orin. Boldface marks the best and underlining marks the second-best constraint-feasible latency or energy within each profile and model. 
+
+The results further indicate that the acceleration gains do not arise solely from reductions in FLOPs. Compression Only selected FP16 for all three models and obtained no consistent benefit from INT8 execution. It also adopted more conservative channel-pruning configurations than CoptV2X. For Pyramid, for example, it selected (24 , 128 , 64) ,whereas CoptV2X selected (16 , 32 , 64) . This observation is consistent with the backend profiling results. Without scheduling optimization, a single convolutional layer executed in INT8 exhibited 63% higher latency than the same layer executed in FP16. This is because lower numerical precision does not guarantee that every operator can use efficient low-precision compute units. Inter-operator precision conversions may also introduce additional latency. Likewise, a smaller computation graph does not ensure that the resulting channel dimensions enable efficient TensorRT tactics or satisfy Tensor Core alignment requirements. 
+
+Compress → Tune can further optimize operator implementations, memory layouts, and other scheduling decisions after graph compression. However, once the computation graph is fixed, its sequential decision process cannot feed backend measurements back into the compression stage. Consequently, this workflow faces a limitation similar to that of Compression Only . The compression stage may prematurely discard channel-width and numerical-precision combinations that would become more efficient after software–hardware co-optimization. Schedule Only optimizes execution schedules under a fixed computation graph and numerical precision. It therefore cannot reduce theoretical computational cost by eliminating redundant computation or lowering numerical precision, limiting its effectiveness for complex networks. Moreover, CoptV2X’s inner-loop optimization is not tied to a specific deployment backend. Through a unified interface, it can integrate with efficient compilation backends tailored to the target hardware. On NVIDIA platforms, CoptV2X can use TensorRT for backend scheduling optimization. As shown in Table 1(b), CoptV2X reduces latency and energy consumption by 21.58% and 32.09% on average, respectively, relative to the best feasible decoupled baseline across the three models. The framework also supports advanced auto-scheduling systems [16, 35]. Table 1(c) reports the results on Jetson AGX Orin. CoptV2X achieves an average inference speedup of 12 .94 × over the original deployments across three representative V2X perception models. These gains are consistent with the profiling results in Fig. 2. Assuming a transmission latency of 50 ms , Amdahl’s law translates these gains into system-level inference speedups of 1.74 × to 2.59 ×.Based on the closed-loop simulation results in Fig. 1(a), we further map these results to their corresponding operating scenarios. For the compute-intensive F-Cooper model, this mapping indicates that reducing the end-to-end latency from 849 ms to 328 ms is expected to increase DS by 49%. In contrast, for the computationally lighter Pyramid and CoDriving models, the original end-to-end latencies already fall within the relatively flat region of the DS–latency curve. Although CoptV2X does not yield a substantial DS improvement for these models, it increases the safety margin relative to the latency-collapse threshold. This wider margin improves system robustness to communication fluctuations and enables deployment on lower-cost edge computing platforms. 8Ji et al. 
+
+Components Search quality Variant CM FB GF ∆HV-AUC ↑ ∆
+
+CoptV2X ✓ ✓ ✓ 15.90 ±4.47 –w/o cost model – ✓ ✓ 10.50 ±6.14 −5.40 
+
+w/o feedback ✓ – ✓ 8.44 ±0.62 −7.46 
+
+w/o graph features ✓ ✓ – 5.87 ±2.51 −10 .03      
+
+> Table 2: Ablation of online search components (mean ±s.d. over three seeds). CM, FB, and GF denote cost-model guidance, online measured feedback, and graph features, respectively. ∆denotes the change with respect to CoptV2X.
+
+3.3 Ablation of Online Search Components 
+
+Table 2 evaluates how the core components of the bilevel search architecture affect search efficiency under a limited measurement budget. We evaluate search efficiency using ∆HV-AUC, defined in Equations 8 and 9, which measures Pareto-front expansion over the entire search trajectory: 
+
+∆HV τ = HV( Dτ
+
+> out
+
+) − HV  D0out 
+
+  
+
+> +
+
+. (8) 
+
+∆HV -AUC = 2 
+
+> 4
+
+X 
+
+> τ=1
+
+(∆HV τ −1 + ∆HV τ ) . (9) where D0out and Dτ 
+
+> out
+
+denote the cold-start data and measurements accumulated through round τ , respectively; HV( ·)
+
+denotes the hypervolume computed against the fixed reference point in the normalized (latency , energy , −AP 70 )
+
+objective space; and [·]+ retains the non-negative part of the enclosed difference. Each round selects four candidates, yielding budget checkpoints of (0 , 4, 8, 12 , 16) and a trapezoidal-integration coefficient of 2. Thus, ∆HV -AUC captures both the extent and timing of Pareto-front expansion. A larger value indicates that high-quality Pareto candidates are found earlier and expand the frontier further. Removing graph features produced the largest decrease in ∆HV -AUC , at 63.1%. Without deployment-relevant graph information, the cost models could not adequately distinguish how different configurations execute on the target hardware, making it more difficult for the outer loop to identify promising candidates. Replacing cost-model-guided selection with uniform random sampling reduced the metric by 34.0%, because the limited measurement budget was no longer allocated according to predicted multi-metric trade-offs. Freezing online measured feedback reduced it by 46.9%, because the cost models could no longer use newly acquired hardware measurements and deployment evidence to correct cold-start prediction errors. 
+
+## 4 Conclusion 
+
+In this work, we presented CoptV2X, a software–hardware co-optimization framework for efficient V2X perception deployment. CoptV2X constructs a hardware-aware search space by combining backend capability profiling with computation-graph dependency partitioning. Its bilevel search uses hardware feedback to coordinate outer-loop pruning and quantization with inner-loop schedule tuning, while multi-metric cost models reduce measurement overhead. Across multiple representative V2X models and backends, CoptV2X reduces latency and energy by 28.03% and 32.94% on average over the strongest feasible decoupled baseline on H800 under ∆AP 70 ≤ 0.10 , while achieving an average inference speedup of 12 .94 × over the original deployments on Jetson AGX Orin. Overall, this study further substantiates the tight coupling between model compression and backend execution optimization and offers a new perspective on the efficient deployment of V2X perception models. 
+
+## References 
+
+[1] Haibao Yu, Wenxian Yang, Jiaru Zhong, Zhenwei Yang, Siqi Fan, Ping Luo, and Zaiqing Nie. End-to-end autonomous driving through V2X cooperation. In Proceedings of the AAAI Conference on Artificial Intelligence ,volume 39, pages 9598–9606, 2025. doi: 10.1609/aaai.v39i9.33040. [2] Jiahao Wang, Zhongwei Jiang, Wenchao Sun, Jiaru Zhong, Haibao Yu, Yuner Zhang, Chenyang Lu, Chuang Zhang, Lei He, Shaobing Xu, and Jianqiang Wang. SparseCoop: Cooperative perception with kinematic-grounded queries. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 40, pages 9876–9884, 2026. doi: 10.1609/aaai.v40i12.37952. 9Ji et al. 
+
+[3] Genjia Liu, Yue Hu, Chenxin Xu, Weibo Mao, Junhao Ge, Zhengxiang Huang, Yifan Lu, Yinda Xu, Junkai Xia, Yafei Wang, and Siheng Chen. Toward collaborative autonomous driving: Simulation platform and end-to-end system. IEEE Transactions on Pattern Analysis and Machine Intelligence , 47(8):6566–6584, 2025. doi: 10.1109/TPAMI.2025.3560327. [4] Jianhang Liu, Dianzheng Zhang, Hongxin Pan, Guangqian Jiang, and Runda Fan. IPDA: Intelligent perception delay alignment method based on spatio-temporal co-sensing calibration. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 40, pages 29546–29554, 2026. doi: 10.1609/aaai.v40i35.40197. [5] Chenyi Wang, Ruoyu Song, Raymond Muller, Jean-Philippe Monteuuis, Z. Berkay Celik, Jonathan Petit, Ryan Gerdes, and Ming Li. CP-FREEZER: Latency attacks against vehicular cooperative perception. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 40, pages 1114–1122, 2026. doi: 10.1609/aaai.v40i2.37082. [6] Samuel Williams, Andrew Waterman, and David Patterson. Roofline: An insightful visual performance model for multicore architectures. Communications of the ACM , 52(4):65–76, 2009. doi: 10.1145/1498765.1498785. [7] Maying Shen, Hongxu Yin, Pavlo Molchanov, Lei Mao, Jianna Liu, and Jose M. Alvarez. Structural pruning via latency-saliency knapsack. In Advances in Neural Information Processing Systems (NeurIPS) , volume 35, pages 12894–12908, 2022. [8] Weiwei Chen, Ying Wang, Gangliang Lin, Chengsi Gao, Cheng Liu, and Lei Zhang. CHaNAS: Coordinated search for network architecture and scheduling policy. In Proceedings of the 22nd ACM SIGPLAN/SIGBED International Conference on Languages, Compilers, and Tools for Embedded Systems (LCTES) , pages 42–53, 2021. doi: 10.1145/3461648.3463846. [9] Zhiying Xu, Jiafan Xu, Hongding Peng, Wei Wang, Xiaoliang Wang, Haoran Wan, Haipeng Dai, Yixu Xu, Hao Cheng, Kun Wang, and Guihai Chen. ALT: Breaking the wall between data layout and loop optimizations for deep learning compilation. In Proceedings of the Eighteenth European Conference on Computer Systems , pages 199–214, 2023. doi: 10.1145/3552326.3587440. [10] Linjie Yang and Qing Jin. FracBits: Mixed precision quantization via fractional bit-widths. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 35, pages 10612–10620, 2021. doi: 10.1609/aaai.v35i12.1726 9. [11] Peng Hu, Xi Peng, Hongyuan Zhu, Mohamed M. Sabry Aly, and Jie Lin. OPQ: Compressing deep neural networks with one-shot pruning-quantization. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 35, pages 7780–7788, 2021. doi: 10.1609/aaai.v35i9.16950. [12] Abhishek Balasubramaniam, Febin P. Sunny, and Sudeep Pasricha. UPAQ: A framework for real-time and energy-efficient 3d object detection in autonomous vehicles. In Proceedings of the 2025 Design, Automation & Test in Europe Conference (DATE) , pages 1–7, 2025. doi: 10.23919/DATE64628.2025.10993184. [13] Jinqi Xiao, Chengming Zhang, Yu Gong, Miao Yin, Yang Sui, Lizhi Xiang, Dingwen Tao, and Bo Yuan. HALOC: Hardware-aware automatic low-rank compression for compact neural networks. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 37, pages 10464–10472, 2023. doi: 10.1609/aaai.v37i9.26244. [14] Hongyu Zhu, Ruofan Wu, Yijia Diao, Shanbin Ke, Haoyu Li, Chen Zhang, Jilong Xue, Lingxiao Ma, Yuqing Xia, Wei Cui, Fan Yang, Mao Yang, Lidong Zhou, Asaf Cidon, and Gennady Pekhimenko. ROLLER: Fast and efficient tensor compilation for deep learning. In 16th USENIX Symposium on Operating Systems Design and Implementation (OSDI) , pages 233–248, 2022. [15] Bojian Zheng, Ziheng Jiang, Cody Hao Yu, Haichen Shen, Joshua Fromm, Yizhi Liu, Yida Wang, Luis Ceze, Tianqi Chen, and Gennady Pekhimenko. DietCode: Automatic optimization for dynamic tensor programs. In 
+
+Proceedings of Machine Learning and Systems (MLSys) , volume 4, pages 848–863, 2022. [16] Junru Shao, Xiyou Zhou, Siyuan Feng, Bohan Hou, Ruihang Lai, Hongyi Jin, Wuwei Lin, Masahiro Masuda, Cody Hao Yu, and Tianqi Chen. Tensor program optimization with probabilistic programs. In Advances in Neural Information Processing Systems (NeurIPS) , volume 35, pages 35783–35796, 2022. [17] Chenglong Zhao, Bingbing Ni, Jian Zhang, Qiwei Zhao, Wenjun Zhang, and Qi Tian. Variational convolutional neural network pruning. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,pages 2780–2789, 2019. [18] Jung Hyun Lee, Jeonghoon Kim, Se Jung Kwon, and Dongsoo Lee. FlexRound: Learnable rounding based on element-wise division for post-training quantization. In Proceedings of the 40th International Conference on Machine Learning , volume 202 of Proceedings of Machine Learning Research , pages 18913–18939, 2023. [19] Tianqi Chen, Lianmin Zheng, Eddie Yan, Ziheng Jiang, Thierry Moreau, Luis Ceze, Carlos Guestrin, and Arvind Krishnamurthy. Learning to optimize tensor programs. In Advances in Neural Information Processing Systems (NeurIPS) , volume 31, pages 3393–3404, 2018. 10 Ji et al. 
+
+[20] Gongfan Fang, Xinyin Ma, Mingli Song, Michael Bi Mi, and Xinchao Wang. Depgraph: Towards any structural pruning. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) ,pages 16091–16101, 2023. [21] Marius Lindauer, Katharina Eggensperger, Matthias Feurer, André Biedenkapp, Difan Deng, Carolin Benjamins, Tim Ruhkopf, René Sass, and Frank Hutter. SMAC3: A versatile bayesian optimization package for hyperparame-ter optimization. Journal of Machine Learning Research , 23(54):1–9, 2022. [22] Jeroen G. Rook, Carolin Benjamins, Jakob Bossek, Heike Trautmann, Holger H. Hoos, and Marius Lindauer. MO-SMAC: Multi-objective sequential model-based algorithm configuration. Evolutionary Computation , 34(1): 29–52, 2026. doi: 10.1162/evco_a_00371. [23] Tianqi Chen and Carlos Guestrin. XGBoost: A scalable tree boosting system. In Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining , pages 785–794, 2016. doi: 10.1145/2939672.2939785. [24] Leo Grinsztajn, Edouard Oyallon, and Gael Varoquaux. Why do tree-based models still outperform deep learning on typical tabular data? In Advances in Neural Information Processing Systems , volume 35, pages 507–520, 2022. [25] Yehui Tang, Yunhe Wang, Yixing Xu, Hanting Chen, Boxin Shi, Chao Xu, Chunjing Xu, Qi Tian, and Chang Xu. A semi-supervised assessor of neural architectures. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 1810–1819, 2020. [26] Pierre Geurts, Damien Ernst, and Louis Wehenkel. Extremely randomized trees. Machine Learning , 63(1):3–42, 2006. doi: 10.1007/s10994-006-6226-1. [27] Guolin Ke, Qi Meng, Thomas Finley, Taifeng Wang, Wei Chen, Weidong Ma, Qiwei Ye, and Tie-Yan Liu. LightGBM: A highly efficient gradient boosting decision tree. In Advances in Neural Information Processing Systems , volume 30, pages 3146–3154, 2017. [28] Kalyanmoy Deb, Amrit Pratap, Sameer Agarwal, and T Meyarivan. A fast and elitist multiobjective genetic algorithm: NSGA-II. IEEE Transactions on Evolutionary Computation , 6(2):182–197, 2002. [29] Yifan Lu, Yue Hu, Yiqi Zhong, Dequan Wang, Yanfeng Wang, and Siheng Chen. An extensible framework for open heterogeneous collaborative perception. In International Conference on Learning Representations , 2024. [30] Qi Chen, Xu Ma, Sihai Tang, Jingda Guo, Qing Yang, and Song Fu. F-Cooper: Feature-based cooperative perception for autonomous vehicle edge computing system using 3d point clouds. In Proceedings of the 4th ACM/IEEE Symposium on Edge Computing , pages 88–100, 2019. doi: 10.1145/3318216.3363300. [31] Haibao Yu, Yizhen Luo, Mao Shu, Yiyi Huo, Zebang Yang, Yifeng Shi, Zhenglong Guo, Hanyu Li, Xing Hu, Jirui Yuan, and Zaiqing Nie. DAIR-V2X: A large-scale dataset for vehicle-infrastructure cooperative 3d object detection. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 21361–21370, 2022. [32] Runsheng Xu, Hao Xiang, Xin Xia, Xu Han, Jinlong Li, and Jiaqi Ma. OPV2V: An open benchmark dataset and fusion pipeline for perception with vehicle-to-vehicle communication. In 2022 IEEE International Conference on Robotics and Automation , pages 2583–2589, 2022. doi: 10.1109/ICRA46639.2022.9812038. [33] Kuan Wang, Zhijian Liu, Yujun Lin, Ji Lin, and Song Han. HAQ: Hardware-aware automated quantization with mixed precision. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 8612–8620, 2019. [34] Seth Z. Zhao, Huizhi Zhang, Zhaowei Li, Juntong Peng, Anthony Chui, Zewei Zhou, Zonglin Meng, Hao Xiang, Zhiyu Huang, Fujia Wang, Ran Tian, Chenfeng Xu, Bolei Zhou, and Jiaqi Ma. QuantV2X: A fully quantized multi-agent system for cooperative perception. arXiv preprint arXiv:2509.03704 , 2025. doi: 10.48550/arXiv.2509.03704. [35] Lianmin Zheng, Chengfan Jia, Minmin Sun, Zhao Wu, Cody Hao Yu, Ameer Haj-Ali, Yida Wang, Jun Yang, Danyang Zhuo, Koushik Sen, Joseph E. Gonzalez, and Ion Stoica. Ansor: Generating high-performance tensor programs for deep learning. In 14th USENIX Symposium on Operating Systems Design and Implementation (OSDI) , pages 863–879. USENIX Association, 2020. ISBN 978-1-939133-19-9. 11 Ji et al. 
+
+## A Cost-Model and Target-Transformation Selection 
+
+The cost-model class and target transformation are selected by nested grouped cross-validation with five outer folds and three inner folds. The analysis uses 176 real measurements covering 44 complete model–structure groups, with all samples from a group kept together in every split. Within each outer fold, predictor–transformation pairs are ranked by their mean score across the three inner folds. The top-ranked pair is then refitted on the complete outer-training set and evaluated on the held-out outer fold. The resulting selection is shown in Fig. 6. The horizontal axis reports the mean inner-validation score, aggregated across the five outer splits, as defined in Equation 10: 
+
+MIS( m, t ) = 15
+
+> 5
+
+X
+
+> u=1
+
+13
+
+> 3
+
+X
+
+> v=1
+
+Su,v (m, t ), (10) where (m, t ) denotes a predictor and target-transformation pair and the fold-level score Su,v is defined in Equation 11: 
+
+Su,v = MAE u,v 
+
+max(∆ u,v , 10 −9) + 0 .25(1 − SRCC u,v ), (11) where MAE u,v is the mean absolute error on the inner fold, ∆u,v = Q0.9(yu,v ) − Q0.1(yu,v ) is the robust label span of inner fold (u, v ), and SRCC u,v is the Spearman rank correlation coefficient. The first term measures normalized prediction error and the second penalizes incorrect candidate ordering; hence, lower scores indicate better predictive performance. Based on this criterion, ExtraTrees regressors with a log1p -transformed target are selected for both latency and energy, whereas a LightGBM predictor trained with the Huber loss and a model-anchored residual target is selected for AP 70 .SE · log1p 
+
+SE · raw Huber · log1p MAE · log1p Q50· log1p MAE · raw Q50 · raw Huber ·raw 
+
+SE · log1p 
+
+SE · raw Huber · log1p Huber ·raw Q50· log1p MAE · raw MAE · log1p Q50 · raw Huber ·raw SE · raw MAE · raw Q50 · raw 
+
+Huber ·residual 
+
+MAE ·residual Q50 ·residual SE·residual 
+
+0.102 0.141 0.184 ExtraTrees LightGBM  
+
+> Figure 6: Cost-model and target-transformation selection under nested grouped cross-validation. Lower scores are better but not comparable across metrics.
+
+12

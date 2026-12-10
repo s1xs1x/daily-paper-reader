@@ -1,0 +1,281 @@
+{
+  "date": "20261210",
+  "date_label": "",
+  "generated_at": "2026-12-10 08:30:41 UTC",
+  "recommend_exists": true,
+  "run_count": 1,
+  "papers": [
+    {
+      "paper_id": "2612.12957v1",
+      "route": "202612/10/2612.12957v1-quantization-scientist-agent-driven-discovery-of-optimized-quantization-recipes-for-llm-serving",
+      "title": "Quantization Scientist: Agent-Driven Discovery of Optimized Quantization Recipes for LLM Serving",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "为LLM服务自动发现面向部署的量化方案",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2611.35760v1",
+      "route": "202612/10/2611.35760v1-commitquant-commitment-aware-quantization-for-multimodal-diffusion-language-models",
+      "title": "CommitQuant: Commitment-Aware Quantization for Multimodal Diffusion Language Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向多模态扩散语言模型的两阶段训练后量化",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2611.37501v1",
+      "route": "202612/10/2611.37501v1-coptv2x-coupling-aware-bilevel-optimization-for-v2x-perception-model-compression-and-backend-scheduling",
+      "title": "CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向V2X感知的硬件感知剪枝量化压缩",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2611.37751v1",
+      "route": "202612/10/2611.37751v1-rtaq-reasoning-termination-aware-quantization-for-mixture-of-experts-architectures",
+      "title": "RTAQ: Reasoning Termination Aware Quantization for Mixture of Experts Architectures",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向MoE模型的极低比特训练后量化以支持高效部署",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2611.38224v1",
+      "route": "202612/10/2611.38224v1-multiplier-less-neural-network-inference-for-low-power-embedded-lstms",
+      "title": "Multiplier-less Neural Network Inference for Low-Power Embedded LSTMs",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向边缘推理节能的定点量化",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2611.38968v1",
+      "route": "202612/10/2611.38968v1-joint-kv-cache-and-recurrent-state-quantization-in-hybrid-linear-attention-llms",
+      "title": "Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "免校准训练后量化KV缓存与循环状态以提升推理效率",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.11878v1",
+      "route": "202612/10/2612.11878v1-prq-vector-quantization-with-pseudo-random-implicit-codebooks",
+      "title": "PRQ: Vector Quantization with Pseudo-Random Implicit Codebooks",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向大模型参数压缩的超低比特向量量化",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.12340v1",
+      "route": "202612/10/2612.12340v1-residual-aware-sparsification-and-pruning-protecting-principal-subspaces-during-sparsification-or-pruning",
+      "title": "Residual-Aware Sparsification and Pruning: Protecting Principal Subspaces During Sparsification or Pruning",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "保护主子空间的免训练剪枝与稀疏化",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.12635v1",
+      "route": "202612/10/2612.12635v1-quantized-models-that-think-too-long-a-think-budget-remedy-for-speedup-dilution",
+      "title": "Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "量化加速推理但推理变长削弱收益，提出免重训方案",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.13263v1",
+      "route": "202612/10/2612.13263v1-voxnexus-mt-06b-compact-multilingual-translation-from-structural-compression-to-ultra-low-bits",
+      "title": "VoxNexus-MT-0.6B: Compact Multilingual Translation from Structural Compression to Ultra-Low Bits",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "量化感知训练生成4比特与1比特三值部署版本",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.14972v1",
+      "route": "202612/10/2612.14972v1-cope-correcting-propagated-and-coupled-compression-errors-for-post-training-llm-pruning",
+      "title": "CoPE: Correcting Propagated and Coupled Compression Errors for Post-Training LLM Pruning",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "无需重训练的后训练LLM剪枝去除冗余连接以降低推理成本",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.10826v1",
+      "route": "202612/10/2612.10826v1-pld-prune-training-free-visual-token-reduction-via-pseudo-label-guided-logit-decomposition",
+      "title": "PLD-Prune: Training-Free Visual Token Reduction via Pseudo-Label-Guided Logit Decomposition",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "免训练视觉令牌剪枝减少冗余令牌以加速VLM推理",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.11997v1",
+      "route": "202612/10/2612.11997v1-how-compression-breaks-long-chain-of-thought-collapse-dilation-and-non-termination",
+      "title": "How Compression Breaks Long Chain-of-Thought: Collapse, Dilation and Non-Termination",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "研究3比特量化与50%稀疏度对推理模型的影响",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.15379v1",
+      "route": "202612/10/2612.15379v1-fr-fp4-designing-a-fault-resilient-fp4-quantization-for-llms",
+      "title": "FR-FP4: Designing a Fault-Resilient FP4 Quantization for LLMs",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 7.0,
+      "evidence": "面向大模型的FP4量化以降低内存与计算开销",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.10995v1",
+      "route": "202612/10/2612.10995v1-one-model-every-size-training-free-compression-with-weight-tiles-as-random-points",
+      "title": "One Model, Every Size: Training-Free Compression with Weight Tiles as Random Points",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "通过权重分块实现免训练压缩到连续尺寸",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.12167v1",
+      "route": "202612/10/2612.12167v1-bicameral-memory-efficient-transformer-via-latent-tensor-rematerialization",
+      "title": "Bicameral: Memory-Efficient Transformer via Latent Tensor Rematerialization",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "用压缩潜码权重替代量化以降低内存",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    },
+    {
+      "paper_id": "2612.12358v1",
+      "route": "202612/10/2612.12358v1-precision-as-you-need-a-stochastic-computing-mixture-of-precision-neural-network-accelerator",
+      "title": "Precision As You Need: A Stochastic-Computing Mixture-of-Precision Neural Network Accelerator",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "软硬件协同实现细粒度混合精度低精度DNN推理",
+      "first_seen_at": "2026-12-10 08:30:41 UTC",
+      "updated_at": "2026-12-10 08:30:41 UTC"
+    }
+  ]
+}

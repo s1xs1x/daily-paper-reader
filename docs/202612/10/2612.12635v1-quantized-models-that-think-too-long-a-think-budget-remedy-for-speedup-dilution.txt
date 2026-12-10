@@ -1,0 +1,313 @@
+Title: Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution
+
+URL Source: https://arxiv.org/pdf/2612.12635v1
+
+Published Time: Wed, 09 Dec 2026 02:28:45 GMT
+
+Number of Pages: 10
+
+Markdown Content:
+# Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+Wenwu Fan † Yizhe Yang Sihao Wang Juan Chen Chengguang Zou Liangsheng Zhu †
+
+## Computing Product Line, Huawei 
+
+## Abstract 
+
+Aggressive quantization (e.g., 4-bit weight-plus-activation) promises faster inference through re-duced compute and memory access. In reasoning models, however, part of that gain is offset. Quan-tized models reason longer on hard problems, and extra tokens erode the benefit of cheaper decod-ing. We trace this speedup dilution to the ter-mination delay: quantization makes the thinking terminator less likely to be selected at the tran-sition point. Reasoning then runs longer, some-times to truncation, offsetting the compute sav-ings. From this diagnosis, we derive a minimal deployment recipe, Think-Budget + No-Rep (TN ), which requires no retraining and no change to the weights, and which governs when the model switches to answering. Across two model families (W4A4 Qwen3.6-27B and DeepSeek-V4-Flash), the recipe cuts thinking length by 24–43% and de-livers an estimated 1.31–1.77 × decoding speedup while accuracy stays the same or improves. 
+
+## 1. Introduction 
+
+Large language models are growing rapidly in size, with leading reasoning models such as DeepSeek-V4-Flash reaching 284 billion parameters and million-token con-text windows (DeepSeek-AI et al., 2026). Reasoning traces of this scale emerged from chain-of-thought prompt-ing (Wei et al., 2022) and large-scale reinforcement learn-ing (DeepSeek-AI et al., 2025), and are now standard in frontier models (OpenAI, 2024). Deploying such models within hardware limits, for both memory footprint and de-coding speed, relies on low-bit quantization (Dettmers et al., 2022). GPTQ uses approximate second-order information for layer-wise weight quantization (Frantar et al., 2023). AWQ protects salient weight channels identified by activa-tion statistics (Lin et al., 2024), and SmoothQuant migrates quantization difficulty from activations to weights (Xiao 
+
+> †
+
+Corresponding author: fanwenwu1@huawei.com .
+
+Figure 1. Overview. Left: A quantized model may continue rea-soning without emitting the thinking terminator, adding decoding steps that dilute the speedup. Right: Think-Budget supplies the terminator at a preset thinking budget so the model can proceed to answering. 
+
+et al., 2023). More recent methods push precision below 4 bits by rotating outliers out of the activations (Ashkboos et al., 2024; Egiazarian et al., 2024), or by quantizing both weights and activations for faster serving (Zhao et al., 2024). These methods reduce memory or compute costs while pre-serving model quality, and have been adopted in production serving stacks (Kwon et al., 2023). In such deployments, however, latency is governed by both the cost of each to-ken and how many tokens each response takes. The latter factor looms largest in interactive applications such as AI agents (Yao et al., 2023; Cuadron et al., 2025), where every extra thinking token delays the response to the user. This is where the serving benefit of quantization can break, as quantized reasoning models can think longer on difficult questions, generating more tokens and offsetting the gains from cheaper decoding. Prior work has documented in-creased reasoning-token usage even when answer accuracy is preserved, in some cases making the quantized model slower end-to-end than its full-precision counterpart (Lian et al., 2026). Quantized models also select continuation markers such as “Wait” more often at uncertain decoding positions (Lotfi et al., 2026), resulting in longer and less terminating traces. Quantization lowers the cost of each token but may push the model to generate more of them, so lower compute cost per token need not translate into a comparable reduction in end-to-end latency. We call this problem speedup dilution .Longer reasoning does not necessarily mean more careful 1arXiv:2612.12635v1 [cs.LG] 8 Dec 2026 Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+reasoning. In quantized responses, the transition from think-ing to answering is often made late, which inflates the trace. Responses whose transitions keep being missed reach the generation budget and are truncated before they can answer. A study of 2-bit Qwen3 models reported reasoning traces that never emitted the terminator before the budget (Ali-maskina et al., 2026). We call this termination delay , where thinking continues past the point at which it would switch to answering at higher precision. This differs from reaching the answer phase and giving an incorrect answer. Prior work addresses long reasoning along three lines. Training-based methods shorten reasoning at its source. Chen et al. (2025) construct shorter training traces by retain-ing reasoning up to an early correct solution, and Sun et al. (2024) optimize a length-aware reward, but both require retraining the model. Prompt- and decoding-based methods act without touching the weights, where Han et al. (2025) estimates a per-problem token budget and includes it in the prompt and Lotfi et al. (2026) penalizes the logits of con-tinuation markers during decoding. Both soften rather than force the switch, so reasoning may still run to the generation budget. Rescue-based methods detect failure after it occurs, where Alimaskina et al. (2026) monitors traces for repeti-tion and commits to an earlier answer on detection. Yet a response can fail to terminate without repeating anything, in which case the rescue never fires. For responses at risk of exhausting the generation budget while still thinking, the goal is to switch to answering before truncation. But responses that finish thinking below the bud-get may still contain unnecessary rechecking. We address these two cases with complementary controls, Think-Budget + No-Rep (TN ). Inspired by budget forcing (Muennighoff et al., 2025), Think-Budget forces the transition to answer-ing if the model is still thinking at a preset thinking bud-get. No-Rep prompts the model to answer directly once it reaches a conclusion. We make three contributions: • A mechanism analysis of termination delay. We show that quantization delays the thinking-to-answer transition by suppressing the terminator, which trun-cated responses confirm. At truncation, the terminator ranks outside the top-k candidates. • A two-stage recipe, Think-Budget + No-Rep. A logit processor that forces the terminator at a preset thinking budget and a prompt that removes rechecking below it, neither of which requires retraining or a difficulty classifier. • An experimental evaluation across two model fam-ilies. The recipe consistently shortens reasoning while maintaining or improving accuracy. TN cuts ESTIMATED DECODING SPEEDUP       
+
+> W4A8 W4A4 1.49× 1.77×
+> 0100%
+> +48.6% +76.7%
+> MEAN ACCURACY
+> W4A8 base 92.22 W4A8 + TN 94.44 W4A4 base 92.22 W4A4 + TN 95.55
+> 85 100%
+> +2.22 +3.33
+
+Figure 2. Speed restored, accuracy raised. AIME2026 on DeepSeek-V4-Flash, with our recipe Think-Budget + No-Rep. Top: estimated decoding speedup of TN over the same-build quan-tized baseline. Bottom: mean accuracy with and without TN. The shaded halo spans ±1 standard deviation over three runs, and badges give the accuracy gain over the corresponding baseline. 
+
+mean output length by 23.6% on Qwen3.6-27B GPQA (162 →173 of 198 correct) and by 43.4% on DeepSeek-V4-Flash AIME, with estimated decoding speedups up to 76.7%. 
+
+## 2. The Speedup Dilution Problem 
+
+Quantization can reduce the cost of each decoding step, but it can also increase the number of steps required to generate a response. In reasoning models, low-bit quantization can increase the number of thinking tokens even when answer accuracy is unchanged (Lian et al., 2026).These extra steps offset part of the speedup that cheaper decoding would otherwise deliver. We refer to this erosion of the expected speedup as speedup dilution .
+
+2.1. Problem Formalization 
+
+Consider a single request. Let p be the prompt length and ℓ
+
+the total number of generated tokens, counting both thinking and answering tokens. For each precision q ∈ { high , low },let cq (n) denote the wall-clock time to decode one token when the prefix contains n tokens. We model the decoding time as 
+
+Tq (p, ℓ ) = 
+
+> ℓ−1
+
+X
+
+> j=0
+
+cq (p + j), (1) This model covers only the decode loop, since the response length affects decoding time but not prefill time. The func-tion cq characterizes a particular serving setup rather than a universal hardware constant. In particular, a longer pre-fix increases attention computation and KV-cache reads, so treating every generated token as equally costly can under-state the cost of a long response. To isolate the effect of a longer response, hold p fixed. For the same request, suppose the high-precision run generates 
+
+ℓh tokens and the low-precision run generates ℓl > ℓ h. The 2Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+same argument applies to any two runs of a request that dif-fer in response length, not only to high-versus-low precision. Define the matched-length speedup and the speedup after the response grows as 
+
+Smatched = Thigh (p, ℓ h)
+
+Tlow (p, ℓ h) ,Slonger = Thigh (p, ℓ h)
+
+Tlow (p, ℓ l) .
+
+(2) The matched-length speedup serves as an idealized refer-ence in which quantization changes the cost of inference without changing the response length. Let d = ℓl − ℓh be the number of additional tokens. The resulting increase in low-precision decoding time is 
+
+∆Tlow =
+
+> d−1
+
+X
+
+> j=0
+
+clow (p + ℓh + j), (3) the cost of decoding the d extra tokens. Even when each decoding step has the same cost, these extra steps add to the total decoding time. The fraction of the matched-length speedup retained is therefore 
+
+Slonger 
+
+Smatched 
+
+= 11 + ∆ Tlow /T low (p, ℓ h) . (4) For a fixed prompt, any increase in response length lowers the speedup relative to the matched-length reference. The extent of this dilution depends on the serving setup: the more time each step saves and the more the trace is lengthened, the larger the share of that saving is eroded. In actual runs, thinking and answer lengths can both change. ℓ denotes only their sum, and it is this total that determines decoding time. In reality the per-token cost is not constant. cq (n) grows monotonically with the prefix length, since each additional token is decoded against a longer context. To keep the analysis tractable, we evaluate Equation (4) under a constant per-token cost, cq (n) ≡ cq . The dilution ratio then reduces to Slonger 
+
+Smatched 
+
+= ℓh
+
+ℓl
+
+, (5) that is, the dilution is exactly the inverse ratio of the two response lengths. The same identity applies whenever two runs of a request differ only in response length, including two decoding recipes at the same precision, the comparison used in Section 5. Since the removed tokens are the ones decoded against the longest prefixes, which are the most expensive, the length-based estimate lower-bounds the true decoding-time gain. 
+
+2.2. Thinking-Length Inflation and Termination Delay 
+
+Difficult questions often require longer reasoning even be-fore quantization. If quantization further extends an already <|im_start|>think 
+
+> reasoning tokens
+> derivation
+> Answer: X
+> Thinking Answer
+> <|im_end|>
+
+Figure 3. The thinking terminator marks the transition from the thinking phase to the answer phase. 
+
+long trace, it adds decoding steps and makes later tokens more costly to generate, since each is decoded against a longer context. Because decoding cost accrues token by token, a few very long responses can dominate the total, and the extra cost concentrates in the long tail. We hypothesize that termination delay drives much of the pronounced length inflation in the long tail. If quantization makes the thinking terminator less likely to be emitted at the positions where a transition should occur, the model keeps reasoning past its natural stopping point. Under a finite total budget, responses that repeatedly miss this transition are truncated before they can answer. Section 3 examines this mechanism. Beyond the long tail, reasoning that ends naturally within the total budget can still contain unnecessary steps. For instance, even on relatively easy questions a model may keep producing further solutions after it has already found a correct one (Chen et al., 2025). A length cap cannot remove these extra steps if it never takes effect. Section 4 combines a decoding mechanism that bounds prolonged thinking with a prompt that discourages unnecessary rechecking. 
+
+## 3. Delayed Thinking Termination 
+
+A hybrid-thinking model first generates reasoning tokens and then produces a final answer. A model-specific token marks the transition between the two phases (Figure 3). We call it the thinking terminator . In our setting, Qwen3.6 uses 
+
+<|im end|> , while DeepSeek-V4 uses </think> . Both tokens play the same structural role. We use <|im end|> 
+
+as the running example. 
+
+3.1. Missing the Transition to Answering 
+
+At a position where the model would switch to answering, it may instead emit a continuation token rather than the thinking terminator, so the transition is missed and thinking continues. We study this as termination delay : In the quan-tized model, thinking runs past the point where the switch 3Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+would occur at higher precision. If transitions keep being missed, the response reaches the generation budget and is truncated before answering. Choi et al. (2026) reported that, in mixture-of-experts models with near-2-bit weight quantization, quantized responses were truncated before the terminator token was emitted. Prolonged reasoning does not necessarily take the form of a repetition loop: the model may continue to generate novel reasoning content without ever transitioning to answer generation. 
+
+3.2. Sensitivity of Termination Decisions to Perturbations Margin at the decoding boundary. Whether the termi-nator can be selected at a given step is a question of rank: under greedy decoding it must be the highest-scoring token, and under top-k sampling it must fall within the k highest-scoring candidates. This gives a principled account of why the terminator, of all tokens, is the fragile one . At an or-dinary reasoning position the model is confident about the next token, so the terminator sits far from the top-k bound-ary and a small perturbation does not change its rank. The decision to stop thinking is different: the model must choose between ending the trace and continuing it, two plausible continuations with comparable scores. The terminator there-fore competes in a near-tie at exactly the position where the switch should happen, and its margin to the boundary is small. Quantization perturbs the logits. A perturbation that would be harmless at a confident position only needs to flip this small margin to push the terminator out of the candidate set. What matters is the change relative to the threshold, not the direction of change in the terminator’s own logit alone. Lowering the terminator token’s selection probability at positions where the reasoning-to-answer transition can occur delays that switch. If a perturbation moves it beyond the eligibility boundary, reasoning keeps running until the token budget is exhausted, and the response is cut off there. Two compounding effects amplify this. First, the perturba-tion is specific to low precision: high-precision activations are not quantized, so they carry no estimation error. W4A4, by contrast, must estimate activation-quantization parame-ters from calibration samples. Moreover, because the posi-tion immediately preceding the transition to answering is a single point in an otherwise long trace, it may receive far less coverage from calibration samples than ordinary rea-soning positions do (Ruan et al., 2026). Second, a missed transition changes the prefix that conditions every subse-quent prediction, so the model continues to reason on a trajectory that may never reaches the decision point again, this self-conditioning can keep the terminator out of con-tention even where its intrinsic margin would have been positive (Muennighoff et al., 2025). We further examine the terminator’s rank at the truncation boundary. On the GPQA truncated samples—responses that reached the generation budget without switching to answering— <|im end|> ranks > 20 (outside the top-k
+
+horizon) in all 9 cases, whereas on naturally terminating re-sponses it ranks 1 (Table 1). At the decision boundary where the model should switch to answering, the terminator has been pushed out of the candidate set. Consistent with the near-tie account, Lotfi et al. (2026) report that, on matched reasoning prefixes, the divergence between quantized and higher-precision next-token distributions is larger at posi-tions where the higher-precision model is less confident. The largest perturbation occurs precisely where the margin is smallest.                                      
+
+> Sample Type <|im end|> rank 185 truncated >20
+> 127 truncated >20
+> 71 truncated >20
+> 48 truncated >20
+> 99 truncated >20
+> 168 truncated >20
+> 90 truncated >20
+> 12 truncated >20
+> 139 truncated >20
+> 0natural terminator 1
+> 3natural terminator 1
+> Table 1. The rank of <|im end|> at the truncation boundary. On all 9 truncated responses, the terminator ranks outside the top-k
+> horizon ( k=20 ). On naturally terminating responses, it ranks 1. This is the rank signature predicted by the margin account.
+
+If the model is still reasoning at a preset thinking budget, forcing the thinking terminator gives it an opportunity to answer. Section 4 implements this intervention as Think-Budget. 
+
+## 4. Think-Budget + No-Rep: A Two-Stage Recipe 
+
+We combine two complementary controls, Think-Budget + No-Rep (TN ). Think-Budget is a decoding-time safeguard: when the model is still reasoning at a preset budget, it forces a switch to answering rather than truncating the whole re-sponse. Yet the model may recheck or restate a conclusion it has already drawn and still finish within the budget, in which case Think-Budget never triggers. We therefore ap-pend a No-Rep instruction to the prompt, asking the model to answer directly once it reaches a conclusion. 
+
+4.1. Think-Budget: Formalization 
+
+Let e denote the model-specific thinking terminator, B the thinking-token budget, and bt the number of thinking tokens already generated when step t begins. Let st indicate that the request is in its thinking phase, and let zt(v) be the 4Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+unmodified logit of token v. The rule is 
+
+z′
+
+> t
+
+(v) = 
+
+
+
+zt(v), if ¬st or bt < B, 
+
+0, if st, b t ≥ B, v = e, 
+
+−∞ , if st, b t ≥ B, v ̸ = e. 
+
+(6) The thinking-token counter counts only tokens generated during reasoning; prompt tokens and the delimiter are ex-cluded. Once B such tokens have been generated and the model is still in the reasoning phase, the next token is forced to be the terminator e. After it is emitted, the model enters the answer phase and normal decoding resumes. The think-ing budget therefore bounds a single phase, not the entire response. 
+
+Proposition 4.1 (No intervention before the budget) . With the same prompt and decoding conditions, Think-Budget leaves the next-token distribution unchanged until the think-ing budget is reached. If the unmodified run emits the ter-minator before the forcing rule would be applied, Think-Budget does not alter any logits in that run. 
+
+In this case, the first branch applies at every step before the natural transition, and it applies again throughout the answer phase. This is a property of the decoding rule itself, not a guarantee about the quality of answers for requests that exhaust the budget. Nor does it imply identical outputs across runs that differ in sampling draws or in the scheduling of numerical operations. 
+
+4.2. Think-Budget: Implementation 
+
+We implement the rule in a vLLM logit processor. The processor keeps per-request state recording whether the reasoning phase is active and how many thinking tokens it has emitted. The core logic is as follows. 
+
+if in_thinking and n_thinking >= B: logits[:] = -inf logits[think_end_id] = 0
+
+Once the terminator is emitted, the request is marked as entering the answer phase and the processor stops applying the logit mask. The serving configuration must treat the thinking terminator as a phase delimiter rather than as a stop condition for the entire request. It must also reserve room, within the overall generation limit, for this delimiter and the answer. We denote the answer budget by ab and configure it separately from B.
+
+4.3. No-Rep: A Prompt for Responses Below the Budget 
+
+Thinking-Budget does not affect a response that terminates on its own before thinking-token budget is reached. This covers short, easy requests in which the model could answer promptly but instead spends tokens revisiting a conclusion it has already reached. No-Rep targets exactly this behavior by appending the following instruction to the prompt: Do not re-check, re-verify, or reconsider your rea-soning. Do not write phrases like “Wait”, “Let me check again”, or “Maybe”. Once you reach a conclusion, state the answer immediately. This instruction imposes no length limit and suppresses no tokens at decoding time. It helps when the remaining checks contribute little, but it applies to every request and can also change how the model approaches harder problems. A hard problem may genuinely need to revisit an intermediate re-sult, and asking for a direct answer may discourage a useful check or reroute the reasoning path without shortening it. 
+
+Remark (Limitations of No-Rep alone). On GPQA with W4A4, No-Rep alone reduced the average token count, but some responses still exhausted the generation budget, and the number of correct answers fell from 162 to 161 (Sec-tion 5.1). Thus, shorter outputs on average did not eliminate budget exhaustion in the tail. 
+
+4.4. How the Two Controls Work Together 
+
+Each request carries the same No-Rep instruction in its prompt. A straightforward request can reach a conclusion and answer sooner. If it closes its thinking phase before B is reached, Think-Budget does nothing. A harder request may keep thinking up to B. If it is still thinking when it reaches 
+
+B despite the instruction, Think-Budget supplies the termi-nator and lets it request draw on the answer budget. Thus Think-Budget covers the long responses that the prompt does not resolve, while No-Rep covers avoidable work in the shorter responses that Think-Budget cannot reach. The two controls act at different points in generation rather than on two preassigned sets of requests. No-Rep changes which requests reach the budget threshold, whereas Think-Budget cannot repair wrong answers that No-Rep causes below that threshold. The combined recipe therefore ad-dresses both sources of avoidable length without requiring a difficulty classifier, but its net effect on accuracy must be verified against each component alone. 
+
+4.5. Choosing the Budget 
+
+A small B reduces more thinking but risks interrupting useful reasoning, while a large B leaves more room to solve hard problems but lets more of the long-tailed responses remain. We choose B and ab together so that the served model has room to think and still time to answer. A practical 5Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+approach is to compare accuracy, thinking length, answer length, and budget-exhaustion rate across candidate values under the intended prompt and workload. Natural stopping lengths can guide the initial range, but a percentile of such lengths is no guarantee of accuracy. 
+
+## 5. Experiments 
+
+Setup. We have evaluated two model families. Qwen3.6-27B (Section 5.1), a hybrid-thinking model, is served with vLLM (Kwon et al., 2023) (v1 engine) on Ascend NPUs. We compare BF16 original (52 GB) vs. W4A4 quantization with identical prompts, tokenizers, and budgets. DeepSeek-V4-Flash (Section 5.2) is evaluated as the official W4A8 release versus the aggressive W4A4 build, serving as an out-of-family replication. 
+
+Tasks. GPQA Diamond (Rein et al., 2023) (198 multiple-choice questions) is used for the Qwen diagnosis and for the cross-model evaluation. AIME2026 (30 problems) tests longer mathematical reasoning traces, while MMLU and MMLU-Pro are used to evaluate tasks with shorter reasoning traces. 
+
+Decoding recipes. For the Qwen diagnosis, we use greedy decoding ( T = 0 ) to avoid sampling variability and com-pare the configurations on the same set of questions. For DeepSeek-V4-Flash, we use its official sampling settings (T = 0 .6, top-p = 0 .95 , top-k = 20 ). The number of runs per configuration is reported in Section 5.2. 
+
+Reproducibility caveat. Greedy decoding on our serv-ing stack is not bitwise reproducible across runs: changes in batch composition and scheduling can perturb logits and flip the selection among near-tied tokens. We com-pare runs per question, and we use the forced emission of 
+
+<|im end|> at the thinking-token budget to identify the cases in which Think-Budget intervenes. This locates the intervention events but does not control for differences in the token-level trajectories before intervention. Section 5.1 examines termination delay and the effect of intervention on Qwen3.6-27B using greedy decoding on GPQA. Section 5.2 evaluates DeepSeek-V4-Flash on GPQA and AIME under its official decoding settings and examines shorter reasoning tasks on MMLU and MMLU-Pro. 
+
+5.1. Controlled Diagnosis on Qwen3.6-27B: Greedy GPQA Missing terminators and truncation before answering. 
+
+In GPQA with greedy decoding and a 32k generation budget (Table 2), all eight baseline responses of W4A4 without a thinking terminator are truncated before answering. The other 190 responses produce an answer, of which 162 are                                     
+
+> Arm Has
+> <|im end|>
+> No
+> <|im end|> Answer BF16 + base 198/198 0198/198 W4A4 + base 190/198 8190/190
+> Table 2. Missing thinking terminators and truncation before an-swering (GPQA, 32k total budget, greedy decoding). “Answer” means that the model produces an answer after <|im end|> , and it does not indicate correctness. Precision Configuration Acc. Avg. tok vs. BF16 BF16 base 172/198 7,068 —+ No-Rep 170/198 7,446 +5.3% + TN 172/198 7,101 +0.5% W4A4 base 162/198 9,924 +40.4% + No-Rep 161/198 8,818 +24.7%
+> + TN 173/198 7,578 +7.2%
+> Table 3. TN (Think-Budget + No-Rep) on GPQA (greedy, 32k total budget with B=16 k thinking budget. The remainder is available for answering). The W4A4 length gap over BF16 shrinks from +40.4% to +7.2%, while accuracy crosses the BF16 baseline.
+
+correct. The BF16 baseline reaches the answer phase on all 198 questions and answers 172 correctly. 
+
+Terminator rank at truncation. In the W4A4 + No-Rep configuration, the thinking terminator ranks outside the top 20 at truncation in all nine truncated responses. 
+
+Effect of adding Think-Budget. Adding Think-Budget to No-Rep (16k thinking-token budget and 16k answer budget) increases the number of correct answers from 161 to 173 out of 198, compared with 172 for the BF16 baseline. Mean output length falls by a further 14%, from 8,818 to 7,578 tokens (Table 3). Among the questions for which the Think-Budget triggeres, 10 change from incorrect to correct and one changes from correct to incorrect, for a net gain of nine correct answers in that subset. The net gain across all questions is 12. 
+
+Complementary effects on the length distribution. Fig-ure 4 shows how the interventions affect the distribution around the 16k thinking-token budget. Below 16k, Think-Budget does not trigger. In the 176 re-sponses that finish below 16k with both controls, 163 match the output length under No-Rep alone.The remaining 13 differ in length even though Think-Budget did not intervene in those responses. 11 finish earlier in the combined run. This is consistent with run-to-run variation. Compared with the W4A4 baseline, No-Rep alone increases the number of responses in the 1–3k bin from 21 to 44, reduces the number in the 4–6k bin, and lowers mean output length from 9,924 to 8,818 tokens. 6Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+Build Method Acc. (%) Tokens Mean R1 R2 R1 R2 Acc. Tok. Decode speedup 
+
+48k total budget, B=36 k
+
+W4A8 base 88.38 87.37 7,694 8,328 87.88 8,011 –+ TN 90.40 90.40 6,962 6,668 90.40 +2.53 6,815 −14 .9% +17 .5% 
+
+W4A4 base 87.37 86.36 8,231 8,505 86.87 8,368 –+ TN 89.39 90.91 6,882 6,213 90.15 +3.28 6,548 −21 .8% +27 .8% 
+
+32k total budget, B=16 k
+
+W4A8 base 86.87 85.35 6,840 7,322 86.11 7,081 –+ TN 85.86 86.36 5,057 4,886 86.11 +0.00 4,972 −29 .8% +42 .4% 
+
+W4A4 base 84.85 84.34 7,174 7,549 84.60 7,362 –+ TN 86.87 85.35 4,828 5,070 86.11 +1.52 4,949 −32 .8% +48 .7% 
+
+Table 4. GPQA on DeepSeek-V4-Flash (official decoding, two runs per configuration). “Tokens” denotes mean output tokens per question in each run. At both budget settings, TN shortens mean outputs while maintaining or improving accuracy relative to the corresponding baseline. The tighter configuration yields larger estimated decoding speed gains but lower absolute accuracy. Build Method Acc. (%) Tokens Mean R1 R2 R3 R1 R2 R3 Acc. Tok. Decode speedup W4A8 base 96.67 86.67 93.33 12,228 13,972 13,691 92.22 13,297 –+ TN 96.67 93.33 93.33 7,786 9,940 9,114 94.44 +2.22 8,947 −32 .7% +48 .6% 
+
+W4A4 base 93.33 90.00 93.33 19,236 16,330 17,450 92.22 17,672 –+ TN 93.33 93.33 100.00 12,726 9,238 8,061 95.55 +3.33 10,009 −43 .4% +76 .7% 
+
+Table 5. AIME2026 on DeepSeek-V4-Flash (official decoding, three runs per configuration, 64k total budget with B=48 k thinking-token budget). “Tokens” denotes mean output tokens per question in each run, and “Mean” averages the three runs. The W4A4 baseline matches the W4A8 baseline in mean accuracy and generates about 2,400–7,000 more tokens per question on average across the three runs. 0 5000 10000 15000 20000 25000 30000 35000        
+
+> Thinking Length (tokens)
+> 0510 15 20 25 30 35
+> Count
+> Thinking-Length Distribution (GPQA)
+> Budget B=16k BF16 base W4A4 base W4A4 + norep + tb
+> 05000 10000 15000 20000 25000 30000 35000
+> Thinking Length (tokens)
+> 0.0 0.2 0.4 0.6 0.8 1.0
+> Cumulative Probability
+> CDF: Right-Tail Inflation and Fix
+> BF16 base W4A4 base W4A4 + norep W4A4 + norep + tb Budget B=16k
+
+Figure 4. Thinking-length distribution on GPQA (greedy). W4A4 base (red) has a heavier right tail, with 8 samples truncated at the 32k total budget. TN (green) restores a BF16-like (blue) pro-file. The right panel adds No-Rep alone (purple, dashed): below 
+
+B=16 k it tracks TN, but without tb the right tail survives. 
+
+In the tail above 16k, Think-Budget is the main control: both configurations use the same No-Rep prompt, and Think-Budget directly intervenes when a response is still reason-ing at the threshold. With No-Rep alone, 9 responses are truncated at the 32k total budget, compared with 8 under the W4A4 baseline, a difference of a single response. Adding Think-Budget reduces the truncation count from nine to two and further lowers mean output length to 7,578 tokens. The number of responses in the 17–18k bin rises from five to 14, reflecting responses that switch to answering at the thinking budget and then generate answer tokens. Thus No-Rep shortens outputs overall, whereas adding Think-Budget primarily curtails the long tail. 
+
+Estimated decoding speedup. Relative to the W4A4 baseline, Think-Budget + No-Rep reduces mean output length by 23.6%, from 9,924 to 7,578 tokens per question (1.96M to 1.50M tokens in total), while the number of cor-rect answers rises from 162 to 173 out of 198. Assuming constant decoding cost per token, this corresponds to an estimated 1.31 × decoding speedup. Relative to No-Rep alone, adding Think-Budget reduces output length by a fur-ther 14%, corresponding to an estimated 1.16 × decoding speedup under the same assumption. These estimates are based on token counts rather than end-to-end timing mea-surements. 
+
+5.2. Cross-Model Validation on DeepSeek-V4-Flash Setup. We evaluate DeepSeek-V4-Flash in two builds that share the same MXFP4 routed experts (94.3% of all weights) and differ chiefly in activation precision: the of-ficial mixed-precision release (FP8 shared experts, 8-bit 7Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+activations; W4A8 ) and an aggressive ModelSlim build with 4-bit activations ( W4A4 ). Both use the same prompts, to-kenizer, and budgets—GPQA with a 48k total budget and AIME with 64k, and the identical No-Rep instruction as the Qwen experiments. Decoding follows the DeepSeek official recipe (T=0.6, top-p=0.95, top-k=20), each arm is run with 2 seeded repetitions on GPQA, 3 on AIME, and 1 on MMLU/MMLU-Pro (reported per table). Think-Budget uses B=36 k on GPQA and B=48 k on AIME ( 0.75 × the to-tal budget, the rest reserved for answering). A tighter GPQA configuration uses a 32k total budget with B=16 k. We re-port accuracy using the official evaluators and mean output length in the model’s own tokenizer. Speed is reported as the decode speedup implied by the length reduction (see table captions), which is comparable across the two build configurations whereas wall-clock timings are not (the base group runs under different serving parameters). 
+
+GPQA. Under the 48k total budget, the W4A4 baseline scores 86.87%, compared with 87.88% for W4A8, and gen-erates 4.5% more tokens on average (8,368 vs. 8,011). This length increase is substantially smaller than the 32.9% ob-served on AIME. The median length on GPQA is about 2.3k tokens, well below the 48k budget. With Think-Budget + No-Rep ( B=36 k), the accuracy rises to 90.40% for W4A8 and 90.15% for W4A4, while mean output length falls by 14.9% and 21.8%, respectively. Relative to the cor-responding baselines, the estimated decoding speed gains are 17.5% and 27.8%. The tighter configuration (32k to-tal budget, B=16 k) yields larger estimated decoding speed gains (42.4% and 48.7%) but lower absolute accuracy than the 48k configuration. 
+
+AIME. The W4A4 and W4A8 baselines achieve the same mean precision (92.22%; Table 5), but W4A4 generates 32.9% more tokens on average (17,672 vs. 13,297). The median increases from 7,133 to 9,089 tokens (+27.4%). In the three paired runs, W4A4 respectively generates longer outputs on 23, 18, and 21 of the 30 questions. The equal accuracy thus masks a difference in generation cost. With Think-Budget + No-Rep ( B=48 k), W4A4 generates 43.4% fewer tokens than its baseline (10,009 vs. 17,672), and accu-racy rose from 92.22% to 95.55%. The estimated decoding speed gain is 76.7%. W4A8 also benefit relative to its own baseline: mean output length falls by 32.7%, the accuracy reached 94.44%, and the estimated decoding speed gain is 48.6%. W4A4 with both controls also generates 24.7% fewer tokens than the untreated W4A8 baseline (10,009 vs. 13,297), with higher accuracy (95.55% vs. 92.22%). 
+
+MMLU and MMLU-Pro. On these shorter multiple-choice tasks (4k total budget, B=3 k), the W4A4 and W4A8 baselines have similar accuracy: 92.20% vs. 92.60% on MMLU and 79.71% vs. 80.29% on MMLU-Pro. In the                                           
+
+> Build Method Acc. (%) Tokens Decode speedup
+> MMLU (1000 problems, 4k total budget, B=3 k)
+> W4A8 base 92.60 410 –+ TN 93.30 +0.70 332 −19 .0% +23 .5%
+> W4A4 base 92.20 451 –+ TN 92.80 +0.60 345 −23 .5% +30 .7%
+> MMLU-Pro (700 problems, 4k total budget, B=3 k)
+> W4A8 base 80.29 878 –+ TN 84.00 +3.71 689 −21 .5% +27 .4%
+> W4A4 base 79.71 939 –+ TN 83.86 +4.15 702 −25 .2% +33 .8%
+> Table 6. MMLU and MMLU-Pro on DeepSeek-V4-Flash (official decoding, one run per configuration). Some MMLU-Pro responses are truncated at the 4k budget. “Tokens” denotes mean output tokens per question.
+
+reported runs, Think-Budget + No-Rep shortens mean out-puts by 19–25% for both builds across the two benchmarks (estimated decoding speed gains of 23.5–33.8%). Accu-racy improve by 0.6–0.7 percentage points on MMLU and 3.7–4.2 points on MMLU-Pro (Table 6). 
+
+## 6. Conclusion 
+
+Low-bit quantization can reduce the cost of each decod-ing step, yet the resulting speedup can be diluted if the model generates more reasoning tokens. We characterize this effect against a matched-length reference and identify termination delay in the long tail: thinking that should have ended comes late, and responses whose transitions keep being missed are truncated before answering. This cost is distinct from answering incorrectly after the transition has been made. Think-Budget + No-Rep addresses both prolonged thinking and unnecessary rechecking without retraining or recalibrating the model, and works on two fam-ilies: on GPQA (W4A4 Qwen3.6-27B), it cuts mean output by 23.6% and lifts accuracy from 162 to 173 out of 198; on AIME (DeepSeek-V4-Flash), where W4A4 matches W4A8 in accuracy yet generates 32.9% more tokens, it cuts mean output by 43.4% with higher accuracy, for an estimated 77% decoding speedup. Future work will study adaptive Think-Budget triggers that fire only on detected prolonged thinking, and extend Think-Budget to agent settings. 
+
+## References 
+
+Alimaskina, E., Rudas, D., Shveykin, D., Molodtsov, G., Vasiliev, P., and Beznosikov, A. Extreme low-bit infer-ence in reasoning models: Failure modes and targeted recovery. arXiv preprint arXiv:2606.02011 , 2026. URL 
+
+https://arxiv.org/abs/2606.02011 .8Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+Ashkboos, S., Mohtashami, A., Croci, M. L., Li, B., Cameron, P., Jaggi, M., Alistarh, D., Hoefler, T., and Hensman, J. QuaRot: Outlier-free 4-bit inference in rotated LLMs. In Advances in Neural Information Pro-cessing Systems (NeurIPS) , 2024. Chen, X., Xu, J., Liang, T., He, Z., Pang, J., Yu, D., Song, L., Liu, Q., Zhou, M., Zhang, Z., Wang, R., Tu, Z., Mi, H., and Yu, D. Do NOT think that much for 2+3=? on the overthinking of long reasoning mod-els. In Proceedings of the 42nd International Confer-ence on Machine Learning , volume 267 of Proceed-ings of Machine Learning Research , pp. 9487–9499, 2025. URL https://proceedings.mlr.press/ v267/chen25bx.html .Choi, M., Kim, S.-g., Yun, S., and Han, I. RTAQ: Reasoning termination-aware quantization for mixture-of-experts architecture. arXiv preprint arXiv:2611.37751 , 2026. Cuadron, A. et al. The danger of overthinking: Examining the reasoning-action dilemma in agentic tasks. arXiv preprint arXiv:2502.08235 , 2025. DeepSeek-AI et al. DeepSeek-R1: Incentivizing rea-soning capability in LLMs via reinforcement learning. 
+
+arXiv preprint arXiv:2501.12948 , 2025. URL https: //arxiv.org/abs/2501.12948 .DeepSeek-AI et al. DeepSeek-V4: Towards highly effi-cient million-token context intelligence. arXiv preprint arXiv:2606.19348 , 2026. URL https://arxiv. org/abs/2606.19348 .Dettmers, T., Lewis, M., Belkada, Y., and Zettlemoyer, L. LLM.int8(): 8-bit matrix multiplication for transformers at scale. In Advances in Neural Information Processing Systems (NeurIPS) , 2022. Egiazarian, V., Panferov, A., Kuznedelev, D., Alistarh, D., Frantar, E., and Babenko, A. Compressing the long tail of transformer activations. International Conference on Machine Learning (ICML) , 2024. Frantar, E., Ashkboos, S., Hoefler, T., and Alistarh, D. Gptq: Accurate post-training quantization for generative pre-trained transformers. In International Conference on Learning Representations (ICLR) , 2023. Han, T., Wang, Z., Fang, C., Zhao, S., Ma, S., and Chen, Z. Token-budget-aware LLM reason-ing. In Findings of the Association for Compu-tational Linguistics: ACL 2025 , pp. 24842–24855, 2025. URL https://aclanthology.org/2025. findings-acl.1274/ .Kwon, W., Li, Z., Zhuang, S., Sheng, Y., Zheng, L., Yu, C. H., Gonzalez, J., Zhang, H., and Stoica, I. Efficient memory management for large language model serving with pagedattention. In ACM Symposium on Operating Systems Principles (SOSP) , 2023. Lian, X., Krichene, W., Huang, B., Tanaka, M., Ruwase, O., Zhang, L., and Zhang, M. Quantization inflates reasoning: Token inflation as a hidden cost of low-bit reasoning models. arXiv preprint arXiv:2606.25519 , 2026. Lin, J., Tang, J., Tang, H., Yang, S., Chen, W.-M., Wang, W.-C., Xiao, G., Dang, X., Gan, C., and Han, S. Awq: Activation-aware weight quantization for llm compres-sion and acceleration. In MLSys , 2024. Lotfi, S., Kirichenko, P., Li, S., and Liu, Z. Quantized reasoning models think they need to think longer, but they do not. arXiv preprint arXiv:2606.00206 , 2026. Muennighoff, N., Yang, Z., Shi, W., Li, X. L., Li, F.-F., Hajishirzi, H., Zettlemoyer, L., Liang, P., Cand` es, E., and Hashimoto, T. s1: Simple test-time scaling. arXiv preprint arXiv:2501.19393 , 2025. OpenAI. Learning to reason with LLMs. OpenAI Blog ,2024. Rein, D., Hou, B. L., Stickland, A. C., Petty, J., Pang, R. Y., Dirani, J., Michael, J., and Bowman, S. R. Gpqa: A graduate-level google-proof q&a benchmark. arXiv preprint arXiv:2311.12022 , 2023. Ruan, C., Chen, Y., Zhao, Z., Guo, J., and Qin, H. RECAP: Calibrating low-bit reasoning models on the history they read. arXiv preprint arXiv:2610.15259 , 2026. Sun, Y. et al. Length controlled policy optimization for large reasoning models. arXiv preprint arXiv:2412.11047 ,2024. Wei, J., Wang, X., Schuurmans, D., Bosma, M., Ichter, B., Xia, F., Chi, E., Le, Q. V., and Zhou, D. Chain-of-thought prompting elicits reasoning in large language models. In Advances in Neural Information Processing Systems (NeurIPS) , 2022. Xiao, G., Lin, J., Seznec, M., Wu, H., Demouth, J., and Han, S. Smoothquant: Accurate and efficient post-training quantization for large language models. In International Conference on Machine Learning (ICML) , 2023. Yao, S., Zhao, J., Yu, D., Du, N., Shafran, I., Narasimhan, K., and Cao, Y. ReAct: Synergizing reasoning and act-ing in language models. In International Conference on Learning Representations (ICLR) , 2023. 9Quantized Models That Think Too Long: A Think-Budget Remedy for Speedup Dilution 
+
+Zhao, Y. et al. Atom: Low-bit quantization for efficient and accurate LLM serving. In ACM International Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS) , 2024. 10

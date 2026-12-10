@@ -1,0 +1,992 @@
+Title: PLD-Prune: Training-Free Visual Token Reduction via Pseudo-Label-Guided Logit Decomposition
+
+URL Source: https://arxiv.org/pdf/2612.10826v1
+
+Published Time: Tue, 08 Dec 2026 05:45:25 GMT
+
+Number of Pages: 20
+
+Markdown Content:
+# PLD-Prune: Training-Free Visual Token Reduction via Pseudo-Label-Guided Logit Decomposition 
+
+## Shuai Lyu 1, Guoxin Zhang 1, Ruiling Gao 2, Sihao He 1,Ping Zong 1, Zhonghong Ou 3∗, Yifan Zhu 1
+
+> 1
+
+Beijing University of Posts and Telecommunications, Beijing, China 
+
+> 2
+
+Shanghai University, Shanghai, China 
+
+> 3
+
+State Key Laboratory of Networking and Switching Technology, Beijing University of Posts and Telecommunications, Beijing, China {Lxb_savior, zhonghong.ou, yifan_zhu}@bupt.edu.cn 
+
+Abstract 
+
+Vision-language models (VLMs) typically encode images into hundreds or thousands of visual tokens, whose substantial re-dundancy incurs considerable computation and memory over-head during LLM inference. Existing training-free token prun-ing methods mainly rely on saliency, vision-text similarity, or attention weights. However, these signals may not reliably identify visual evidence aligned with the model’s answer pre-diction. We propose PLD-Prune, a training-free visual token pruning method that selects compact yet informative visual evidence for efficient VLM inference. We first construct a compact candidate set through Salient Region Anchoring and Diverse Evidence Complementation, which reduces spatial collapse and semantic redundancy among the retained tokens. We then introduce Pseudo-label Logit Decomposition (PLD) to measure the positive direct logit support routed through each visual-token position toward an intermediate pseudo-label, enabling answer-aware selection without an extra for-ward pass. Experiments on LLaVA-1.5-7B, LLaVA-NeXT-7B, and Qwen3-VL-8B show that PLD-Prune consistently achieves the best average performance across benchmarks. 
+
+Code — https://github.com/ShuaiLyu0110/PLD-Prune 
+
+## 1 Introduction 
+
+In vision-language models (VLMs), each image is typically encoded into a large number of visual tokens, which are then processed together with text tokens by a large language model (LLM) for cross-modal reasoning (Li et al. 2023b; Wang et al. 2025; Li et al. 2024b). Although dense visual tokens help preserve fine-grained visual information (Li et al. 2024a; Bai et al. 2025b), they usually also contain substantial redun-dancy, and therefore significantly increase the computation and memory overhead during model inference (Bolya et al. 2023; Qian et al. 2026). As a result, visual token processing becomes a major bottleneck for efficient VLM inference. Existing visual token pruning methods can be categorized into pre-LLM and in-LLM approaches based on the pruning stage. Pre-LLM methods compress visual tokens immedi-ately after visual encoding, reducing subsequent LLM com-putation. However, they typically rely on visual saliency or token similarity and do not explicitly account for the specific query or the answer-generation process (Shang et al. 2025; 
+
+> ∗
+
+Corresponding author. LLM Layer 𝐀 − 𝐀 𝐀 th LLM Layer 𝐀 𝐀 +1- 𝐀 𝐀 th      
+
+> Is there a cat in the image? Visual Tokens Text Tokens Pruned Tokens
+> LLM Layer 𝐀 𝐀 th
+
+Prediction Head            
+
+> Logit Decomposition
+> 0.6 0.1 0.05 0.25
+> LLM Layer 𝐀 −𝐀 𝐀 th LLM Layer 𝐀 𝐀 +1- 𝐀 𝐀 th
+> Is there a cat in the image?
+> LLM Layer 𝐀 𝐀 th
+> Self-Attention
+
+(b) (a) 
+
+> Pseudo-label
+> Logit-Lens Decoding
+
+Figure 1: Comparison of visual token pruning paradigms. 
+
+(a) Text-to-vision attention may retain spatially concentrated, redundant tokens. (b) PLD-Prune decodes an intermediate pseudo-label and ranks visual tokens by supportive direct contributions to its logit through source positions. Yang et al. 2025; Alvar et al. 2025). In-LLM methods instead exploit text-to-vision attention to estimate the task relevance of visual tokens, thereby retaining the tokens most relevant to the task (Chen et al. 2024; Xing et al. 2025). Nevertheless, text-to-vision attention does not reveal how information routed through each visual-token position sup-ports the model’s current prediction. As shown in Fig. 1(a), attention-based methods tend to retain neighboring tokens clustered around a few highly salient regions, which narrows spatial coverage and leaves considerable redundancy. As a result, they favor visual tokens with high text-to-vision at-arXiv:2612.10826v1 [cs.CV] 7 Dec 2026 0.0 0.2 0.4 0.6 0.8 1.0   
+
+> Normalized decoder-layer depth ` = L
+> 0.0 0.2 0.4 0.6 0.8 1.0
+> Top-1 token agreement w.r.t. final layer
+> L19/32 L19/32 L27/36
+> ¿= 0 :5
+> Layer-wise prediction consistency with the final layer
+> LLaVA-1.5-7B LLaVA-NeXT-7B Qwen3-VL-8B
+
+Figure 2: Observations on layer-wise prediction consis-tency with the final layer. For each decoder layer ℓ, we report the fraction of samples whose top-1 predicted token matches that of the final decoder layer L.tention rather than those with strong source-routed support for the intermediate pseudo-label logit. Motivated by this observation, we investigate how visual tokens relate to answer prediction in VLMs. Specifically, we apply the pretrained prediction head to the hidden states of different intermediate LLM layers, decoding each layer into a vocabulary distribution, and compare its top-1 token with the final-layer prediction. As shown in Fig. 2, the agreement with the final-layer top-1 prediction is low and unstable in shallow decoder layers but increases substantially toward middle-to-late layers. This trend is consistent across the three evaluated VLMs, although Qwen3-VL exhibits stronger middle-layer fluctuations. These results support using the intermediate top-1 token as a semantic proxy for the current prediction and provide empirical guidance for selecting the decoder layer at which pruning is applied. Based on this analysis, we propose PLD-Prune, a training-free visual token pruning method built on pseudo-label logit decomposition. As shown in Fig. 1(b), we take the top-1 to-ken decoded at a middle-to-late LLM layer as a pseudo-label and rank visual tokens by the supportive direct contributions routed through their source positions to its logit. Since prun-ing only at these layers leaves redundant tokens to be pro-cessed by the early decoder layers, we introduce a spatially aware selection strategy at the visual-encoder stage. It an-chors salient regions using shallow-layer visual attention and adds complementary evidence based on deep-layer feature novelty, narrowing the candidate set before LLM decoding. 
+
+## 2 Related Work 
+
+Text-agnostic Pruning. Most of these methods compress visual tokens according to their intrinsic saliency, similar-ity, or diversity. VisionZip (Yang et al. 2025) retains salient tokens using attention scores from the visual encoder and merges the remaining similar tokens. VisPruner (Zhang et al. 2025a) considers both visual importance and token redun-dancy, whereas DivPrune (Alvar et al. 2025) preserves com-plementary visual information by maximizing diversity in the feature space. However, these methods may prune visually less salient tokens that still contain task-relevant information, as they do not explicitly consider the textual query. 
+
+Text-aware Pruning. Text-aware methods exploit textual in-formation or cross-modal interactions within the LLM to estimate the task relevance of visual tokens. FastV (Chen et al. 2024) prunes visual tokens based on text-to-vision at-tention in shallow LLM layers, while PyramidDrop (Xing et al. 2025) progressively reduces the number of visual to-kens as the decoder depth increases. SparseVLM (Zhang et al. 2025b) performs adaptive layer-wise pruning accord-ing to the redundancy of the text-to-vision attention matrix. VScan (Zhang et al. 2026) combines global-local selection during visual encoding with intermediate-layer LLM prun-ing, compressing visual tokens based on textual relevance. In contrast, PLD-Prune ranks visual tokens by their source-wise direct contributions to the pseudo-label logit, rather than visual saliency or text-to-vision attention. 
+
+## 3 Preliminaries 
+
+Transformer Attention Decomposition. Let {h0 
+
+> q
+
+}Tq=1 de-note the input representations of a length-T sequence. At decoder layer r ∈ { 1, . . . , L }, the hidden state at position q
+
+is updated through residual connections: 1
+
+hrq = hr−1 
+
+> q
+
++ Arq + Frq , (1) where Arq and Frq are the self-attention and FFN updates, respectively. The final logits are oLq = WU LN final (hLq ).For head h, the attention weight from query position q to source position i is 
+
+α(r,h ) 
+
+> q→i
+
+= softmax i
+
+q(r,h )⊤ 
+
+> q
+
+k(r,h )
+
+> i
+
+pd/H 
+
+!
+
+, (2) where q(r,h ) 
+
+> q
+
+and k(r,h ) 
+
+> i
+
+are the standard query and key pro-jections of the normalized residual stream. The self-attention update can then be decomposed over source positions as 
+
+Arq =
+
+> T
+
+X
+
+> i=1
+> H
+
+X
+
+> h=1
+
+α(r,h ) 
+
+> q→i
+
+W(r,h ) 
+
+> O
+
+W(r,h ) 
+
+> V
+
+LN  hr−1
+
+> i
+
+| {z }
+
+> Arq←i
+
+. (3) Thus, Arq = PTi=1 Arq←i is an exact source-wise decompo-sition of the self-attention update. 
+
+Exact Logit Reconstruction. For vocabulary token v, let 
+
+ev = WU [v, :] ⊤. For RMSNorm-based LLMs, we absorb the final normalization into the logit direction: 
+
+ee(ℓ) 
+
+> q,v
+
+:= γ ⊙ ev
+
+q
+
+∥hℓq ∥22/d + ϵ, (4) 
+
+> 1
+
+In Qwen3-VL, DeepStack features are injected only into visual-token positions. Since PLD is applied at the last text position T ,Eq. (1) remains valid at the target position. Question: Who is wearing jeans? Spatial Collapse   
+
+> Semantic Redundancy Answer: Nobody Answer: Child Broad Coverage [CLS] Selection Ours Precise Anchoring
+> All Visual Tokens [CLS]-based Selection Our Selection
+
+Figure 3: Comparison of visual-token selection strategies at the visual encoding stage. [CLS] -based selection con-centrates tokens in a few regions, causing spatial collapse and semantic redundancy, whereas our selection spreads tokens across regions to preserve diverse visual evidence. where γ is the RMSNorm scale. Using Eqs. (1) and (3), the layer-ℓ logit can be exactly decomposed as 
+
+o(ℓ) 
+
+> q,v
+
+=
+
+*ee(ℓ) 
+
+> q,v
+
+, h0 
+
+> q
+
++
+
+> ℓ
+
+X
+
+> r=1
+
+Frq
+
++| {z }
+
+> R(ℓ)
+> q,v
+
++
+
+> T
+
+X
+
+> i=1
+
+*ee(ℓ) 
+
+> q,v
+
+,
+
+> ℓ
+
+X
+
+> r=1
+
+Arq←i
+
++| {z } 
+
+> c(≤ℓ)
+> q←i(v)
+
+.
+
+(5) Here, R(ℓ) 
+
+> T,v
+
+collects the input-residual and FFN terms, while 
+
+c(≤ℓ) 
+
+> T←i
+
+(v) denotes the direct logit term routed through source position i. These terms exactly reconstruct the layer-ℓ logit, but each source-wise term reflects algebraic routing rather than complete or causal attribution to its input token. 
+
+## 4 Method 
+
+Pruning only within the LLM at intermediate layers leaves redundant visual tokens in earlier decoder layers. We there-fore first select a compact set of K ≪ N candidate tokens in the visual encoder (VE), followed by answer-aware pruning within the LLM. In the VE, existing visual-token pruning methods typically use deep-layer [CLS] -to-patch attention as a saliency signal. However, this signal neither promotes broad spatial coverage nor reduces semantic redundancy. As shown in Fig. 3, it leads to two limitations. Spatial Collapse. 
+
+Selected tokens cluster in a few salient regions, leaving oth-ers underrepresented. Semantic Redundancy. Neighboring tokens often encode overlapping information and thus pro-vide little additional evidence. 
+
+Salient Region Anchoring. This stage anchors critical vi-sual evidence at a shallow VE layer ℓx. We partition the im-age patch grid into M non-overlapping regions {Gm}Mm=1 ,where Gm denotes the set of visual tokens in region m. Let 
+
+αℓx 
+
+> i
+
+denote the attention weight from the [CLS] token to vi-sual token i. For Qwen2.5-VL and Qwen3-VL, which do not include a [CLS] token, token saliency is instead measured by the average attention each visual token receives from the others. For each region Gm, we compute its saliency score 
+
+sm and normalized weight ρm as 
+
+sm = X 
+
+> i:vi∈G m
+
+αℓx 
+
+> i
+
+, ρm = sm
+
+PMj=1 sj
+
+. (6) To avoid over-concentrating the selected tokens in a few salient regions, we first reserve one token for each region to ensure baseline spatial coverage. The remaining budget is then allocated according to the normalized saliency weight 
+
+ρm, so that the number of tokens assigned to region m is 
+
+km = 1 + ⌊(K1 − M )ρm⌋ , (7) where K1 is the token budget of this stage and K1 ≥ M .Since the floor operation may leave slots unused, we assign the residual slots to the regions with the largest fractional parts, ensuring PMm=1 km = K1. We then select the top-km
+
+visual tokens within each region to form the anchor set: 
+
+L =
+
+> M
+
+[
+
+> m=1
+
+TopK i∈G m (αℓx 
+
+> i
+
+, k m), (8) where TopK i∈G m (αℓx 
+
+> i
+
+, k m) denotes the local top-km selec-tion within region Gm.
+
+Diverse Evidence Complementation. The anchor set L
+
+selects locally salient visual tokens, but it may miss tokens that provide complementary global evidence. To address this limitation, we further use information from a deep VE layer 
+
+ℓy . Here, αℓy 
+
+> i
+
+denotes the attention weight from the [CLS] 
+
+token to visual token i, and zi ∈ Rd denotes the feature vector of visual token i. We first ℓ2-normalize all feature vectors such that ∥zi∥2 = 1 . For each unselected visual token i / ∈ L , we define its novelty score as 
+
+ri = 1 − max  
+
+> j∈L
+
+z⊤ 
+
+> i
+
+zj , (9) where z⊤ 
+
+> i
+
+zj denotes the cosine similarity between two visual tokens. Thus, ri measures how distinct token i is from the anchor set, where a larger value indicates a token that is less similar to the already selected tokens. We then combine this novelty score with the deep-layer attention to obtain the second-round score: 
+
+qi = αℓy 
+
+> i
+
+· ri. (10) Unlike prior studies that merge visual tokens, we keep the top-K2 tokens ranked by qi as the final candidate set: 
+
+S = L ∪ TopK i / ∈L (qi, K 2), K1 + K2 = K. (11) The resulting candidate set S combines region-level saliency with feature diversity, improving evidence coverage and re-ducing redundancy, as illustrated in Fig. 3. 
+
+Pseudo-label Logit Decomposition. After VE-side redun-dancy reduction, the retained K visual tokens are processed together with the text tokens by the language model. At a selected middle-to-late decoder layer ℓ, we reassess the can-didate visual tokens according to the cumulative attention contributions routed through their source positions along the current prediction direction. Visual Tokens Text Tokens Pruned Tokens 
+
+> Vision Encoder
+> （VE ）
+> projector
+> Layer  𝐀 𝐀 +1- 𝐀 𝐀 th Layer 0 - 𝐀 𝐀 th
+> Tokenizer
+> ...
+
+⨁
+
+> PLD
+> ... ...
+
+Diverse Evidence Complementation 
+
+𝐀 𝐀 ℓ
+
+Ans 
+
+𝐀 𝐀 
+
+# ⊕
+
+Pseudo-label Logit Decomposition (PLD) Transformer Block 
+
+𝐀 𝐀 ℓ
+
+(b) (a) 
+
+𝐀 𝐀 ℓ+𝐀 
+
+=𝐀 𝐀 ℓ + 𝐀 𝐀 ℓ+𝐀 
+
++ 𝐀 𝐀 ℓ+𝐀 
+
+# ⊕
+
+## ... 
+
+𝐀 𝐀 ℓ 𝐀 𝐀 ℓ 𝐀 𝐀 ℓ
+
+𝐀 𝐀,𝐀 ℓ
+
+𝐀 𝐀 ℓ
+
+𝐀𭰀𝐀𴰀𝐀𱠀𝐀𝐀𝐀𲠀 𝐀𝐀𝐀𴰀/𝐀 𝐀 
+
+/ Visual Token Features Pseudo-label Logit Attribution 
+
+Is there a cat in the image? 
+
+𝐀 1
+
+𝐀 4
+
+> ...
+
+𝐀 2
+
+𝐀 3
+
+Top-𝐀 𝐀 
+
+spatial anchor 
+
+：ℒ
+
+𝐀 𝐀 ℓ𝐀 
+
+𝐀 𝐀 ℓ𝐀 
+
+Top-𝐀 𝐀 
+
+> ...
+
+Salient Region Anchoring 
+
+> Shallow VE layer Deep VE layer
+
+𝐀 𝐀 𝐀 𝐀 𝐀 
+
+𝐀 𝐀 
+
+𝐀 𝐀 1-max(𝐀 𝐀 𝐀 𝐀 𝐀 
+
+)∙ 𝐀 𝐀 (ℓ 𴰀 )
+
+𝐀 𝐀 ⊔ 𝐀 𝐀     
+
+> ∅𝐀
+> ∅𝐀
+> .∅𝐀
+> 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 𝐀 ... 𝐀 𝐀 𝐀 𝐀 𝐀
+
+Diverse Evidence Complementation (a) 
+
+LLM Figure 4: Overview of our method. (a) Our token selection pipeline anchors salient regions using a shallow VE layer (Salient Region Anchoring) and adds complementary tokens using a deep VE layer (Diverse Evidence Complementation), then combines the two selections into the retained set. (b) Pseudo-label Logit Decomposition uses the frozen prediction head to rank visual tokens by their source-routed support for the intermediate pseudo-label logit, enabling answer-aware pruning in the LLM. Due to causal self-attention, the hidden state at the last text position T aggregates information from all preceding visual and textual positions. We apply the frozen prediction head to the layer-ℓ hidden state and take its top-1 next-token prediction as the pseudo-label: 
+
+ˆy = arg max  
+
+> y∈V
+
+o(ℓ) 
+
+> T,y
+
+, o(ℓ) 
+
+> T
+
+= WU LN final 
+
+ hℓT
+
+ . (12) This pseudo-label serves as an online proxy for the current next-token prediction rather than the complete semantics of a multi-token answer. Following Eq. (5), the pseudo-label logit admits the exact decomposition 
+
+o(ℓ) 
+
+> T, ˆy
+
+= R(ℓ) 
+
+> T, ˆy
+
++
+
+> T
+
+X
+
+> i=1
+
+c(≤ℓ) 
+
+> T←i
+
+(ˆ y), (13) where 
+
+c(≤ℓ) 
+
+> T←i
+
+(ˆ y) = 
+
+> ℓ
+
+X
+
+> r=1
+
+Dee(ℓ) 
+
+> T, ˆy
+
+, ArT ←i
+
+E
+
+(14) is the cumulative signed contribution routed through source position i, and ee(ℓ) 
+
+> T, ˆy
+
+is the RMSNorm-adjusted logit direction defined in Eq. (4). For each candidate visual token i ∈ S , this source-wise term measures the signed direct contribution routed through its position to the layer-ℓ pseudo-label logit, and we use its positive component as the saliency score: 
+
+s(≤ℓ) 
+
+> i
+
+=
+
+h
+
+c(≤ℓ) 
+
+> T←i
+
+(ˆ y)
+
+i
+
+> +
+
+. (15) The final retained set is 
+
+Sfinal = TopK i∈S 
+
+
+
+s(≤ℓ) 
+
+> i
+
+, K pred 
+
+
+
+, (16) where Kpred denotes the number of visual tokens retained for subsequent decoder layers. The source-wise terms and the remainder R(ℓ) 
+
+> T, ˆy
+
+exactly reconstruct the layer-ℓ pseudo-label logit. In PLD, a visual token’s score reflects only the sup-portive direct-logit signal routed through its source position. 
+
+## 5 Experiments 
+
+5.1 Experimental Setup 
+
+Models. We evaluate PLD-Prune on three representa-tive open-source VLMs: LLaVA-1.5-7B (Liu et al. 2024a), LLaVA-NeXT-7B (Liu et al. 2024b), and Qwen3-VL-8B (Bai et al. 2025a), keeping all pretrained parameters frozen. 
+
+Benchmarks. We group the evaluation benchmarks into two categories. General Visual Understanding includes GQA (Hudson and Manning 2019), VQAv2 (Goyal et al. 2017), TextVQA (Singh et al. 2019), VizWiz (Gurari et al. 2018), SEED-Bench (Li et al. 2023a), RealWorldQA (xAI Method General Visual Understanding Comprehensive Reasoning & Robustness Theor. FLOPs (T) GQA VQA V2 VQA Text VizWiz SEED Avg. MMB MME POPE SQA IMG Avg. 
+
+Upper Bound, 576 Visual Tokens (100%) 
+
+Vanilla 61.9 78.5 58.2 50.1 58.6 100% 64.7 1862 85.9 69.5 100% 3.817 
+
+Retain 192 Visual Tokens on Average ( ↓ 66.7%) 
+
+FastV † 52.7 67.1 52.5 50.8 54.0 90.9% 61.2 1612 64.8 67.3 88.4% 1.253 SparseVLM 57.6 75.6 56.1 50.0 † 55.8 † 96.2% 62.5 1721 83.6 69.1 96.4% 1.253 PyramidDrop 57.3 75.1 † 56.5 51.1 † 57.2 † 97.0% 63.3 1797 82.3 † 69.0 † 97.4% 1.253 VisionZip 59.3 76.8 57.3 50.5 † 56.4 97.8% 63.0 1783 85.3 68.9 97.9% 1.253 VScan 60.6 77.8 57.7 50.4 56.7 † 98.7% 63.9 1806 86.2 68.6 98.7% 1.253 
+
+Ours 61.0 78.4 58.4 51.3 58.3 64.4 1798 87.0 69.1 1.253 
+
+98.5% 99.9% 100.3% 102.4% 99.5% 100.1% 99.5% 96.6% 101.3% 99.4% 99.2% 
+
+Retain 128 Visual Tokens on Average ( ↓ 77.8%) 
+
+FastV † 49.6 61.8 50.6 51.3 52.6 87.6% 56.1 1490 59.6 60.2 80.7% 0.833 SparseVLM 56.0 73.8 54.9 51.0 † 53.4 † 94.3% 60.0 1696 80.5 67.1 93.5% 0.833 PyramidDrop 57.1 72.9 † 56.6 51.0 † 56.2 † 96.0% 61.6 1761 82.3 † 68.4 96.0% 0.833 VisionZip 57.6 75.6 56.8 51.2 † 54.9 96.6% 62.0 1762 83.2 68.9 96.6% 0.833 VScan 59.8 77.1 57.3 51.7 55.4 † 98.2% 63.0 1792 86.1 68.9 98.2% 0.833 
+
+Ours 60.3 78.2 58.2 51.4 57.5 64.0 1788 86.6 69.4 0.833 
+
+97.4% 99.6% 100.0% 102.6% 98.1% 99.6% 98.9% 96.0% 100.8% 99.9% 98.9% 
+
+Retain 64 Visual Tokens on Average ( ↓ 88.9%) 
+
+FastV † 46.1 55.0 47.8 50.8 51.3 83.1% 48.0 1256 48.0 51.1 67.8% 0.415 SparseVLM 52.7 68.2 51.8 49.6 † 51.1 † 89.4% 56.2 1505 75.1 62.2 86.2% 0.415 PyramidDrop 47.5 69.2 † 50.6 50.7 † 53.0 † 88.7% 58.8 1561 55.9 † 69.2 † 84.8% 0.415 VisionZip 55.1 72.4 55.5 51.9 † 52.2 93.9% 60.1 1690 77.0 69.0 93.1% 0.415 VScan 58.3 75.4 55.6 51.8 52.6 † 95.8% 62.1 1698 85.0 69.1 96.4% 0.415 
+
+Ours 58.5 76.9 57.2 54.3 55.3 63.0 1752 86.4 69.8 0.415 
+
+94.5% 98.0% 98.3% 108.4% 94.4% 98.7% 97.4% 94.1% 100.6% 100.4% 98.1% 
+
+Table 1: Performance comparisons on LLaVA-1.5-7B under different visual-token budgets. Avg. columns show mean performance relative to Vanilla across reported benchmarks. Theoretical FLOPs are budget-normalized estimates based on average retained visual tokens. † denotes results reproduced using official code. 
+
+Method General Visual Understanding Comprehensive Reasoning & Robustness Theor. FLOPs (T) GQA VQA V2 VQA Text VizWiz Avg. MMB MME POPE SQA IMG Avg. 
+
+Upper Bound, 2,880 Visual Tokens (100%) 
+
+Vanilla 64.2 81.8 61.3 57.6 100% 67.4 1851 86.5 70.1 100% 20.825 
+
+Retain 320 Visual Tokens on Average ( ↓ 88.9%) 
+
+PyramidDrop 56.4 73.5 † 54.4 54.1 † 90.1% 63.4 1663 77.6 † 67.5 92.5% 2.099 VisionZip 59.3 76.2 58.9 53.6 † 93.7% 63.1 1702 82.1 † 67.3 94.1% 2.099 VScan 60.7 77.1 58.0 53.8 94.2% 65.3 1767 85.1 66.9 96.5% 2.099 
+
+Ours 64.2 79.5 61.0 54.7 97.9% 67.0 1831 88.0 70.9 100.3% 2.099 
+
+Table 2: Performance comparisons on LLaVA-NeXT-7B with an average visual-token budget of 320. 
+
+2024), AI2D (Kembhavi et al. 2016), and VSR (Liu, Emer-son, and Collier 2023); Comprehensive Reasoning and Ro-bustness includes MMBench (Liu et al. 2024c), MME (Fu et al. 2023), POPE (Li et al. 2023c), HallusionBench (Guan et al. 2024), and ScienceQA-IMG (Lu et al. 2022). 
+
+Baselines. We compare PLD-Prune against five representa-tive training-free pruning methods: FastV (Chen et al. 2024), SparseVLM (Zhang et al. 2025b), VisionZip (Yang et al. 2025), PyramidDrop (Xing et al. 2025), and VScan (Zhang et al. 2026). We report official metrics following official pro-tocols, with token count and prefill FLOPs for efficiency analysis. See supplementary material for details. Method General Visual Understanding Comprehensive Reasoning & Robustness Theor. FLOPs (T) RWQA VQA Text AI2D VSR Avg. MMB MME POPE HallB SQA IMG Avg.                                                                                                                                                                                                                         
+
+> Upper Bound, 1,296 Visual Tokens (100%)
+> Vanilla †70.4 81.3 83.1 83.3 100% 84.7 2339.4 88.8 61.2 95.4 100% 10.671
+> Retain 777 Visual Tokens on Average (60%)
+> FastV †65.8 79.8 78.9 82.8 96.5% 83.1 2247.3 88.3 59.8 90.5 97.2% 6.279 PyramidDrop †66.8 78.5 78.5 82.9 96.4% 82.3 2264.3 88.4 58.9 88.8 96.6% 6.279 VisionZip †67.3 80.1 79.4 82.7 97.2% 83.6 2328.4 88.4 60.7 90.7 98.4% 6.279 VScan †69.8 79.1 81.4 83.4 98.6% 84.4 2249.8 89.4 62.7 91.2 98.9% 6.279
+> Ours 68.9 80.0 84.3 84.6 84.3 2394.3 89.2 63.5 94.8 6.279
+> 97.9% 98.4% 101.4% 101.6% 99.8% 99.5% 102.3% 100.5% 103.8% 99.4% 101.1%
+> Retain 518 Visual Tokens on Average (40%)
+> FastV †64.7 75.8 76.4 82.2 93.9% 82.1 2141.8 84.8 58.3 88.5 94.4% 4.146 PyramidDrop †65.1 77.8 75.7 81.4 94.2% 82.3 2196.2 87.4 57.8 86.1 94.8% 4.146 VisionZip †67.4 76.6 75.5 82.3 94.9% 82.8 2221.4 88.2 58.4 88.7 96.1% 4.146 VScan †67.9 78.7 78.4 82.6 96.7% 83.4 2261.1 88.3 61.4 89.3 97.7% 4.146
+> Ours 69.2 79.3 82.3 84.0 83.0 2372.4 88.8 62.5 93.2 4.146
+> 98.3% 97.5% 99.0% 100.8% 98.9% 98.0% 101.4% 100.0% 102.1% 97.7% 99.8%
+> Retain 259 Visual Tokens on Average (20%)
+> FastV †55.5 67.4 69.8 77.4 84.7% 78.2 1861.1 78.6 53.7 82.3 86.9% 2.053 PyramidDrop †60.3 68.2 71.2 76.9 86.9% 78.1 1984.6 85.1 54.5 82.4 89.7% 2.053 VisionZip †61.2 70.2 71.4 80.7 89.0% 81.3 2047.3 87.5 54.1 84.0 91.7% 2.053 VScan †64.8 75.6 72.8 79.1 91.9% 79.6 2117.7 86.1 57.4 86.9 93.3% 2.053
+> Ours 66.0 76.4 76.2 81.8 81.0 2226.8 88.0 59.1 89.0 2.053
+> 93.8% 94.0% 91.7% 98.2% 94.4% 95.6% 95.2% 99.1% 96.6% 93.3% 96.0%
+
+Table 3: Performance comparisons on Qwen3-VL-8B under different visual-token budgets. † denotes results reproduced using official code. 
+
+5.2 Main Results 
+
+Results on LLaVA Models. We first evaluate PLD-Prune on LLaVA-1.5-7B under different visual-token budgets, as shown in Table 1. With 192, 128, and 64 retained tokens on average, PLD-Prune achieves performance retention rates of 100.1%, 99.6%, and 98.7% on general visual understanding, and 99.2%, 98.9%, and 98.1% on comprehensive reasoning and robustness, outperforming all baselines at all three bud-gets. Notably, with only 64 retained tokens, it outperforms VScan by 1.7 points on comprehensive reasoning and robust-ness, suggesting that answer-aware selection better preserves key visual evidence under aggressive compression. As shown in Table 2, with 320 retained tokens on average, PLD-Prune achieves retention rates of 97.9% and 100.3% for the two benchmark groups on LLaVA-NeXT-7B, outper-forming VScan by 3.7 and 3.8 percentage points, respectively. 
+
+Results on Qwen3-VL. We further evaluate PLD-Prune on Qwen3-VL-8B, a native multimodal architecture. As shown in Table 3, it achieves the best average performance across visual token budgets. With 60% of the visual tokens retained, it reaches 99.8% and 101.1% of the Vanilla performance on the two benchmark categories, respectively, remaining comparable to the Vanilla model overall. Even with only 20% of the visual tokens retained, it still maintains retention rates of 94.4% and 96.0% on the two categories, respectively. This result further shows that PLD-Prune remains effective on the Qwen3-VL architecture. 
+
+Efficiency Study. We further compare the inference effi-ciency of PLD-Prune across VLM backbones in Table 4. All reported latencies include the overhead of visual-token selection. Compared with the Vanilla model, PLD-Prune achieves end-to-end speedups of 1.31 ×, 1.37 ×, and 1.31 ×
+
+on LLaVA-1.5-7B, LLaVA-NeXT-7B, and Qwen3-VL-8B, respectively. It also obtains prefill speedups of 1.25 ×, 1.38 ×,and 1.30 ×, with LLaVA-NeXT-7B benefiting the most due to its longer visual sequence. Meanwhile, KV cache usage drops to 19.7%, 15.6%, and 22.1% of the Vanilla baseline, and peak GPU memory decreases from 16.42, 18.46, and 25.49 GB to 14.75, 15.83, and 19.97 GB. Notably, the reduc-tion in visual-token FLOPs does not translate proportionally into wall-clock speedup, as practical inference also involves visual encoding and autoregressive decoding. 
+
+5.3 Ranking Stability on Open-Ended VQA Tasks 
+
+We compare intermediate-layer PLD rankings with the final-layer ranking on GQA, TextVQA, and VQAv2 using Spear-man’s rank correlation over the same Nv candidate visual tokens, averaged across samples. During pruning, the Top-
+
+Kpred tokens at the selected layer are retained for subsequent decoder layers. 0 3 6 9 12 15 18 21 24 27 30 Layer 0.0 0.2 0.4 0.6 0.8 1.0 Spearman's  ½                           
+
+> LLaVA-1.5-7B (N v¼96, K pred =17)
+> GQA TextVQA VQAv2
+> 036912 15 18 21 24 27 30 Layer 0.0 0.2 0.4 0.6 0.8 1.0
+> LLaVA-NeXT-7B (N v¼480, K pred =86)
+> GQA TextVQA VQAv2
+> 04812 16 20 24 28 32 Layer 0.0 0.2 0.4 0.6 0.8 1.0
+> Qwen3-VL-8B (N v¼252, K pred =68)
+> GQA TextVQA VQAv2
+> Layer-wise PLD Ranking Consistency over Candidate Visual Tokens
+
+Figure 5: Layer-wise consistency of PLD rankings. We compute Spearman’s rank correlation between the PLD ranking at each decoder layer and that at the final layer over the same Nv candidate visual tokens, and average the correlations across samples for each benchmark. At the selected pruning layer, the top-Kpred tokens are retained during inference. 
+
+Method FLOPs ↓ Latency ↓
+
+> Total / Prefill
+
+KV Cache ↓
+
+Mem. (GB) ↓
+
+LLaVA-1.5-7B 
+
+Vanilla 3.817 T 136 (1.00 ×)104 (1.00 ×)100.0% (318.0) 16.42 VScan † (11.1%) 0.415 T 114 (1.19 ×)94 (1.11 ×)21.6% (68.7) 15.12 
+
+Ours (11.1%) 0.415 T 104 (1.31 ×)83 (1.25 ×)19.7% (62.8) 14.75 
+
+LLaVA-NeXT-7B 
+
+Vanilla 20.825 T 337 (1.00 ×)301 (1.00 ×)100.0% (1156.0) 18.46 VScan † (11.1%) 2.099 T 278 (1.21 ×)248 (1.21 ×)17.2% (198.8) 16.34 
+
+Ours (11.1%) 2.099 T 246 (1.37 ×)218 (1.38 ×)15.6% (180.3) 15.83 
+
+Qwen3-VL-8B 
+
+Vanilla 10.671 T 318 (1.00 ×)242 (1.00 ×)100.0% (192.2) 25.49 VScan † (20.0%) 2.053 T 267 (1.19 ×)207 (1.17 ×)24.0% (46.1) 20.55 
+
+Ours (20.0%) 2.053 T 242 (1.31 ×)186 (1.30 ×)22.1% (42.4) 19.97 
+
+Table 4: Practical efficiency comparison on POPE across different VLM backbones. Average per-sample total and prefill latencies are reported in milliseconds, average KV cache usage in MB, and peak GPU memory in GB. † denotes results reproduced using official code. As shown in Fig. 5, correlations increase with decoder depth, typically exceeding 0.8 in the middle-to-late layers for LLaVA-1.5-7B and LLaVA-NeXT-7B. Qwen3-VL-8B ex-hibits larger fluctuations in middle layers, potentially due to its DeepStack fusion of multi-layer visual features (Bai et al. 2025a), but becomes more consistent with the final-layer ranking at greater depths. These results support prediction-conditioned pruning in the middle-to-late layers. 
+
+5.4 Ablation Study 
+
+As shown in Table 5, we ablate the proposed components and alternative scoring strategies on LLaVA-1.5-7B. Removing 
+
+Note: SRA, DEC, and PLD denote Salient Region Anchoring, Diverse Evidence Complementation, and Pseudo-label Logit De-composition, respectively. 
+
+Variant VE Selection LLM Performance SRA DEC Scoring MME POPE Ours ✓ ✓ PLD 1752 86.4 
+
+w/o SRA - ✓ PLD 1714 -38 82.7 -3.7 
+
+w/o DEC ✓ - PLD 1728 -24 84.1 -2.3 
+
+w/o PLD (VE-only) ✓ ✓ - 1668 -84 82.9 -3.5 
+
+Feature Norm ✓ ✓ Norm 1687 -65 83.5 -2.9 
+
+V-T Similarity ✓ ✓ V-T 1706 -46 81.5 -4.9 
+
+T-V Attention ✓ ✓ T-V 1703 -49 82.3 -4.1 
+
+Table 5: Ablation study on different components and scor-ing strategies. Results are reported on MME and POPE with LLaVA-1.5-7B at 11.1% average visual-token retention. SRA reduces MME and POPE by 38 and 3.7 points, respec-tively, indicating its role in preserving spatial coverage and improving hallucination robustness. Removing DEC causes drops of 24 and 2.3 points, highlighting the importance of diverse evidence complementation in mitigating local infor-mation loss. Removing PLD leads to the largest drops (84 points on MME and 3.5 points on POPE), confirming its importance for identifying task-relevant visual evidence. 
+
+## 6 Conclusion 
+
+We revisit visual token pruning in VLMs through prediction-logit decomposition rather than visual saliency or text-to-vision attention. We propose a training-free method that combines spatially aware candidate selection with pseudo-label logit decomposition to identify visual tokens with the strongest source-routed support for the intermediate pseudo-label logit. Experiments on LLaVA-1.5-7B, LLaVA-NeXT-7B, and Qwen3-VL-8B show higher average performance than existing training-free baselines, near-lossless perfor-mance under aggressive compression, and substantial reduc-tions in FLOPs, latency, and memory. Acknowledgments 
+
+This work was supported by the National Key Re-search and Development Program of China under Grant 2024YFC3308500, Beijing Municipal Natural Science Foundation under Grant L251042, National Natural Science Foundation of China under Grant 62406036, CCF-Taobao & Tmall Group TECH Kangaroo Fund (No. CCF-Taobao & Tmall Group 2026003), Key Laboratory of Knowledge Mining and Services for Integrated Publishing in Educa-tion under Grant KT20250804, and the State Key Labora-tory of Networking and Switching Technology under Grant NST20250110. 
+
+## References 
+
+Alvar, S. R.; Singh, G.; Akbari, M.; and Zhang, Y. 2025. Di-vprune: Diversity-based visual token pruning for large mul-timodal models. In Proceedings of the Computer Vision and Pattern Recognition Conference , 9392–9401. Bai, S.; Cai, Y.; Chen, R.; Chen, K.; Chen, X.; Cheng, Z.; Deng, L.; Ding, W.; Gao, C.; Ge, C.; Ge, W.; Guo, Z.; Huang, Q.; Huang, J.; Huang, F.; Hui, B.; Jiang, S.; Li, Z.; Li, M.; Li, M.; Li, K.; Lin, Z.; Lin, J.; Liu, X.; Liu, J.; Liu, C.; Liu, Y.; Liu, D.; Liu, S.; Lu, D.; Luo, R.; Lv, C.; Men, R.; Meng, L.; Ren, X.; Ren, X.; Song, S.; Sun, Y.; Tang, J.; Tu, J.; Wan, J.; Wang, P.; Wang, P.; Wang, Q.; Wang, Y.; Xie, T.; Xu, Y.; Xu, H.; Xu, J.; Yang, Z.; Yang, M.; Yang, J.; Yang, A.; Yu, B.; Zhang, F.; Zhang, H.; Zhang, X.; Zheng, B.; Zhong, H.; Zhou, J.; Zhou, F.; Zhou, J.; Zhu, Y.; and Zhu, K. 2025a. Qwen3-VL Technical Report. arXiv preprint arXiv:2511.21631 .Bai, S.; Chen, K.; Liu, X.; Wang, J.; Ge, W.; Song, S.; Dang, K.; Wang, P.; Wang, S.; Tang, J.; Zhong, H.; Zhu, Y.; Yang, M.; Li, Z.; Wan, J.; Wang, P.; Ding, W.; Fu, Z.; Xu, Y.; Ye, J.; Zhang, X.; Xie, T.; Cheng, Z.; Zhang, H.; Yang, Z.; Xu, H.; and Lin, J. 2025b. Qwen2.5-VL Technical Report. arXiv preprint arXiv:2502.13923 .Bolya, D.; Fu, C.-Y.; Dai, X.; Zhang, P.; Feichtenhofer, C.; and Hoffman, J. 2023. Token Merging: Your ViT but Faster. In International Conference on Learning Representations .Chen, L.; Zhao, H.; Liu, T.; Bai, S.; Lin, J.; Zhou, C.; and Chang, B. 2024. An Image is Worth 1/2 Tokens After Layer 2: Plug-and-Play Inference Acceleration for Large Vision-Language Models. arXiv:2403.06764. Fu, C.; Chen, P.; Shen, Y.; Qin, Y.; Zhang, M.; Lin, X.; Yang, J.; Zheng, X.; Li, K.; Sun, X.; et al. 2023. MME: A Comprehensive Evaluation Benchmark for Multimodal Large Language Models. arXiv preprint arXiv:2306.13394 .Goyal, Y.; Khot, T.; Summers-Stay, D.; Batra, D.; and Parikh, D. 2017. Making the V in VQA Matter: Elevating the Role of Image Understanding in Visual Question Answer-ing. arXiv:1612.00837. Guan, T.; Liu, F.; Wu, X.; Xian, R.; Li, Z.; Liu, X.; Wang, X.; Chen, L.; Huang, F.; Yacoob, Y.; Manocha, D.; and Zhou, T. 2024. HallusionBench: An Advanced Diagnostic Suite for Entangled Language Hallucination and Visual Illusion in Large Vision-Language Models. arXiv:2310.14566. Gurari, D.; Li, Q.; Stangl, A. J.; Guo, A.; Lin, C.; Grauman, K.; Luo, J.; and Bigham, J. P. 2018. Vizwiz grand challenge: Answering visual questions from blind people. In Proceed-ings of the IEEE conference on computer vision and pattern recognition , 3608–3617. Hudson, D. A.; and Manning, C. D. 2019. GQA: A New Dataset for Real-World Visual Reasoning and Compositional Question Answering. arXiv:1902.09506. Kembhavi, A.; Salvato, M.; Kolve, E.; Seo, M.; Hajishirzi, H.; and Farhadi, A. 2016. A Diagram Is Worth A Dozen Images. arXiv:1603.07396. Li, B.; Wang, R.; Wang, G.; Ge, Y.; Ge, Y.; and Shan, Y. 2023a. Seed-bench: Benchmarking multimodal llms with generative comprehension. arXiv preprint arXiv:2307.16125 .Li, B.; Zhang, Y.; Guo, D.; Zhang, R.; Li, F.; Zhang, H.; Zhang, K.; Zhang, P.; Li, Y.; Liu, Z.; and Li, C. 2024a. LLaVA-OneVision: Easy Visual Task Transfer. Transactions on Machine Learning Research .Li, J.; Li, D.; Savarese, S.; and Hoi, S. 2023b. BLIP-2: bootstrapping language-image pre-training with frozen im-age encoders and large language models. In Proceedings of the 40th International Conference on Machine Learning ,ICML’23. JMLR.org. Li, Y.; Du, Y.; Zhou, K.; Wang, J.; Zhao, W. X.; and Wen, J.-R. 2023c. Evaluating Object Hallucination in Large Vision-Language Models. In The 2023 Conference on Empirical Methods in Natural Language Processing .Li, Y.; Zhang, Y.; Wang, C.; Zhong, Z.; Chen, Y.; Chu, R.; Liu, S.; and Jia, J. 2024b. Mini-Gemini: Mining the Potential of Multi-modality Vision Language Models. arXiv:2403.18814. Lin, B.; Zhu, B.; Ye, Y.; Ning, M.; Jin, P.; and Yuan, L. 2023. Video-LLaVA: Learning United Visual Repre-sentation by Alignment Before Projection. arXiv preprint arXiv:2311.10122 .Liu, F.; Emerson, G. E. T.; and Collier, N. 2023. Visual Spatial Reasoning. Transactions of the Association for Com-putational Linguistics .Liu, H.; Li, C.; Li, Y.; and Lee, Y. J. 2024a. Improved Baselines with Visual Instruction Tuning. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 26296–26306. Liu, H.; Li, C.; Li, Y.; Li, B.; Zhang, Y.; Shen, S.; and Lee, Y. J. 2024b. LLaVA-NeXT: Improved reasoning, OCR, and world knowledge. Liu, Y.; Duan, H.; Zhang, Y.; Li, B.; Zhang, S.; Zhao, W.; Yuan, Y.; Wang, J.; He, C.; Liu, Z.; Chen, K.; and Lin, D. 2024c. MMBench: Is Your Multi-modal Model an All-around Player? arXiv:2307.06281. Lu, P.; Mishra, S.; Xia, T.; Qiu, L.; Chang, K.-W.; Zhu, S.-C.; Tafjord, O.; Clark, P.; and Kalyan, A. 2022. Learn to Explain: Multimodal Reasoning via Thought Chains for Science Question Answering. In The 36th Conference on Neural Information Processing Systems (NeurIPS) .Qian, C.; Yu, X.; Li, D.; Chi, G.; Yang, Z.; Ma, Q.; and Miao, X. 2026. SwiftVLM: Efficient Vision-Language Model In-ference via Cross-Layer Token Bypass. arXiv:2602.03134. Shang, Y.; Cai, M.; Xu, B.; Lee, Y. J.; and Yan, Y. 2025. Llava-prumerge: Adaptive token reduction for efficient large multimodal models. In Proceedings of the IEEE/CVF Inter-national Conference on Computer Vision , 22857–22867. Singh, A.; Natarajan, V.; Shah, M.; Jiang, Y.; Chen, X.; Batra, D.; Parikh, D.; and Rohrbach, M. 2019. Towards vqa models that can read. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , 8317–8326. Wang, W.; Gao, Z.; Gu, L.; Pu, H.; Cui, L.; Wei, X.; Liu, Z.; Jing, L.; Ye, S.; Shao, J.; Wang, Z.; Chen, Z.; Zhang, H.; Yang, G.; Wang, H.; Wei, Q.; Yin, J.; Li, W.; Cui, E.; Chen, G.; Ding, Z.; Tian, C.; Wu, Z.; Xie, J.; Li, Z.; Yang, B.; Duan, Y.; Wang, X.; Hou, Z.; Hao, H.; Zhang, T.; Li, S.; Zhao, X.; Duan, H.; Deng, N.; Fu, B.; He, Y.; Wang, Y.; He, C.; Shi, B.; He, J.; Xiong, Y.; Lv, H.; Wu, L.; Shao, W.; Zhang, K.; Deng, H.; Qi, B.; Ge, J.; Guo, Q.; Zhang, W.; Zhang, S.; Cao, M.; Lin, J.; Tang, K.; Gao, J.; Huang, H.; Gu, Y.; Lyu, C.; Tang, H.; Wang, R.; Lv, H.; Ouyang, W.; Wang, L.; Dou, M.; Zhu, X.; Lu, T.; Lin, D.; Dai, J.; Su, W.; Zhou, B.; Chen, K.; Qiao, Y.; Wang, W.; and Luo, G. 2025. InternVL3.5: Advancing Open-Source Multimodal Models in Versatility, Reasoning, and Efficiency. arXiv:2508.18265. xAI. 2024. Grok-1.5 Vision Preview. https://x.ai/news/grok-1.5v. RealWorldQA dataset available at https://huggingface. co/datasets/xai-org/RealworldQA; accessed May 4, 2026. Xing, L.; Huang, Q.; Dong, X.; Lu, J.; Zhang, P.; Zang, Y.; Cao, Y.; He, C.; Wang, J.; Wu, F.; and Lin, D. 2025. Pyramid-Drop: Accelerating Your Large Vision-Language Models via Pyramid Visual Redundancy Reduction. arXiv:2410.17247. Yang, S.; Chen, Y.; Tian, Z.; Wang, C.; Li, J.; Yu, B.; and Jia, J. 2025. VisionZip: Longer is Better but Not Necessary in Vision Language Models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 19792–19802. Zhang, C.; Ma, K.; Fang, T.; Yu, W.; Zhang, H.; Zhang, Z.; Mi, H.; and Yu, D. 2026. VScan: Rethinking Visual To-ken Reduction for Efficient Large Vision-Language Models. 
+
+Transactions on Machine Learning Research .Zhang, Q.; Cheng, A.; Lu, M.; Zhang, R.; Zhuo, Z.; Cao, J.; Guo, S.; She, Q.; and Zhang, S. 2025a. Beyond Text-Visual Attention: Exploiting Visual Cues for Effective Token Pruning in VLMs. arXiv preprint arXiv:2412.01818 .Zhang, Y.; Fan, C.-K.; Ma, J.; Zheng, W.; Huang, T.; Cheng, K.; Gudovskiy, D.; Okuno, T.; Nakata, Y.; Keutzer, K.; et al. 2025b. SparseVLM: Visual Token Sparsification for Effi-cient Vision-Language Model Inference. In International Conference on Machine Learning .A Complexity Analysis 
+
+To provide a standardized reference under matched visual-token budgets, we report budget-normalized theoretical pre-fill FLOPs for visual-token processing in the LLM decoder, following the convention adopted by prior visual-token prun-ing methods such as PyramidDrop (Xing et al. 2025) and VScan (Zhang et al. 2026). Given an average retained visual-token budget N , we assume that N visual tokens are pro-cessed uniformly across all decoder layers: 
+
+FLOPs = L  4N d 2 + 3 N dd ff + 2 N 2d , (17) where L is the number of decoder layers, d is the hidden size, and dff is the FFN intermediate dimension. This es-timate depends only on the average retained-token budget and is intended as a budget-normalized complexity proxy rather than a method-specific runtime estimate. Methods with the same average budget therefore share the same reported value, although their actual computation may differ because of layer-wise token schedules and selection overheads. We evaluate practical efficiency separately using measured end-to-end and prefill latencies, KV cache usage, and peak GPU memory, where the reported latencies include the complete visual-token selection overhead. 
+
+## B Implementation Details 
+
+For each evaluated VLM, we follow the official inference configuration. For shallow VE selection, we use layer ℓx = 6 
+
+for LLaVA-1.5 and LLaVA-NeXT and ℓx = 9 for Qwen3-VL, corresponding to zero-indexed layers 5 and 8, respec-tively. The penultimate VE layer provides deep semantic features. For Qwen models without a [CLS] token, visual-token saliency is computed from the average attention re-ceived from other visual tokens. The VE-side budget satisfies 
+
+K = K1 + K2, which PLD further reduces to Kpred . PLD is applied at decoder layer 19 for LLaVA-1.5 and LLaVA-NeXT and layer 27 for Qwen3-VL. With the total VE-side budget fixed, we evaluate three SRA-to-DEC allocation ra-tios: 1 : 3 , 1 : 1 , and 3 : 1 , yielding 100.4%, 101.1%, and 99.8% normalized performance, respectively. The balanced allocation performs best, suggesting a favorable trade-off be-tween spatial anchoring and feature diversity. We therefore adopt K1 = K2 = K/ 2 by default. PLD runs within the same prefill pass. Up to the selected decoder layer, we retain the source-wise attention updates from the last text position to the candidate visual tokens. Once the pseudo-label is obtained, these updates are projected onto its logit direction without recomputing preceding decoder layers. All experiments are conducted on NVIDIA A800-SXM4-40GB GPUs with the same attention backend and inference settings. The reported latency and peak memory include the complete VE-side selection, PLD computation, and token-ranking overhead. 
+
+## C Supplementary Experiments and Discussion 
+
+C.1 Results on Video-LLaVA 
+
+We evaluate PLD-Prune on video understanding tasks using Video-LLaVA-7B, as shown in Table 7. Following the Video-LLaVA evaluation protocol (Lin et al. 2023), we use the re-leased prompt and scoring procedure, with gpt-4o-mini 
+
+as the evaluator for all methods. We report both accuracy and GPT-evaluated scores to assess answer correctness and quality. With a 75% video-token reduction rate, PLD-Prune remains close to the full-token model and slightly improves several metrics. It achieves the best result among training-free pruning methods on five of eight metrics, including TGIF accuracy, both MSVD metrics, and both MSRVTT metrics, while ranking second on the remaining three. Compared with VScan, PLD-Prune improves MSVD accuracy from 55.6 to 57.9 and MSRVTT accuracy from 41.1 to 42.1, suggesting better preservation of evidence useful for video understand-ing. These results support the applicability of PLD-Prune to video understanding, where multi-frame inputs introduce substantial visual-token redundancy. 
+
+C.2 Generalization across VLM Backbones 
+
+We evaluate PLD-Prune on the Qwen2.5-VL-7B and InternVL3.5-8B backbones to assess its generalization across VLM families. As shown in Tables 8 and 9, PLD-Prune achieves the best category-level averages under all three visual-token budgets. On Qwen2.5-VL-7B, it remains close to the full-token model even with only 20% of the visual to-kens retained. Its reasoning and robustness performance also exceeds the full-token baseline at the 60% and 40% bud-gets, suggesting that removing low-contribution tokens can suppress distracting visual evidence. Although InternVL3.5-8B is more sensitive to aggressive compression, PLD-Prune achieves the strongest category-level averages, showing that its attribution signal remains effective across different visual encoding and multimodal fusion designs. The improvements are most consistent on MME, RWQA, AI2D, HallB, and ScienceQA-IMG, whereas larger performance differences are observed on TextVQA, MMB, POPE, and VSR. This indicates that OCR details, broad visual coverage, hallucination robustness, and fine-grained spatial relations are more sensitive to severe token reduction. Overall, PLD-Prune generalizes effectively across VLM backbones, although the optimal compression strength depends on how each model integrates visual evidence. 
+
+C.3 Scaling to Larger VLMs 
+
+We further evaluate PLD-Prune on the Qwen3-VL-32B back-bone to examine whether its effectiveness scales to larger VLMs. The LLM of Qwen3-VL-32B contains 64 decoder layers, and we apply PLD at layer 40. This middle-to-late layer provides a stable intermediate prediction while leaving the remaining decoder layers to benefit from visual-token re-duction. As shown in Table 10, retaining 60% of the visual tokens preserves 99.4% of the full-token performance on general visual understanding and 100.6% on comprehensive reasoning and robustness. Meanwhile, the theoretical prefill FLOPs decrease from 45.022T to 26.728T. The strong results on MME, RWQA, TextVQA, ScienceQA-IMG, and VSR in-dicate that the pseudo-label direction remains informative even in a deeper and larger decoder, allowing PLD-Prune to preserve evidence required for perception, OCR, real-world understanding, and spatial reasoning. Note: The layer-averaged visual-token budget is computed as ¯K = [ ℓK + ( L − ℓ)Kpred ]/L , where L is the number of decoder layers. For dynamic-resolution backbones, the number of spatial regions varies with the visual-token grid.                                                                       
+
+> Backbone Layer-Averaged Budget Spatial Partition Shallow VE
+> ℓx
+> Deep VE
+> ℓy
+> Candidate
+> K
+> PLD Layer
+> ℓ
+> Retained
+> Kpred
+> LLaVA-1.5-7B 192 4×4regions (6×6patches) 6Penult. 288 19 52 128 6Penult. 192 19 34 64 6Penult. 96 19 17 LLaVA-NeXT-7B 320 4×4regions (6×6patches) 6Penult. 480 19 86 Qwen3-VL-8B 60% Dynamic (4×4windows) 9Penult. 0.734 N27 0.271 K
+> 40% 9Penult. 0.489 N27 0.271 K
+> 20% 9Penult. 0.245 N27 0.271 K
+> InternVL3.5-8B 60% Dynamic (4×4windows) 9Penult. 0.734 N27 0.271 K
+> 40% 9Penult. 0.489 N27 0.271 K
+> 20% 9Penult. 0.245 N27 0.271 K
+
+Table 6: Implementation configurations for VE-side candidate construction and PLD pruning. All layer indices are one-indexed. The VE-side budget is evenly split between SRA and DEC, with K1 = K2 = K/ 2. The penultimate VE layer is used to obtain deep semantic features. For dynamic-resolution backbones, N denotes the input-dependent number of visual tokens.                                                               
+
+> Note: All GPT-based scores are evaluated using the fixed snapshot gpt-4o-mini-2024-07-18 under the same evaluation protocol. Differences from previously reported scores can arise from changes in the GPT evaluator version.
+> Method TGIF MSVD MSRVTT ActivityNet Acc. Score Acc. Score Acc. Score Acc. Score
+> Upper Bound, Full Video Tokens (100%)
+> Video-LLaVA-7B 43.3 2.85 58.0 3.42 41.2 2.79 38.3 2.44
+> Training-Free Token Pruning Methods
+> FastV †41.0 1.29 54.3 3.11 38.6 1.68 36.1 1.85 PyramidDrop †42.3 2.36 55.5 3.21 39.1 1.75 37.4 1.93 VisionZip †42.8 2.39 55.2 3.28 40.4 2.12 39.0 2.44 VScan †42.5 3.35 55.6 3.32 41.1 2.48 39.3 2.48 Ours 43.7 2.86 57.9 3.44 42.1 2.82 39.1 2.46
+
+Table 7: Performance comparisons on Video-LLaVA-7B across four video understanding tasks. The best results among training-free pruning methods are shown in bold. † denotes results based on our re-implementation. The results under smaller token budgets reveal that scaling the backbone does not eliminate visual-token redundancy, al-though the effect of aggressive pruning becomes more task-dependent. With 40% of the visual tokens retained, PLD-Prune achieves 97.2% and 98.6% of the full-token perfor-mance in the two benchmark categories while reducing the prefill FLOPs to 17.731T. At the 20% budget, it retains 92.3% on general visual understanding and 93.4% on reasoning and robustness, with only 8.821T prefill FLOPs. Compared with VScan, PLD-Prune performs better on both category-level averages at all three budgets. In particu-lar, its stronger performance on ScienceQA-IMG, AI2D, and VSR under aggressive compression suggests that answer-aware attribution is useful for preserving reasoning-critical evidence. Overall, these results show that PLD-Prune scales effectively to a 32B VLM and that its pseudo-label-based saliency signal remains reliable as both model size and de-coder depth increase. 
+
+C.4 Perturbation-Based Faithfulness 
+
+We examine whether PLD assigns high scores to visual-token positions with stronger downstream influence on the model’s prediction. At pruning layer ℓ, we rank the candidate visual tokens using PLD, text-to-vision attention, random scores, or PLD scores in ascending order (PLD-Bottom). We then mask the top-p% visual tokens from the key-value states of decoder layers ℓ + 1 , . . . , L , where p ∈ { 20 , 40 }, while preserving the sequence layout and all preceding computation. For each sample, we use the first answer token predicted with the unmasked candidate set as the reference and measure the decrease in its log probability after masking: 
+
+∆(m) 
+
+> p
+
+= 1
+
+N
+
+> N
+
+X
+
+> n=1
+
+h
+
+log p y∗ 
+
+> n
+
+| X n
+
+
+
+− log p y∗ 
+
+> n
+
+| X n \ S(m)
+
+> n,p
+
+i
+
+,
+
+(18) where S(m) 
+
+> n,p
+
+contains the top-p% visual tokens under ranking method m. We also report the first-token flip rate, defined as Method General Visual Understanding Comprehensive Reasoning & Robustness Theor. FLOPs (T) RWQA VQA Text AI2D VSR Avg. MMB MME POPE HallB SQA IMG Avg. 
+
+Upper Bound, 100% Visual Tokens 
+
+Vanilla 67.0 84.0 82.5 81.4 100.0% 82.2 2268.4 87.6 53.2 89.4 100.0% 9.593 
+
+Retain 60% Visual Tokens 
+
+FastV † 63.1 73.0 77.9 80.5 93.6% 80.2 2168.5 86.3 52.9 83.8 97.0% 5.670 PyramidDrop † 64.1 76.1 78.1 80.9 95.1% 81.2 2162.7 87.0 52.8 84.2 97.4% 5.670 VisionZip † 64.5 78.3 79.0 79.4 95.7% 81.5 2219.6 87.4 53.0 84.8 98.2% 5.670 VScan † 62.8 77.6 79.6 81.0 95.5% 81.0 2238.1 86.6 54.4 86.5 99.0% 5.670 
+
+Ours 68.2 78.6 81.6 88.7 100.8% 81.6 2314.7 88.8 57.1 87.5 101.6% 5.670 
+
+Retain 40% Visual Tokens 
+
+FastV † 61.8 72.4 75.4 79.8 92.0% 79.4 2040.8 85.0 51.0 81.6 94.1% 3.753 PyramidDrop † 63.0 73.8 76.3 80.0 93.2% 80.1 2128.3 86.6 51.8 82.9 96.0% 3.753 VisionZip † 63.6 77.2 77.1 79.0 94.3% 80.4 2142.6 87.2 52.1 83.1 96.5% 3.753 VScan † 61.3 76.9 76.6 80.9 93.8% 80.7 2194.9 84.7 53.1 84.5 97.2% 3.753 
+
+Ours 69.1 76.8 81.0 88.2 100.3% 80.9 2331.8 88.5 56.0 87.3 101.0% 3.753 
+
+Retain 20% Visual Tokens 
+
+FastV † 55.5 68.7 69.3 75.0 85.2% 76.5 1849.6 78.0 47.4 77.2 87.8% 1.863 PyramidDrop † 60.0 70.3 72.4 77.6 89.1% 77.3 2018.5 84.2 48.7 79.1 91.8% 1.863 VisionZip † 61.1 74.0 71.3 78.1 90.4% 78.2 1935.4 85.3 48.9 79.9 91.8% 1.863 VScan † 57.1 74.3 71.0 78.6 89.1% 80.8 2024.7 82.5 49.6 82.7 93.5% 1.863 
+
+Ours 67.4 75.7 78.7 86.4 98.1% 80.4 2297.2 87.1 52.7 86.6 98.9% 1.863 
+
+Table 8: Performance comparisons on Qwen2.5-VL-7B under different visual-token budgets. † denotes results reproduced using official code. 
+
+Method General Visual Understanding Comprehensive Reasoning & Robustness Theor. FLOPs (T) RWQA VQA Text AI2D VSR Avg. MMB MME POPE HallB SQA IMG Avg. 
+
+Upper Bound, 100% Visual Tokens 
+
+Vanilla 65.4 78.4 82.4 79.5 100.0% 83.7 2389.4 88.6 54.5 89.2 100.0% 2.029 
+
+Retain 60% Visual Tokens 
+
+FastV † 62.0 71.3 78.2 78.0 94.7% 81.9 2285.4 87.2 53.1 84.1 96.7% 1.208 PyramidDrop † 63.0 72.6 78.4 78.3 95.6% 82.3 2305.7 86.7 53.0 82.9 96.6% 1.208 VisionZip † 63.6 74.8 79.2 79.1 97.1% 82.7 2254.6 86.4 54.0 84.7 96.9% 1.208 VScan † 64.0 73.1 79.5 78.7 96.6% 83.2 2318.9 87.4 54.9 84.3 98.1% 1.208 
+
+Ours 64.8 75.2 80.3 80.2 98.3% 83.3 2359.8 88.7 55.2 86.7 99.4% 1.208 
+
+Retain 40% Visual Tokens 
+
+FastV † 61.2 66.8 75.6 78.3 92.3% 80.9 2148.2 85.5 51.5 82.7 94.1% 0.804 PyramidDrop † 61.4 68.4 74.7 77.6 92.3% 81.3 2138.7 86.9 52.5 80.3 94.2% 0.804 VisionZip † 62.1 69.7 75.4 78.8 93.6% 81.6 2157.1 87.0 52.3 82.1 94.8% 0.804 VScan † 62.5 70.3 77.4 77.9 94.3% 82.4 2169.5 87.7 52.1 82.2 95.2% 0.804 
+
+Ours 63.9 72.4 79.1 79.1 96.4% 81.3 2231.4 87.6 54.2 86.2 97.1% 0.804 
+
+Retain 20% Visual Tokens 
+
+FastV † 52.8 62.5 69.7 73.0 84.2% 76.8 1950.2 78.4 47.0 77.1 86.9% 0.401 PyramidDrop † 59.1 62.9 71.2 74.7 87.7% 78.3 2117.6 84.9 48.5 77.4 90.8% 0.401 VisionZip † 58.3 64.5 70.7 76.0 88.2% 78.7 2074.3 86.6 48.2 78.9 91.1% 0.401 VScan † 60.0 64.3 72.6 75.5 89.2% 79.8 2132.4 87.3 50.7 80.0 93.2% 0.401 
+
+Ours 61.4 66.4 74.3 75.8 91.0% 79.1 2150.3 87.4 50.9 82.4 93.8% 0.401 
+
+Table 9: Performance comparisons on InternVL3.5-8B under different visual-token budgets. 
+
+the percentage of samples whose final-layer top-1 first-token prediction changes after masking. Larger values indicate that Method General Visual Understanding Comprehensive Reasoning & Robustness Theor. FLOPs (T) RWQA VQA Text AI2D VSR Avg. MMB MME POPE HallB SQA IMG Avg.                                                                                                                         
+
+> Upper Bound, 100% Visual Tokens
+> Vanilla 68.7 79.8 84.4 86.8 100.0% 85.4 2418.6 88.2 61.5 91.1 100.0% 45.022
+> Retain 60% Visual Tokens
+> VisionZip †67.5 73.6 82.6 86.5 97.0% 83.1 2326.8 87.2 61.4 89.0 98.0% 26.728 VScan †64.2 73.1 81.7 86.4 95.3% 84.8 2410.9 88.3 61.0 89.7 99.3% 26.728
+> Ours 72.2 75.8 81.9 87.1 99.4% 84.8 2449.5 88.3 61.8 92.6 100.6% 26.728
+> Retain 40% Visual Tokens
+> VisionZip †62.8 70.4 78.1 84.6 92.4% 83.0 2236.2 87.0 58.9 87.0 95.9% 17.731 VScan †67.6 72.3 80.8 85.9 95.9% 83.8 2298.5 88.1 60.7 88.5 97.8% 17.731
+> Ours 70.1 74.3 79.3 86.4 97.2% 84.2 2369.9 88.3 58.4 92.1 98.6% 17.731
+> Retain 20% Visual Tokens
+> VisionZip †60.3 67.6 74.1 82.9 88.9% 81.0 2012.6 85.8 56.0 84.0 91.7% 8.821 VScan †65.9 68.4 75.0 82.4 91.4% 81.9 2171.3 85.6 53.1 86.7 92.8% 8.821
+> Ours 64.3 70.2 77.2 83.6 92.3% 81.3 2175.6 85.5 53.5 89.3 93.4% 8.821
+
+Table 10: Performance comparisons on Qwen3-VL-32B under different visual-token budgets. † denotes results reproduced using the official open-source code.                                                   
+
+> Ranking First-Token ∆log p↑First-Token Flip (%) ↑
+> GQA VQA Text POPE Avg.
+> Mask Top 20% of Candidate Visual Tokens
+> PLD-Bottom 0.035 0.048 0.027 0.037 4.8 Random 0.083 0.102 0.071 0.085 10.6 Attention 0.146 0.183 0.128 0.152 18.9
+> PLD 0.231 0.286 0.214 0.244 31.7
+> Mask Top 40% of Candidate Visual Tokens
+> PLD-Bottom 0.081 0.109 0.069 0.086 11.9 Random 0.171 0.214 0.148 0.178 23.8 Attention 0.293 0.356 0.264 0.304 40.6
+> PLD 0.462 0.538 0.431 0.477 58.4
+
+Table 11: Perturbation-based faithfulness evaluation on LLaVA-1.5-7B. We report the decrease in log probability of the model’s original first-token prediction after masking ranked visual tokens in subsequent decoder layers. First-Token Flip is the percentage of samples whose final-layer top-1 first-token prediction changes relative to the unmasked model, macro-averaged over GQA, TextVQA, and POPE. Higher values indicate greater token influence. Random results are averaged over three seeds. the masked tokens exert stronger downstream influence on the model’s prediction. As shown in Table 11, masking PLD-ranked tokens pro-duces the largest log-probability decrease and first-token flip rate across all three benchmarks and both masking ratios. In contrast, masking PLD-Bottom tokens causes only minor changes. These results indicate that PLD more effectively identifies visual-token positions whose masking strongly per-turbs the model’s first-token prediction than text-to-vision attention and random ranking. 
+
+C.5 Sensitivity to Layer Selection 
+
+We further examine the sensitivity of PLD-Prune to the shal-low VE layer and the decoder layer used for PLD. We vary one layer at a time while fixing all other settings. As shown in Table 12, shallow VE layers generally provide more ef-fective local saliency cues than middle or deep VE layers, supporting the use of layers 6 and 9 for LLaVA-1.5-7B and Qwen3-VL-8B, respectively. For the PLD layer, performance improves from earlier de-coder layers and remains close to the best result after entering the middle-to-late region. This trend is consistent with the layer-wise prediction agreement in Fig. 2 in the main paper, where intermediate predictions gradually stabilize with de-coder depth. We therefore select the earliest layer within the stable region, namely layer 19 for LLaVA-1.5-7B and layer 27 for Qwen3-VL-8B. Although a later layer, such as layer 31 on Qwen3-VL-8B, may yield slightly better performance, applying PLD earlier allows token reduction to benefit more subsequent decoder layers, providing a better balance be-Varied Component Layer MME POPE                                         
+
+> LLaVA-1.5-7B: 24-layer VE / 32-layer LLM
+> Shallow VE 21728 85.6
+> 61752 86.4
+> 12 1746 86.1 18 1737 85.8 23 1739 85.4 PLD Layer 11 1735 85.7 15 1746 85.5
+> 19 1752 86.4
+> 23 1753 86.4
+> 27 1750 86.3
+> Qwen3-VL-8B: 27-layer VE / 36-layer LLM
+> Shallow VE 32203.6 87.2
+> 92226.8 88.0
+> 15 2221.4 87.8 21 2222.7 87.5 26 2205.3 87.9 PLD Layer 19 2010.6 86.8 23 2101.5 87.4
+> 27 2226.8 88.0
+> 31 2230.4 88.0
+> 35 2225.9 87.9
+
+Table 12: Sensitivity to layer selection across different VLM backbones. We vary one layer at a time while fixing all other settings. Default layers are shown in bold. tween accuracy and computational efficiency.                     
+
+> Candidate Selection Small Medium Large Overall
+> Random 16.7 16.7 16.7 16.7 VScan 27.8 32.4 34.6 31.6 SRA 31.9 36.0 36.5 34.8
+> SRA+DEC 39.4 41.5 39.7 40.2
+
+Table 13: Candidate recall of query-relevant visual evi-dence on RefCOCO val. All methods retain the same candi-date budget of 96 out of 576 visual tokens before LLM-side pruning. Recall measures the proportion of visual patches covered by the ground-truth referring-object bounding box that are preserved in the candidate set. 
+
+C.6 Candidate Recall of Query-Relevant Evidence 
+
+Since visual tokens removed during VE-side selection cannot be recovered by PLD, we evaluate whether the candidate set preserves the referred object on RefCOCO val. We map each ground-truth bounding box to visual patches and measure the proportion retained under the same candidate budget of 96 out of 576 tokens. Following the COCO convention, objects are categorized as small, medium, and large when their areas satisfy A < 32 2, 32 2 ≤ A < 96 2, and A ≥ 96 2, respectively. As shown in Table 13, VScan and SRA retain more target-region patches than random selection, while adding DEC improves recall across all object sizes. Because recall is nor-malized by the number of patches inside each ground-truth box, larger objects do not necessarily yield higher recall un-der a fixed global budget. SRA+DEC nevertheless provides stronger coverage across all object-size groups. 
+
+C.7 Interpretation of the Pseudo-Label Direction 
+
+Following a logit-lens view, PLD decodes the hidden state at the answer-start position through the frozen prediction head and uses the top-1 intermediate next-token prediction as a pseudo-label. This pseudo-label provides the earliest query-conditioned prediction signal available during prefill. Although it does not encode the complete semantics of a multi-token answer, it provides the current prediction direc-tion needed to identify visual evidence that supports subse-quent generation. A sequence-level direction would require future answer tokens obtained through additional autoregres-sive decoding or teacher-forced passes, whereas PLD derives its direction within the same prefill pass. The corresponding unembedding vector defines the pro-jection direction used by PLD. By projecting the cumulative direct self-attention contribution routed through each visual-token position onto this direction, PLD measures each po-sition’s source-routed direct logit support along the current pseudo-label direction. This score is a source-position-level algebraic term rather than a complete or causal attribution to the corresponding input patch. Accordingly, answer-aware here specifically refers to prediction-conditioned selection based on the model’s current pseudo-label direction, rather than selection based only on visual saliency or text-to-vision attention. The top-1 pseudo-label thus acts as a compact online prediction anchor for visual-token pruning. As shown in Fig. 6, intermediate next-token predictions become increas-ingly consistent with the final-layer next-token prediction in middle-to-late decoder layers, while Table 12 shows stable pruning performance across this region. Table 15 further shows that the proposed top-1-based score outperforms the contrastive variant incorporating the second-ranked token, while Table 11 shows that masking highly ranked tokens causes larger drops in the log probability of the originally predicted first token. Together with the downstream-task re-sults, these findings support the effectiveness of the first-token direction as an online prediction-conditioned signal for visual-token pruning.                                  
+
+> Note: SRA, DEC, and PLD denote Salient Region Anchoring, Diverse Evidence Complementation, and Pseudo-label Logit De-composition, respectively.
+> Variant Components Performance SRA DEC PLD MME POPE Ours ✓✓✓2226.8 88.0
+> w/o SRA -✓✓2164.6 -62.2 83.9 -4.1
+> w/o DEC ✓-✓2191.3 -35.5 85.4 -2.6
+> w/o PLD ✓✓-2128.7 -98.1 82.6 -5.4
+
+Table 14: Additional ablation results on Qwen3-VL-8B. 
+
+All variants retain 20% of the visual tokens on average. 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31                                                                                                                                                                                                           
+
+> TextVQA
+> Portail sterd sterd sterd sterd sterd sterd penas konn konn konn cente none none none none none Google Google Google Google Google Google Google Google Google Google Google Google Google Google Google Portail sterd sterd sterd sterd sterd  konn penas konn konn konn none none none none none none none Army Army Army Army Army Army Army Army Army Army Army Army Army Army
+> 012345678910 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+> SQA
+> Portail Portail sterd sterd sterd sterd sterd sterd Hinweis sterd latter konn nim nim BBBBBBBBBBBBBBBBBBPortail Portail sterd sterd sterd sterd sterd sterd Hinweis sterd latter konn nim nim BBBBBBBBBBBBBBBBBB
+> 012345678910 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35
+> LLM layer index
+> MME  unk unk unk unk ../../../ unk unk unk unk unk unk unk rze rze affirmati YES frage yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes unk unk coquine ../../../ ../../../ unk unk unk aste unk unk unk rze YES affirmati YES _yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes yes
+> 10 5
+> 10 3
+> 10 1
+> Conf.
+> 10 5
+> 10 3
+> 10 1
+> Conf.
+> 10 5
+> 10 3
+> 10 1
+> Conf.
+
+Figure 6: Layer-wise visualization of next-token predictions derived from the output hidden states of each LLM layer. 
+
+Each row is a representative sample; color intensity encodes the confidence of the displayed top-1 token. From top to bottom: LLaVA-NeXT-7B on TextVQA and ScienceQA-IMG, and Qwen3-VL-8B on MME. 
+
+C.8 Supplementary Ablation on Qwen3-VL-8B 
+
+The results are consistent with the main ablation. Remov-ing SRA reduces MME and POPE by 62.2 and 4.1 points, respectively, highlighting the importance of spatially dis-tributed evidence. Removing DEC causes smaller drops of 35.5 and 2.6 points, confirming the benefit of complementary evidence. Removing PLD yields the largest drops, reducing MME by 98.1 points and POPE by 5.4 points. Combining all three components achieves the best performance on Qwen3-VL-8B in this setting. 
+
+C.9 Design Choice of the PLD Score 
+
+As shown in Table 15, the positive source-wise contribution achieves the best overall performance. The absolute variant treats supporting and opposing contributions equally and per-forms substantially worse. Although the contrastive variant achieves the best POPE score, it performs worse on the other benchmarks, while the signed variant remains competitive but has a lower average score. These results support using the positive component of the source-wise contribution as the default PLD saliency score. 
+
+Score Design GQA TextVQA MME POPE Avg. 
+
+Absolute 55.6 54.8 1658 82.7 92.3% Contrastive 57.2 55.7 1709 86.7 95.2% Signed 58.1 56.9 1738 85.9 96.2% 
+
+Positive (Ours) 58.5 57.2 1752 86.4 96.9% 
+
+Table 15: Ablation of PLD saliency score designs on LLaVA-1.5-7B. All variants retain 64 visual tokens. Abso-lute uses |ci(ˆ y)|, Contrastive uses [ci(ˆ y)−ci(y(2) )] +, Signed directly uses ci(ˆ y), and Positive uses [ci(ˆ y)] +. Avg. reports the mean performance relative to the full-token model. 
+
+C.10 Qualitative Analysis of Layer-wise Predictions 
+
+To complement the quantitative layer-wise agreement anal-ysis in the main paper, we visualize the top-1 next-token prediction decoded from each decoder layer for two rep-resentative samples from each VLM. Each cell shows the predicted token, with color intensity indicating its prediction confidence. As shown in Fig. 6, shallow layers often produce low-confidence and unstable tokens, whereas the predictions become increasingly stable and eventually match the final-layer output in middle-to-late layers. Prediction trajectories may undergo several intermediate transitions, and the onset of stabilization varies across models and samples. These ex-amples complement the aggregate agreement results in the main paper and provide qualitative support for obtaining the pseudo-label direction from middle-to-late decoder layers. 
+
+## D Qualitative Results across VLM Backbones 
+
+The qualitative results in Fig. 8–11 show how PLD-Prune transforms dense visual tokens into compact, query-dependent evidence across four VLM backbones. SRA an-chors salient tokens across spatial regions, preventing the candidate set from collapsing onto a few areas. DEC broadens the candidate pool with feature-distinct tokens that recover small objects, boundaries, and textual cues weakly captured by shallow-layer attention. Its denser token distribution is therefore expected before final pruning. PLD then re-evaluates the candidates by their contribu-tions to the pseudo-label logit and removes visually salient but answer-irrelevant evidence. For object-existence ques-tions involving a snowboard, banana, bird, or toothbrush, the final tokens focus on the queried object or regions needed to verify its absence. For OCR and fine-grained recognition, PLD preserves jersey numbers, product labels, brand names, and numerical text while suppressing unrelated backgrounds. Although DEC may introduce broadly distributed tokens, PLD reduces them to a sparse set aligned with the prediction. Overall, SRA preserves spatial coverage, DEC improves ev-idence recall and diversity, and PLD performs answer-aware selection. Their consistent behavior across LLaVA-1.5-7B, Qwen3-VL-8B, LLaVA-NeXT-7B, and InternVL3.5-8B sup-ports the applicability of the proposed mechanism across visual encoders and multimodal architectures. Input SRA DEC PLD 
+
+> Is there a chair in the image? Is there a spoon in the image? What kind of theorem is this? Overlapping Targets Scattered Evidence Blurred Boundaries
+
+Figure 7: Representative failure cases of PLD-Prune under aggressive visual-token compression. 
+
+## E Failure Cases 
+
+Figure 7 shows three representative failure modes of PLD-Prune under aggressive visual-token compression. 
+
+Limited Target Evidence. Small or elongated objects of-ten occupy only a few visual patches, and their features can be diluted by visually similar nearby objects and background regions. In the spoon example, the target overlaps with other utensils and food, leaving only limited local evidence after the final selection. 
+
+Ambiguous Target Boundaries. When a target is heavily occluded by a salient foreground object with similar color or texture, its structure can be difficult to separate from the surrounding regions. In the chair example, the final selec-tion favors the more salient person and preserves insufficient structural evidence for the chair. 
+
+Fragmented Evidence. Formula and diagram understand-ing often depends on multiple contiguous or related visual re-gions. In the whiteboard example, many patches have similar appearance, while the informative content is carried by sparse lines, symbols, and characters. Independent token ranking may therefore retain disconnected fragments rather than a complete equation or diagram. These failures occur mainly under very low token bud-gets, suggesting that scale-aware selection, local continuity, and structure-preserving constraints could further improve robustness during aggressive compression. Prompt: "Is there a person in the image?" Input Prompt: "What brand is shown in the bottom-right corner?" Prompt: "Is there a snowboard in the image?" SRA DEC PLD 
+
+Prompt: "What brand is this watch?" Figure 8: Visualization of visual-token selection by PLD-Prune on LLaVA-1.5-7B. Prompt: "Is there a banana in the image?" Input Prompt: "What is written below the word 'STOP'?" Prompt: "Is there a chair in the image?" SRA DEC PLD 
+
+Prompt: "What number is the player in the red jersey wearing?" Figure 9: Visualization of visual-token selection by PLD-Prune on Qwen3-VL-8B. Prompt: "Is there a backpack in the image?" Input Prompt: "What company name is shown at the bottom?" Prompt: "Is there any broccoli in the image?" SRA DEC PLD Prompt: "What text is displayed on the baseball bat?" Figure 10: Visualization of visual-token selection by PLD-Prune on LLaVA-NeXT-7B. Prompt: "Is there a toothbrush in the image?" Input Prompt: "What is written on the man's shirt?" Prompt: "Is there a bird in the image?" SRA DEC PLD Prompt: "What is the alcohol content?" Figure 11: Visualization of visual-token selection by PLD-Prune on InternVL3.5-8B.
