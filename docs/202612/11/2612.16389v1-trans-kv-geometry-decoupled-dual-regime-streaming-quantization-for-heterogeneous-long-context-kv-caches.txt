@@ -1,0 +1,898 @@
+Title: Trans-KV: Geometry-Decoupled Dual-Regime Streaming Quantization for Heterogeneous Long-Context KV Caches
+
+URL Source: https://arxiv.org/pdf/2612.16389v1
+
+Published Time: Fri, 11 Dec 2026 02:28:34 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# TRANS -KV: Geometry-Decoupled Dual-Regime Streaming Quantization for Heterogeneous Long-Context KV Caches 
+
+Qifei Wu     
+
+> Independent Researcher Email: hawk.wu4@gmail.com Code: github.com/cluster1900/trans-kv
+
+Abstract A model that compresses a document’s key–value (KV) cache before users ask questions must preserve passages whose relevance is still unknown. In a fixed-width comparison on Gemma-4, rotating keys and values raises attention error on a dense model with separate projections and lowers it on a sparse mixture-of-experts (MoE) model with shared projections. We introduce TRANS -KV, a streaming quantizer that retains every global cache position. Blockwise key–value alignment selects the candidate representations, and observed prefix queries guide bit allocation across key channels and value positions without external calibration. At a nominal 384 bytes per token per KV head, T RANS -KV reduces geometric-mean full-context attention-output normalized mean-squared error (NMSE) by 64 .8% on the dense model and 81 .2% on the sparse model relative to a two-bit KIVI-style baseline. For inputs up to 16 ,384 tokens, the 448 -byte configuration meets a prespecified 0.02 non-inferiority margin against bfloat16 (BF16) on scores pooled across six task groups, using the mean paired difference on the dense model and the 10% trimmed mean on the sparse model. At 128 K tokens, the two configurations use 19 .6% –27 .6% of BF16 logical KV storage; the unfused decoder is slower than BF16 on single requests. 
+
+Keywords KV-Cache Quantization, Key–Value Collinearity, Temporal Axis Asymmetry, Rate–Distortion Allocation, Mixture-of-Experts, Walsh–Hadamard Transform, Finite-Sample Inference 
+
+1 Introduction 
+
+A document question-answering system can reuse a single key–value (KV) cache across multiple questions. Once the document is encoded, each query reads earlier keys to locate relevant positions and combines their values to form the attention output. As the document grows, the memory required by global attention layers grows linearly with context length [1]. Compressing this history during prefill lowers the memory footprint for every subsequent question, yet requires committing to a compressed representation before knowing which passage a user will ask about. Existing methods address this problem at different levels. SnapKV retains positions selected from attention near the end of a prompt [2], whereas RefreshKV revisits the full input during generation to update that working set [3]. Quantization retains every position instead: KIVI groups keys by channel and values by token at fixed bit widths [1], and RotateKV applies outlier-aware rotations to reduce low-bit quantization error [4]. When a cache must remain compressed across future questions, basis selection and bit allocation interact. Rotating a block alters which key channels can be quantized coarsely, while prefix attention provides only partial information about which value positions later queries will retrieve. We study this interaction on two Gemma-4 models [5]: the dense E4B model, whose global layers use separate key and value projections, and the sparse mixture-of-experts (MoE) model 26B-A4B, whose global layers share them. Holding bit widths fixed at two-bit keys and three-bit values with identical group sizes, applying a shared Walsh–Hadamard rotation raises attention-output error by 8.1% on E4B and reduces it to 1/2.21 of its unrotated level on 26B-A4B (Figure 1). A second empirical pattern governs bit allocation: across 936 dense-model blocks, prefix and held-out queries yield closely correlated estimates of log energy across key channels (median Pearson correlation 0.82 ), whereas attention weights across value positions shift substantially on some blocks, including five with negative rank correlation. 1arXiv:2612.16389v1 [cs.LG] 10 Dec 2026 Trans-KV (Ours) Uniform Reference (KIVI-2/3) Uniform K2V3 ( g=64 )Hadamard K2V3 (Uncond. Rotation) Token-Mixed 4/2-bit AttnSum-Mixed       
+
+> 320 384 448 480 544 10 −3
+> 10 −2
+> 2.84 ×lower vs. KIVI-2 At 384 : Rot. hurts K2V3 ( +8 .1% )
+
+Nominal KV Budget (B/tok/head) Attention Output NMSE  ↓ (log)            
+
+> (a) Dense Untied-KV Regime (ckv <0.50 ,N=144 )
+> 320 384 448 480 544 10 −3
+> 10 −2
+> 5.33 ×lower vs. KIVI-2 At 384 : Rot. cuts K2V3 ( 2.21 ×)
+
+Nominal KV Budget (B/tok/head) Attention Output NMSE  ↓ (log)      
+
+> (b) Sparse MoE Tied-KV Regime (ckv ≥0.50 ,N=144 )
+
+Figure 1: The same rotation changes attention error in opposite directions on the two models. Each point is the geometric mean of full-context attention-output NMSE over 144 held-out contexts per model. We quantize one 256 -token block and score 128 unseen query positions per consumer layer. At 384 bytes per token per KV head, rotating the uniform two-bit keys and three-bit values raises error by 8.1% on the dense model and lowers it to 1/2.21 of its original value on MoE. T RANS -KV has lower error than either fixed-width control on both models. TRANS -KV uses both observations to quantize one historical block at a time. It measures per-channel key–value collinearity—capturing blockwise key–value alignment—to select between raw and rotated candidate representations. On low-alignment blocks, weakly queried key channels can be quantized to one bit so that saved bits upgrade higher-sensitivity channels; for values, prefix-derived importance weights are shrunk toward the block mean. Each candidate is scored on observed prefix queries and orthogonal probes, and the representation with the lowest reconstructed attention-output error within the byte ceiling is retained. The procedure keeps all global positions and requires no external calibration corpus. Our main empirical findings are as follows: • The fixed-width rotation control motivates choosing the quantization basis per block. In a 30 -layer MoE replay at a nominal 384 bytes per token per KV head, T RANS -KV reduces active-layer router-weight L1
+
+drift by 30 .4% relative to KIVI-2 across 86 development contexts. • Across 144 held-out contexts per model at the 384 -byte budget, KIVI-2 incurs 2.84 × and 5.33 × the geometric-mean attention-output NMSE of T RANS -KV on E4B and 26B-A4B, respectively. At 448 
+
+bytes, prespecified tests confirm task-score non-inferiority to BF16 across 960 dense-model and 840 MoE contexts up to 16 ,384 tokens, using the raw mean and pooled 10% trimmed mean of paired differences. • Single-GPU benchmarks at 128 K tokens measure a 3.62 ×–5.10 × reduction in logical KV storage relative to BF16 across the 384 - and 448 -byte configurations, alongside measured per-token decode latency. 
+
+2 Related Work 
+
+Selecting history for future queries. StreamingLLM, H2O, and SnapKV restrict which historical posi-tions a query can attend to [2, 6, 7]. KVzip and KVzap score the prompt for reuse across questions, while Attention Matching represents a set of positions with a smaller weighted set [8–10]. RefreshKV updates its working set during generation by revisiting the full input [3], and PiKV studies cache management in MoE inference [11]. Because our setting keeps a single compressed prefix available for subsequent questions 2without re-reading the prompt, Section 5.4 compares slot selection and quantization at matched GPU cache budgets. 
+
+Choosing the quantization basis. KIVI quantizes keys per channel and values per token [1]. KVQuant, Coupled Quantization, and NOVA-KV adapt the quantization grid, codebook, or transform to activation statistics [12–14]. QuaRot and SpinQuant apply orthogonal transforms to disperse outliers, and RotateKV combines channel reordering with grouped adaptive rotations [4, 15, 16]. PolarQuant uses polar coordinates, QJL uses a sign sketch for inner products, and the inner-product variant of TurboQuant sketches the residual after vector quantization [17–19]. Our rotation control changes only the coordinate basis of a uniform two-bit-key, three-bit-value quantizer while holding group size and byte budget fixed (Figure 1). 
+
+Choosing where to spend bits. MiKV and ZipCache allocate precision by token importance [20, 21], while GEAR stores sparse and low-rank corrections to quantization residuals [22]. KVTuner searches for key and value precisions by layer, and RateQuant uses calibrated rate–distortion curves to allocate precision across heads [23, 24]. Within each global KV head, T RANS -KV adjusts the precision of 512 key channels and 256 value positions per block online; Table 1 summarizes the controls that isolate each design choice. On the MoE model, we track routing-weight drift alongside expert-set flips to separate these two downstream effects of quantization [25]. Table 1: Controls for attention reconstruction. Each control runs in the same evaluation harness. Budgets are nominal bytes per token per KV head.           
+
+> Control Budget Design choice examined KIVI-2 384 Fixed two-bit keys and values, with groups of 32. Uniform / Hadamard K2V3 384 Same bit widths and group size of 64, with or without a fixed rotation. Token-Mixed 4/2-bit 448, 480 A trained scorer allocates precision by token. AttnSum-Mixed 480, 544 Cumulative attention selects high-precision tokens.
+
+3 Problem Formulation and Geometric Analysis 
+
+Three properties guide the quantizer design. Moment matching bounds the support needed to represent a block in low dimension (Section 3.1). A first-order analysis identifies how key and value errors affect the attention output (Section 3.2). Router margins give a sufficient condition for preserving expert selection in the MoE model (Section 3.3). 
+
+3.1 Streaming Cache Formulation and Global Slot-Retention Bound 
+
+Scalars are italic ( N, d, T ), column vectors bold lowercase ( q, k, v, a), and matrices bold uppercase (K, V, Q, W, R). Consider an autoregressive Transformer of context length T that interleaves local sliding-window layers and global full-attention layers. Local layers have window length Wloc and head dimension dloc ; because their O(Wloc dloc ) byte footprint is independent of T (< 1% of the Dense and 
+
+7.3% of the MoE logical KV cache at 128 K), they remain in exact BF16. Each global KV-owning layer— shared by one or more consumer layers under cross-layer KV sharing (Appendix Table A1)—retains 
+
+Ssink = 32 initial attention sinks and a warm first-in, first-out (FIFO) queue (Kwarm , Vwarm ) holding at least Wrec = 96 recent tokens in BF16, while quantizing older global history in contiguous blocks 
+
+K, V ∈ RN ×d (N = 256 , d = 512 ; row t: (k⊤ 
+
+> t
+
+, v⊤ 
+
+> t
+
+), Key channel j: K:,j ). For global history H, unseen future query Q, target Y , and pre-query compressed state M = C(H),log-loss excess Bayes risk obeys the conditional Information Bottleneck identity [26]: 
+
+R∗(M ) − R∗(H) = I(Y ; H | M, Q ). (1) 3The excess is positive whenever histories sharing the same compressed state and query induce different answer distributions with positive probability. Tchakaloff’s quadrature theorem [27] gives a constructive upper bound on the support size needed for exact moment matching (proof in Appendix A): 
+
+Theorem 3.1 (Positive-Mass Joint-Moment Quadrature Bound) . Let an N -token block with positive masses mi > 0 (M0 =∑︁ Ni=1 mi) have partition function Z(q) = ∑︁ Ni=1 mies(q,ki), output o(q) = 
+
+Z(q)−1∑︁ Ni=1 mies(q,ki)vi, effective Key dimension r (s(q, ki) = b(q)+ t(q)⊤xi, xi ∈ Rr, |t(q)⊤xi| ≤ δ), and effective Value dimension a (vi = v0 + Uy i, yi ∈ Ra, ∥vi − v0∥2 ≤ R). Then there exists a quadra-ture estimator (ˆ︁ Z, ˆ︁ o) supported on at most D = min {N, (a + 1) (︁ r+pp)︁ } positive-mass slots chosen from 
+
+{(ki, vi)}Ni=1 that integrates every polynomial of degree at most p in x and its products with each coordinate of y exactly. Its partition function and output satisfy | log ˆ︁ Z(q) − log Z(q)| ≤ log(1 + ρp) and ∥ˆ︁ o(q) −
+
+o(q)∥2 ≤ min(2 R, 2Rρ p) with ρp = 2 e2δδp+1 /(p + 1)! , without depth-dependent error growth across recursive merge trees. 
+
+For r = a = 1 and p = 2 , six slots suffice. When N = 256 and the effective dimensions reach the ambient dimensions r = a = 512 , (a + 1) (︁ r+pp)︁ > N for any p ≥ 1, so the support bound reduces to 
+
+D = N . Thus the theorem guarantees compression on low-dimensional blocks while leaving the full block size in ambient dimension; Section 5.4 evaluates the empirical effect of slot removal on retrieval. 
+
+3.2 Softmax Perturbation and Cross-Query Temporal Axis Asymmetry 
+
+For a scaled query q ∈ Rd with block logits zt = q⊤kt, weights a = softmax( z), and block output 
+
+o =∑︁ Nt=1 atvt, first-order Taylor expansion under quantization residuals (δK, δ V) gives: 
+
+δo(1) =
+
+> N
+
+∑︂ 
+
+> t=1
+
+at δvt +
+
+> N
+
+∑︂ 
+
+> t=1
+
+at(vt − o) q⊤δkt. (2) With unperturbed external context partition function Zctx (q), output octx (q), block partition Zblk (q) = ∑︁  
+
+> Nt=1
+
+ezt , and block mass αblk (q) = Zblk (q)/[Zctx (q) + Zblk (q)] , differentiating ofull = (1 − αblk )octx +
+
+αblk o bridges block-local and full-context perturbations: 
+
+δo(1) full = αblk (q) δo(1) + αblk (q)(︁ 1 − αblk (q))︁(︁ o − octx (q))︁ 
+
+> N
+
+∑︂ 
+
+> t=1
+
+at q⊤δkt. (3) Both intra-block error δo(1) and inter-block log-partition shift δ log Z(1) blk =∑︁ Nt=1 atq⊤δkt couple to δk t,j 
+
+through qj δk t,j , so Eq[q2 
+
+> j
+
+] governs full-context key sensitivity without requiring Zctx (q) at eviction time. Under zero-mean uncorrelated residuals ( ΣK,t = Cov( δkt), ΣV,t = Cov( δvt), ht = a2 
+
+> t
+
+∥vt − o∥22): 
+
+Eq,δ K,δ V[︂ ∥δo(1) ∥22]︂ =
+
+> N
+
+∑︂ 
+
+> t=1
+
+Eq[a2 
+
+> t
+
+] tr( ΣV,t ) + 
+
+> N
+
+∑︂ 
+
+> t=1
+
+Eq[︂ ht q⊤ΣK,t q]︂ . (4) Although γtj = Eq[htq2 
+
+> j
+
+] and Eq[q2 
+
+> j
+
+]Eq[ht] differ by a median relative L1 gap of 0.2687 across 936 
+
+blocks, marginal (Eq[q2 
+
+> j
+
+], Eq[a2 
+
+> t
+
+]) weighting matches full γtj weighting within 0.7% in whole-attention normalized mean-squared error (NMSE; Appendix Table A2). Here, Eq[q2 
+
+> j
+
+] reflects fixed head projections and Proportional Rotary Position Embedding ( p-RoPE ) frequencies and therefore persists across unseen queries, whereas πt = Eq[a2 
+
+> t
+
+] shifts with future entity focus and can invert in rank. Under g-element min–max quantization (lo , scale) with range ∆ = hi − lo and scale = ∆ /(2 b − 1) —where group extrema incur zero error and the interior factor g−2 
+
+> g
+
+= 62 64 cancels across Unif[lo , hi] MSE g−2 
+
+> g
+> ∆2
+> 12(2 b−1) 2
+
+—the ratio of marginal MSE reductions from 1→2 bits versus 3→4 bits is: (︁ 
+
+21 − 1)︁ −2 −(︁ 22 − 1)︁ −2
+
+(2 3 − 1) −2 − (2 4 − 1) −2 = 1 − 19149 − 1225 
+
+= 8/9176 /11025 = 1225 22 ≈ 55 .68 , (5) showing why quantizing persistently low-energy untied Key channels to 1 bit frees substantial bit budget while Value tokens benefit from mean shrinkage and a 2-bit floor. 43.3 Projection Collinearity and Sparse MoE Router Margin Sensitivity 
+
+For an orthogonal signed Walsh–Hadamard matrix R0 ∈ Rd×d (R0R⊤ 
+
+> 0
+
+= Id), rotating (KR 0, VR 0,
+
+QR 0) preserves exact inner products. In tied global projections ( WK = WV ), K and V share aligned high-kurtosis channel spikes whose quantization residuals propagate into downstream sparse MoE routers: 
+
+Proposition 3.2 (Sparse MoE Router Top-k Invariance and Renormalized Weight L1 Bound) . Across ME
+
+experts, let ˜h(h) = d−1/2model γrouter ⊙ RMSNorm( h) denote the pre-normalized router input, r = Wgate ˜h ∈
+
+RME the full-precision logits sorted as r(1) ≥ · · · ≥ r(k) ≥ r(k+1) ≥ · · · ≥ r(ME ) with Top-k set Sk and boundary margin gap k = r(k) − r(k+1) ≥ 0, and ∆r = Wgate δ ˜h the perturbation under KV quantization. With max row ℓ2 norm ∥ · ∥ 2,∞ and max absolute row-sum norm ∥ · ∥ ∞, Hölder and Cauchy–Schwarz duality give 
+
+∥∆r∥∞ ≤ min (︂ ∥Wgate ∥2,∞∥δ ˜h∥2, ∥Wgate ∥∞∥δ ˜h∥∞)︂ . (6) 
+
+Whenever 2∥∆r∥∞ < gap k, the Top-k expert set is strictly invariant ( ˆ︁ Sk = Sk) and renormalized router-scaled weights wSk = κSk ⊙ softmax( rSk ) satisfy ∥ˆ︁ w − w∥1 ≤ ∥ κSk ∥∞∥∆rSk ∥∞. Conversely, 
+
+2∥∆r∥∞ ≥ gap k is necessary for an expert swap, while whether a swap occurs depends on the relative perturbations of the competing boundary logits. 
+
+To measure blockwise key–value alignment directly from live activations with 0 B of stored scalar overhead, we define per-channel K–V collinearity :
+
+ckv (K, V) = 1
+
+d
+
+> d
+
+∑︂ 
+
+> j=1
+
+⃓⃓⃓∑︁  
+
+> Nt=1
+
+Kt,j Vt,j ⃓⃓⃓√︃(︂∑︁  
+
+> Nt=1
+
+K2
+
+> t,j
+
+)︂(︂∑︁ Nt=1 V 2
+
+> t,j
+
+)︂ + ε, ε = 10 −12 . (7) Across 1,696 global blocks ( N ∈ { 64 , 128 , 192 , 256 }), untied Dense blocks span ckv ∈ [0 .093 , 0.299] 
+
+(mean 0.1901 , std 0.0261 ) whereas tied MoE blocks span ckv ∈ [0 .766 , 0.816] (remaining below 1.0 due to Key p-RoPE and separate head normalizations), leaving a separation margin wider than 0.46 around 
+
+ckv = 0 .50 .
+
+4 Method: The T RANS -KV Streaming Quantizer 
+
+TRANS -KV retains every global position and quantizes older blocks as they exit the recent window (Section 4.1). Per-channel K–V collinearity ckv selects a family of candidate representations (Section 4.2). An on-device allocator distributes bits within each candidate, and causal prefix queries together with orthogonal probes score its reconstructed attention output (Section 4.3). 
+
+4.1 Streaming Lifecycle and Delayed Causal Eviction 
+
+Figure 2 and Algorithm 1 detail the streaming lifecycle of T RANS -KV. Delaying eviction until |Kwarm | ≥ 
+
+Wrec + N = 352 pops the oldest N = 256 rows only after at least 96 subsequent tokens have produced post-block queries across all consumer layers. This yields strictly causal fitting queries Qfit with zero future lookahead and allows the transient query ring Qring to be freed to 0 B once prefill finishes. 
+
+4.2 Strict Byte Ceiling and Principled Dual-Regime Candidate Schedule 
+
+Keys are grouped along tokens ( gk = 64 ) and Values along channels ( gv = 64 ), storing 4 B of BF16 
+
+(lo , scale) metadata per group plus two 20 -byte axis headers ( 40 B, or 0.15625 bytes per token per KV head, denoted B/tok/head). Nominal budgets op ∈ { 320 , 384 , 448 , 480 } B/tok/head, corresponding to 
+
+(¯bK , ¯bV ) ∈ { (2 , 2) , (2 .5, 2.5) , (3 , 3) , (3 , 3.5) }, enforce the per-block byte ceiling: 
+
+Bmax (op) = 40 + 4 Ngk
+
+d + 4 N dgv
+
++ round (︃ N d (¯bK + ¯bV )8)︃ , (8) 5Retained in Exact BF16                                         
+
+> Local Sliding-Window Layers Global Sinks ( 32 ) + Recent ( 96 )
+> Evicted Block (|Warm |≥ 352 )
+> K,V∈R256 ×512 , Causal Qfit
+> Online Gate ckv (0B Scalar)
+> Untied Regime (ckv <0.50 )Raw {1,2,3,4}-bit Key Channels Mean-Shrunk {2,3,4}-bit Values
+> Tied Regime (ckv ≥0.50 )Orthogonal KR 0,VR 0vs. Raw Shrunk {2,3,4}-bit Router Guard
+> PAV Hull & Selection
+> O(Ulog U)Discrete R–D Prefix + Qiso Output MSE
+> Bytes( ˆK,ˆV)≤Bmax
+> Coalesced GPU Cache
+> 20 B Headers + 2-bit Map Free Qring at Prefill End
+> 0 B Persistent CPU RAM
+
+Figure 2: Compressing a history block before the next question. Local windows, the first 32 global positions, and at least 96 recent positions remain in BF16. Once the recent window contains 352 positions, the oldest 256 can be encoded using prefix queries already observed after that block. Key–value alignment selects the candidate set. Reconstruction error on prefix queries and orthogonal probes selects the stored representation. 
+
+Algorithm 1: TRANS -KV Zero-Calibration Dual-Regime Streaming Quantization & Coalesced Decode (Ssink =32 , W rec =96 , N =256 , d =512 , group sizes gk =gv =64 ; local sliding-window layers bypass in exact BF16) 
+
+State per global owner: BF16 sinks (Ksink , Vsink ), BF16 warm FIFO (Kwarm , Vwarm ), cold packed list Ch, transient causal query ring Qring (0 B after prefill), shared device Walsh–Hadamard R0 ∈ Rd×d (seed=0 , 1 MiB). 
+
+1. Online Update & Delayed Causal Eviction (on chunk or decode step appending (Knew , Vnew ) and consumer queries Qnew ): (a) Fill (Ksink , Vsink ) up to Ssink =32 ; append remaining (Knew , Vnew ) to (Kwarm , Vwarm ) (starting at index twarm _start )and queries Qnew at token positions p > t warm _start to Qring .(b) While |Kwarm | ≥ Wrec + N = 352 : pop oldest N =256 rows (K, V) ∈ RN ×d ending at tend (≥ 96 causal queries observed at p > t end ). For each KV head h ∈ { 1, . . . , H kv }:(i) Query Extraction: Gather up to 64 causal positions p > t end per consumer from Qring , expand under grouped-query attention (GQA; Qfull , Mraw =|Qfull |), stride by max(1 , ⌊Mraw /256 ⌋) to Qfit ∈ RM ×d (M =256 on full interior horizons), scale Miso =32 rows of R0 by ∥Qfit ∥F /√M → Qiso , and compute exact BF16 targets o(Qfit ), o(Qiso ).(ii) Collinearity Gate ( 0 B scalar): Compute ckv (K, V) (Eq. (7)); select Untied ( ckv < 0.50 ) or Tied ( ckv ≥ 0.50 )candidate pool at ceiling Bmax (op) (Eq. (8)). (iii) Live PAV Allocation & Selection: Evaluate per-unit BF16 squared errors Eu(b) across b ∈ { 1, 2, 3, 4} on raw/rotated axes, weight drops by shrunk (E[q2 
+
+> j
+
+], E[a2 
+
+> t
+
+]) , iron via O(U log U ) pool-adjacent-violators (PAV) regression + GPU argsort 
+
+(Prop. 4.1), certify Bytes( ˆK, ˆV) ≤ Bmax (op) , and pack ( ˆK∗, ˆV∗) = arg min Lproxy (Eq. (9)) into Ch. Prune Qring to 
+
+p > t end .
+
+2. Context Finalization (End of Prefill): Free Qring ← ∅ (0 B persistent query state) and coalesce {C h}Hkv  
+
+> h=1
+
+→ C coal into contiguous 3D bit-plane tensors with shared 20 B axis headers and ⌈Hkv Nblk /8⌉-byte rotation bitmap ( Nblk cold blocks/head). 
+
+3. Autoregressive Decode: Attend over [Ksink ∥ Unpack( Ccoal ) ∥ Kwarm ] (and Values); if generation reaches |Kwarm | ≥ 352 ,Step 1(b) evicts seamlessly on device ( 0 B of persistent host KV state). 
+
+for instance 98 ,344 B ( 384 .15625 B/tok/head) at op = 384 . Variable-bit candidates pre-deduct packed 
+
+2-bit width maps ( 128 B for Keys, 64 B for Values) inside Eq. (8), and coalescing Nblk cold blocks per head adds a ⌈Hkv Nblk /8⌉-byte rotation bitmap ( < 0.001% of KV storage). Mean-shrunk weights ˜︁ 
+
+w(w, λ ) = (1 − λ)w + λ ¯w1 ( ¯w = 1
+
+U∑︁ Uu=1 wu) and the prefix loss weight wf ∈ [0 , 1] (Eq. (9)) follow three monotone rules across tiers: 1. Axis Stationarity Ordering ( λK ≤ λV ): Stationary Key query energies ( Qfull ) receive lighter shrinkage than rank-shifting Value weights ( Qfit ). 2. 1-Bit Boundary Exposure in Untied Regime ( ckv < 0.50 ): Mixed-precision Keys use raw coordinates over {1, 2, 3, 4} bits, anchored against raw and rotated uniform fallbacks. At 320 B/tok/head (net < 2.0
+
+bits after map deduction, requiring 1-bit Value slots), shrinkage rises to (λK , λ V ) = (0 .50 , 0.85) on rotated {1, 2, 3, 4}-bit Values. At 384 B/tok/head, λK = 0 preserves measured key-channel sensitivities, paired with wf = 0 .50 probe regularization and λV ∈ { 0.50 , 0.75 } over {2, 3, 4}-bit Values (plus a 3-bit 6uniform anchor and one probe-screened {1, 2, 3, 4}-bit Value candidate). At 448 and 480 B/tok/head, 
+
+(λK , λ V , w f ) = (0 .30 , 0.75 , 0.70) pairs with raw and rotated {2, 3, 4}-bit Values (plus {2, 3, 4}-bit Keys at 448 B/tok/head). 3. Basis Symmetry in Tied Regime ( ckv ≥ 0.50 ): Kurtosis equalization under R0 permits λK = λV =0.30 and wf = 0 .70 across raw, Value-rotated, and jointly rotated (KR 0, VR 0) {2, 3, 4}-bit bases at 
+
+≥ 384 B/tok/head ( λV =0 .50 at 320 B/tok/head), anchored by uniform (2 , 2) , (2 , 3) , (3 , 3) baselines at 
+
+320 –448 B/tok/head. 
+
+4.3 Online O(U log U ) PAV Concave-Hull Allocation and Amortized Complexity 
+
+Proposition 4.1 (Exactness and Envelope Gap of O(U log U ) PAV Bit Allocation) . For unit u ∈ { 1, . . . , U }
+
+(U =d for Keys, U =N for Values), integer levels {b0, . . . , b 0 + K} (K ≤ 3), weighted BF16 errors 
+
+fu(k) = wuEu(b0 + k), integer bit-sum budget Bbit ∈ [U b 0, U (b0 + K)] , and global integer optimum 
+
+F ∗
+
+> int
+
+(Bbit ) := min ∑︁ u(b0+ku)≤Bbit ∑︁ Uu=1 fu(ku), let ˜gu, 1 ≥ · · · ≥ ˜gu,K be the PAV isotonic regression of raw drops gu,k = fu(k−1) − fu(k) and ˜Fu(k) = fu(0) −∑︁ kj=1 ˜gu,j the lower convex envelope of fu.Selecting the min( Bbit − U b 0, |{ (u, k ) : ˜ gu,k > 0}| ) largest positive ˜gu,k with ties ordered by unit and then by increasing bit level yields increments ˆku ∈ { 0, . . . , K } in O(U log U ) time and achieves exact global integer optimality ∑︁ u fu(ˆku) = F ∗
+
+> int
+
+(Bbit ) when all unit curves are discrete-convex or when the allocation ends on hull vertices for every unit. For non-convex curves, PAV splits at most one pooled segment of span 
+
+≤ 3 bits: 0 ≤∑︁ u fu(ˆku) − F ∗
+
+> int
+
+(Bbit ) ≤ max u,k (fu(k) − ˜Fu(k)) .
+
+In the dense-model diagnostic, 479 ,227 of 479 ,232 measured single-channel key error curves exhibited diminishing marginal gains; whereas that count inspects individual curves, the exact-optimality condition in Proposition 4.1 applies jointly across all units in an allocation. Byte-certified candidates are scored in post-softmax output space via 
+
+Lproxy ( ˆK, ˆV) = wf MSE(ˆ o(Qfit ), o(Qfit )) + (1 − wf ) MSE(ˆ o(Qiso ), o(Qiso )) . (9) At N =256 , d=512 , and M +Miso =288 , exact targets ( 151 .0 MFLOPs), trial quantization with branchless PAV and argsort (< 16 MFLOPs), cached-key candidate products ( 75 .5 MFLOPs per unique ˆK or 
+
+( ˆK, ˆV) pair), and fast Walsh–Hadamard butterflies ( N d log 2 d = 1 .18 MFLOPs) total 0.92 –1.38 GFLOPs per evicted head-block at 384 B/tok/head. Summed across all global owner-heads ( 8 Dense, 10 MoE), amortized allocation requires 28 .8 MFLOPs/tok on Dense and 53 .9 MFLOPs/tok on MoE— 0.24% and 
+
+0.40% of estimated 128 K prefill FLOPs ( 12 .1 and 13 .5 GFLOPs/tok)—using ≤ 19 .5–24 .0 MiB of transient workspace that drops to 0 B after prefill. 
+
+5 Experiments 
+
+We measure attention reconstruction at matched nominal budgets (Section 5.2) and test downstream generation quality (Section 5.3). Controlled ablations and a separate MoE replay examine sensitivity to bit allocation and changes in expert selection (Section 5.4). Single-request serving runs measure storage and latency at 64 K and 128 K tokens (Section 5.5). 
+
+5.1 Experimental Setup, Baselines, and Finite-Sample Protocol 
+
+Models, Benchmarks, and Baselines. We evaluate google/gemma-4-E4B-it (Dense, single NVIDIA A100-SXM4-40GB ) and google/gemma-4-26B-A4B-it (128 -expert Top-8 MoE, single 
+
+A100-SXM4-80GB ) [5] in native bfloat16 under deterministic greedy decoding. The block protocol ad-mits 1,600 –16 ,384 context tokens, and the end-to-end protocol admits 1,200 –16 ,384 . Baselines include our uniform KIVI-style two- and four-bit controls (KIVI-2/KIVI-4) ( g=32 ) [1], Uniform K2V2/K2V3/K3V3 (g=64 ), unconditional rotated Hadamard K2V3 ( g=64 ), 4-fold cross-validation (CV) trained 3-feature 7Token-Mixed 4/2-bit, AttnSum-Mixed ( 480 /544 B/tok/head), and pre-query eviction/merging methods (KVzip [8], ridge-fitted KVzap [9], Attention Matching [10]; Appendix Table A1). Benchmarks cover six equally weighted strata from LongBench [28], QuALITY [29], and RULER [30]: Code Completion, Document QA, Multi-Hop QA, Summarization, Synthetic Variable Tracking, and Synthetic Retrieval. 
+
+Split Isolation and Distribution-Free Finite-Sample Testing (Family-Wise Error Rate FWER ≤
+
+0.0125 ). All parameters, sample sizes, and margins were frozen prior to held-out runs, retiring 1,826 
+
+prior contexts via exact-text, sentence/paragraph hash, and 40 -word-strided 80 -word shingle filtering (Appendix Table A3). The evaluation comprises (i) 144 held-out block sources per architecture ( 2,880 paired comparisons); (ii) 960 Dense and 840 paired MoE held-out end-to-end sources across 7 methods ( 12 ,600 
+
+CUDA runs); (iii) 936 Dense blocks, 86 MoE router contexts ( 140 ,010 gating sites), and 54 multi-length sources ( 8K– 64 K) for development diagnostics; and (iv) 20 single-GPU 64 K/128 K serving runs. A post-hoc stride-1 audit ( 60 /70 = 85 .7% of unaligned ≥ 80 -word pairs were standard Apache/MIT/GPL license headers in LongBench code-completion ( LCC ), with 0 dev/scorer overlaps) re-verified all endpoints on 138 
+
+block and 828 /738 end-to-end sources. At one-sided α = 0 .0125 (98 .75% bounds; proofs in Appendix A), bounded means invert a 12 -point betting e-value [31], MoE pooled 10% trimmed means integrate a Hoeffding-dominated Beta quantile envelope [32, Theorem 4], excess severe drops ( ∆Task ≤ − 0.50 ) invert the exact Chernoff–Kullback–Leibler (KL) bound [33], and 6-step fixed-sequence gatekeeping [34, 35] bounds FWER ≤ 0.0125 .
+
+5.2 Block-Level Rate–Distortion Comparisons 
+
+Measuring bounded pairwise relative gain G = ( eref − eTK )/(eref + eTK ) ∈ [−1, 1] on full-context attention NMSE e across all four budget tiers on the 144 -context held-out split (Table 2), T RANS -KV rejects all 20 /20 null hypotheses ( 1,440 /1,440 MoE source wins; 1,433 /1,440 Dense wins; 2,873 /2,880 = 99 .76% overall). At 384 B/tok/head, Trans-KV-384 lowers geometric-mean full-context attention NMSE by 2.84 × on Dense and 5.33 × on MoE relative to equal-budget KIVI-2 ( g=32 ), exceeding the prespecified aggregate targets of 1.5× and 2.0×, with positive mean gain across all six task strata. At 
+
+448 and 480 B/tok/head, T RANS -KV reduces error relative to trained Token-Mixed 4/2-bit by 
+
+2.40 ×–2.45 × on Dense and 4.47 ×–4.54 × on MoE, and at 480 B/tok/head it outperforms the higher-budget 
+
+544 B/tok/head AttnSum-Mixed baseline by 2.28 × and 4.69 ×.Table 2: Held-out block-level full-context attention reconstruction across 144 paired contexts per model ( 256 -token single-block perturbation, 128 unseen queries/consumer layer; nominal budget in B/tok/head). LB denotes one-sided 98 .75% lower bound on G, and W/L denotes source-level wins/losses. All 20 /20 comparisons reject H0 at one-sided α = 0 .0125 , winning 2,873 /2,880 (99 .76% ) pairs.                                                                                                           
+
+> Tier Baseline Quantizer Dense ( Gemma-4-E4B-it ,N=144 )MoE ( Gemma-4-26B-A4B-it ,N=144 )
+> Mean G98.75% LB NMSE Ratio (W/L) Mean G98.75% LB NMSE Ratio (W/L) 320 Uniform K2V2 ( g=64 )+0 .0872 +0.0518 1.19 ×(144/0) +0 .3675 +0.3224 2.17 ×(144/0) 384 KIVI-2 ( g=32 )+0 .4747 +0.4248 2.84 ×(144/0) +0 .6799 +0.6248 5.33 ×(144/0) 384 Uniform K2V3 ( g=64 )+0 .2447 +0.2010 1.65 ×(140/4) +0 .6159 +0.5622 4.28 ×(144/0) 384 Hadamard K2V3 ( g=64 )+0 .2805 +0.2356 1.79 ×(142/2) +0 .3159 +0.2704 1.93 ×(144/0) 448 Uniform K3V3 ( g=64 )+0 .2215 +0.1802 1.57 ×(144/0) +0 .4255 +0.3786 2.49 ×(144/0) 448 Token-Mixed 4/2-bit (448) +0 .4169 +0.3695 2.45 ×(144/0) +0 .6323 +0.5790 4.47 ×(144/0) 480 Uniform K3V3 ( gk/g v=64 /32 )+0 .2962 +0.2532 1.85 ×(144/0) +0 .4836 +0.4352 2.88 ×(144/0) 480 Token-Mixed 4/2-bit (480) +0 .4072 +0.3593 2.40 ×(144/0) +0 .6362 +0.5828 4.54 ×(144/0) 480 AttnSum-Mixed (480) +0 .4351 +0.3831 2.60 ×(144/0) +0 .6914 +0.6360 5.57 ×(144/0) 480 AttnSum-Mixed (544) +0 .3830 +0.3323 2.28 ×(143/1) +0 .6439 +0.5898 4.69 ×(144/0)
+
+85.3 End-to-End Generation Quality and Confirmation 
+
+All 6/6 pre-registered primary endpoints pass consecutively at one-sided FWER α = 0 .0125 , and post-hoc unaligned ≥ 80 -word deduplication confirms identical decisions across all six steps (Figure 3a, Tables 3 and 4; per-stratum breakdown in Appendix Table A4): • Greedy Sequence Agreement and Task Non-Inferiority: At 384 B/tok/head, Trans-KV-384 raises exact greedy token-ID sequence agreement over KIVI-2 by +4 .77 pp on Dense ( 122 wins, 785 ties, 
+
+53 losses; lower bound (LB) +0 .007831 > 0) and +7 .64 pp on MoE (LB +0 .032949 > 0), and improves over Uniform K2V3 by +4 .17 pp on Dense (LB +0 .004887 ) and +7 .74 pp on MoE (LB +0 .033438 ). At 448 B/tok/head, Trans-KV-448 improves MoE sequence agreement over 
+
+Token-Mixed 4/2-bit by +4 .55 pp (LB +0 .001976 > 0; task +0 .0104 ) and confirms task non-inferiority relative to Full BF16 on both the Dense raw mean ( ∆ = −0.0006 , LB −0.013486 >
+
+−0.02 ; Dense pooled and Bonferroni trimmed LBs −0.000745 and −0.006172 ; Common Words Extrac-tion, RULER-CWE , first-query Q1 LB −0.013540 ) and the MoE pooled 10% trimmed mean (trimmed 
+
++0 .000203 , LB −0.001322 > −0.02 ; untrimmed raw MoE LB −0.014062 > −0.02 ). Evaluated sep-arately across the six strata ( n = 140 per stratum at α/ 6 = 0 .00208 ), the conservative Bonferroni order-statistic union bound is −0.022095 . Both configurations remain within 0.0017 of BF16 in macro task score, while stepping from 384 to 448 B/tok/head lowers gold-answer negative log-likelihood (NLL), block NMSE, and router L1 drift, and halves severe MoE score drops from six to three. • Tail Stability and Gold NLL Fidelity: On MoE, Trans-KV-448 incurs 3 severe drops across 840 
+
+contexts (all single-line code alternatives and zero retrieval drops), compared with 6 drops for 4-bit KIVI-4 at 640 B/tok/head ( 1 shared; net −3/840 , conservative excess rate 2/840 with Chernoff–KL upper bound (UB) +0 .011257 < +0 .03 ), 14 for KIVI-2, and 15 for Uniform K2V3. On Dense ∆NLL, 
+
+Trans-KV-384 lowers KIVI-2 degradation by 72 .8% (+0 .0991 → +0 .0269 ), and Trans-KV-448 
+
+(+0 .0041 ) improves slightly on 4-bit KIVI-4 ( +0 .0054 ) while using 30% fewer block bytes. On MoE, KIVI-2’s negative mean ∆NLL ( −0.0164 , median 0.0000 ) arises from 2-bit noise smoothing sharp wrong-token peaks while losing 6.16 pp on multi-step variable tracking ( 0.4848 → 0.4232 ), where 
+
+Trans-KV-384 reaches 0.4857 .               
+
+> −0.02 00.02 0.04
+> MoE Exc. Drops (UB <+.03 )
+> MoE Trim. NI (LB >−.02 )
+> Dense Raw NI (LB >−.02 )
+> Dense Agr. (LB >0)NI Margin −0.02
+> Cap +0 .03
+> Estimate & One-Sided 98 .75% Finite-Sample Bound
+> Frozen Bound ( 960 /840 )Unaligned-Dedup Bound Point Estimate Trans-KV-Only Rate
+> (a) End-to-End Primary Bounds & Deduplication Check
+> Full Mix 576 Mix 448 KVzip KVzap AM
+> 00.25 0.50.75 1
+> Compression / Eviction Method 64K Blind NIAH Accuracy  ↑
+> Dense ( Gemma-4-E4B-it )Sparse MoE ( Gemma-4-26B-A4B-it )
+> (b) Controlled 64K Blind Retrieval Boundary
+
+Figure 3: Generation-quality tests and a blind retrieval diagnostic. (a) Points show estimates and bars show 98 .75% one-sided bounds on the frozen ( 960 Dense, 840 MoE) and deduplicated ( 828 , 738 ) context sets. The top three rows use lower bounds. The bottom row gives the upper bound for severe drops unique to T RANS -KV ( 2/840 , open circle). (b) On four questions from two 64 K contexts per model, the slot-preserving 4/2-bit prototypes answered all four correctly. The tested eviction and merging configurations answered zero or one. 9Table 3: Pre-registered 6-step fixed-sequence confirmation, unaligned ≥ 80 -word deduplication sensitivity check, and co-reported architectural contrasts (one-sided FWER α = 0 .0125 , 98 .75% 
+
+bounds; IUT: intersection–union test; NR: conservative non-rejection).                                                                                    
+
+> Step Arch. Endpoint ( Nfrozen →Ndedup )Criterion Frozen Bound Dedup Bound Status
+> 1Dense 10-pair block NMSE gain IUT ( min LB,
+> 144 →138 )
+> >0.0000 +0.051792 +0.050211 CONFIRMED
+> 2MoE 10-pair block NMSE gain IUT ( min LB,
+> 144 →138 )
+> >0.0000 +0.270409 +0.265634 CONFIRMED
+> 3Dense Trans-KV-384 vs. KIVI-2 sequence agreement ( 960 →828 )
+> >0.0000 +0.007831 +0.006329 CONFIRMED
+> 4Dense Trans-KV-448 vs. Full BF16 raw task score (960 →828 )
+> >−0.0200 −0.013486 −0.015579 CONFIRMED
+> 5MoE Trans-KV-448 vs. Full BF16 10% pooled trim ( 840 →738 )
+> >−0.0200 −0.001322 −0.001170 CONFIRMED
+> 6MoE Trans-KV-448 vs. KIVI-4 excess severe drops ( 840 →738 )
+> <+0 .0300 +0.011257 +0.012805 CONFIRMED
+> Co-rep. MoE Trans-KV-384 vs. KIVI-2 sequence agreement ( 840 )
+> >0.0000 +0 .032949 —PASS Co-rep. MoE Trans-KV-448 vs. Full BF16 raw task score (840 )
+> >−0.0200 −0.014062 —PASS Co-rep. Dense Trans-KV-448 vs. KIVI-4 excess severe drops ( 960 )
+> <+0 .0300 +0 .013622 —PASS Co-rep. MoE 6-stratum Bonferroni trimmed union (140 /stratum, α/ 6)
+> >−0.0200 −0.022095 —Conserv. NR
+
+Table 4: End-to-end held-out performance across all 7 methods (Dense N =960 , MoE N =840 ; 12 ,600 
+
+CUDA runs; budget in B/tok/head). Paired differences vs. Full BF16 computed before rounding (un-rounded MoE ∆Task for Trans-KV-384 is −7 × 10 −6). Best compressed values in bold , second-best underlined. 
+
+Method Tier Dense ( N =960 ) MoE ( N =840 )
+
+Task ↑ ∆Task ↑ Drops ↓ ∆NLL ↓ Task ↑ ∆Task ↑ Drops ↓ ∆NLL ↓
+
+Full BF16 2048 0.5350 0.0000 0 0.0000 0.6004 0.0000 0 0.0000 
+
+KIVI-2 ( g=32 ) 384 0.5324 −0.0026 6 +0 .0991 0.5859 −0.0145 14 −0.0164 
+
+Uniform K2V3 ( g=64 ) 384 0.5325 −0.0025 9 +0 .0521 0.5812 −0.0192 15 −0.0029 
+
+Trans-KV-384 (Ours) 384 0.5367 +0.0017 4 +0 .0269 0.6003 0.0000 6 −0.0019 
+
+Token-Mixed 4/2-bit 448 0.5366 +0 .0017 5 +0 .0082 0.5894 −0.0110 10 +0 .0165 
+
+Trans-KV-448 (Ours) 448 0.5343 −0.0006 4 +0.0041 0.5998 −0.0006 3 −0.0113 
+
+KIVI-4 ( g=32 , 4-bit) 640 0.5358 +0 .0008 0 +0 .0054 0.5958 −0.0046 6 +0 .0020 
+
+5.4 Mechanistic and Ablation Studies: Slot Retention, Sensitivity, and MoE Routing 
+
+Slot Retention and Axis Sensitivity Ablations. Quantizing O(1) local sliding-window layers degrades multi-hop QA and 32 K retrieval by 0.083 –0.125 , while recursive Post-RoPE slot merging at 32 K ( 4.27:1 
+
+merge ratio) lowers macro scores by 0.4301 on Dense and 0.4466 on MoE and uses 192 .1–260 .1 MiB of CPU RAM. Under blind 64 K RULER Needle-in-a-Haystack (NIAH) retrieval at matched GPU KV budgets (∼253 MiB Dense, ∼492 MiB MoE; Figure 3b), the KVzip control answers one of four questions per model correctly, whereas the ridge-fitted KVzap proxy and the Attention Matching control answer none; the slot-preserving 4/2-bit prototypes ( Mix-576 and Mix-448 at 576 and 448 B/tok/head) answer all four with zero host-side KV state. Across 936 Dense blocks, prefix versus unseen-query log E[q2 
+
+> j
+
+] reaches median Pearson correlation 0.8185 ([+0 .5142 , +0 .9556] , positive on every block), whereas Value E[a2 
+
+> t
+
+]
+
+reaches median Spearman 0.7594 (max +0 .9756 ) and falls to −0.1778 across 5 rank-inverted blocks. On 10 0 2 4 6       
+
+> Oracle Future (diag.) Joint Jacobian γtj
+> Causal (E[q2
+> j],E[a2
+> t])
+> Strict 384 B (w/ map)
+> Unweighted ( wu≡1)Hadamard K2V3 KIVI-2 ( g=32 )
+> 1.03 1.90 1.91 1.96 3.34 3.55 5.55
+
+Whole-Context Attention Output NMSE ( ×10 −3) ↓
+
+(a) 760-Block Sensitivity & Basis Ablation ( N =64 , 384 B)        
+
+> Raw +ckv /H +320S +V-Flr Held-out
+> −0.200.20.40.6
+> Progressive Design Stage (Disjoint 144 /arch Splits) 98.75% One-Sided Gain LB  ↑
+> MoE 384 Dense 384 Dense 448 Dense 320
+
+(b) 98.75% Lower Bounds Across Disjoint Splits 
+
+Figure 4: Sensitivity weighting and candidate selection. (a) On 760 dense-model development blocks, removing query and attention weights raises whole-context NMSE from 0.00191 to 0.00334 at the same bit widths. Diagonal and joint-Jacobian weighting yield errors within 0.7% of each other. (b) Successive configurations were evaluated on different splits of 144 contexts per model. The last two groups use the same frozen operator on separate splits. 
+
+760 development blocks (Figure 4a, Appendix Table A2), removing sensitivity weights inflates whole-context NMSE by +75 .1% (0.001908 → 0.003340 ), disallowing 1-bit Key channels raises Attention KL (0.03021 vs. 0.02686 ), and adding the Value 2-bit floor, 75% shrinkage, and Qiso probes raises the Dense 
+
+448 B/tok/head gain LB from −0.0029 to +0 .1802 across disjoint splits (Figure 4b). 
+
+Rotation Reversal and 30-Layer MoE Router Attribution. Holding gk=gv=64 and (2 , 3) -bit widths fixed at 384 B/tok/head, Walsh–Hadamard rotation reduces tied MoE NMSE by 2.21 × (0.007133 →
+
+0.003224 , 144 /144 wins, with Trans-KV-384 reaching 0.001666 , a further 1.93 × reduction), yet in-creases untied Dense NMSE by +8 .1% (0.006093 → 0.006589 , 117 /144 losses, whereas Trans-KV-384 reaches 0.003682 , 1.79 × lower than rotated K2V3). Across all 30 MoE layers (Figure 5, Table 5), pre-global local layers ( L0–L4) exhibit exact 0.0000 flips. Because native gap 8 has median 3/64 (10 th percentile 0.0000 exact BF16 ties), the expert-set flip rate in the narrowest margin quartile (Q1 < 1/64 ) is 
+
+4.61 ×–5.54 × that in the widest quartile (Q4 ≥ 3/32 ). Across active layers ( L5–L29 ), Trans-KV-384 
+
+lowers router logit root-mean-square error (RMSE) from 0.0842 to 0.0588 (0.0476 at 448 B/tok/head), cuts early/late ( L5–L14 /L15 –L29 ) set flips from 35 .03% /56 .38% to 23 .30% /44 .03% , and reduces effective Top-8 weight L1 drift by 30 .40% (0.1896 → 0.1320 ) relative to KIVI-2 ( 26 .51% lower at 448 B/tok/head relative to Token-Mixed). Table 5: 30-layer sparse MoE router attribution ( 86 development contexts, 4,667 teacher-forced suffix tokens; budget in B/tok/head). Local layers L0–L4 exhibit exact 0.0000 flips. Best sub-4-bit metrics in 
+
+bold , second-best underlined.                                                   
+
+> Method (Nominal Tier) L0–L4Flip L5–L29 Set Flip ↓L5–L29 Weight L1↓30-L Top-1 Flip ↓30-L Jaccard ↑Q1/Q4 Ratio Any-Layer Swap KIVI-2 ( g=32 , 384) 0.0000 0.4784 0.1896 0.1077 0.8784 3.20 ×0.9976
+> Token-Mixed 4/2-bit (448) 0.0000 0.3939 0.1469 0.0832 0.9041 4.04 ×0.9916
+> Trans-KV-384 (384) 0.0000 0.3574 0.1320 0.0736 0.9137 4.61 ×0.9851
+> Trans-KV-448 (448) 0.0000 0.3062 0.1079 0.0618 0.9286 5.54 ×0.9771
+> KIVI-4 ( g=32 , 640 Ref.) 0.0000 0.2626 0.0873 0.0491 0.9409 6.63 ×0.9607
+
+11 0 5 11 17 23 29 00.10.20.3
+
+> Local
+> L0–L4
+> (0.000 )
+
+Transformer Layer Index ( L0–L29 )Router Weight  L1 Drift  ↓   
+
+> KIVI-2 Token-Mixed Trans-KV-384 Trans-KV-448 KIVI-4 Ref.
+
+(a) Per-Layer Effective Top-8 Router L1 Drift   
+
+> Q1
+> <1/64
+> Q2
+> 1/64 –3/64
+> Q3
+> 3/64 –3/32
+> Q4
+> ≥3/32
+> 00.20.40.6
+
+Full-Precision Top-8 Logit Margin Quartile Expert-Set Flip Rate  ↓  
+
+> KIVI-2 Trans-KV-384 Trans-KV-448 KIVI-4 Ref.
+
+(b) Expert-Set Flip Rate by Margin Quartile 
+
+Figure 5: MoE routing on 86 development contexts ( 4,667 teacher-forced tokens, 140 ,010 gating sites). 
+
+(a) The first five layers reproduce full-precision routing. At 384 bytes per token per KV head, active-layer (L5–L29 ) Top-8 weight L1 drift falls from 0.1896 with KIVI-2 to 0.1320 with T RANS -KV. (b) For the two T RANS -KV configurations, expert-set flips are 4.61 –5.54 times as frequent in the narrowest boundary-margin quartile as in the widest. 
+
+5.5 Long-Context 64K–128K Serving, Concurrency, and Bandwidth Roofline 
+
+At 128 K tokens (including exact BF16 local windows), Trans-KV-384 and Trans-KV-448 compress logical KV memory by 5.10 × and 4.40 × on Dense ( 2,168 .68 → 425 .55 /492 .59 MB) and by 4.05 ×
+
+and 3.62 × on MoE ( 2,894 .19 → 715 .29 /799 .09 MB). Coalesced rotation bitmaps add 384 B on Dense and 6,144 B on MoE over KIVI-2 ( < 0.001% ), with zero persistent host KV bytes. All 20 serving runs completed, and every compressed configuration used less peak GPU memory than its corresponding BF16 run (Table 6).    
+
+> Dense E4B
+> (19 .16 GB Pool)
+> MoE 26B
+> (18 .45 GB Pool)
+> 020 40
+> 8617 11 38 23 45 25
+
+Measured Model & Remaining Single-GPU KV Pool Estimated 128K Sessions   
+
+> Full BF16 Global FP8
+> Trans-KV-448 Trans-KV-384
+
+(a) Estimated 128K Session Capacity     
+
+> 20% 40% 60% 80% 100%
+> 0.511.52
+> FP8 Parity ( 1.0×)
+
+Effective Read Bandwidth Relative to FP8 Relative Single-Pass KV Read Time  ↓ Dense Trans-KV-384 ( 38 .9% break-even) MoE Trans-KV-384 ( 46 .1% break-even) 
+
+(b) KV Read Time vs. Relative Bandwidth 
+
+Figure 6: Estimated 128 K session capacity and modeled KV-read bandwidth. (a) Dividing the remaining memory pool by measured bytes per session gives capacity estimates for T RANS -KV-384 of 45 sessions on Dense and 25 on MoE, compared with 17 and 11 for ideal global FP8. (b) In the single-pass read model, reading the T RANS -KV-384 cache matches ideal global FP8 read time at 38 .9% of FP8 bandwidth on Dense and 46 .1% on MoE. 12 Table 6: Single-GPU serving benchmarks at 64 K and 128 K tokens (Batch = 1 , 16 synchronized decode steps, zero persistent host-side KV bytes; decimal MB/GB; TPOT: time per output token). Alloc and 
+
+Encode report host wall time in our unbatched PyTorch reference runtime; Dense BF16 P50 TPOT scales monotonically ( 96 .12 → 100 .44 ms) while 64 K Mean reflects first-step CUDA warmup.                                                                                                                                                    
+
+> Config Method Logical KV (MB) ↓Comp. ↑
+> Peak VRAM (GB) ↓
+> Alloc (s) Encode (s) TPOT Mean / P50 (ms) ↓
+> Throughput (tok/s) ↑
+> Dense 64K Full BF16 1,094.93 1.00 ×19.48 0.00 0.00 109.80 / 96.12 9.11 KIVI-2 224.22 4.88 ×18.88 0.00 8.50 120.88 / 119.29 8.27 KIVI-4 358.18 3.06 ×19.02 0.00 9.02 132.19 / 130.94 7.56
+> Trans-KV-384 224.22 4.88 ×18.94 33.94 12.45 229.96 / 229.05 4.35
+> Trans-KV-448 257.71 4.25 ×18.97 36.31 11.45 269.47 / 267.79 3.71 Dense 128K Full BF16 2,168.68 1.00 ×23.01 0.00 0.00 100.59 / 100.44 9.94 KIVI-2 425.55 5.10 ×21.81 0.00 25.58 193.13 / 192.83 5.18 KIVI-4 693.72 3.13 ×22.08 0.00 26.92 224.72 / 223.55 4.45
+> Trans-KV-384 425.55 5.10 ×21.87 68.70 25.55 332.42 / 321.75 3.01
+> Trans-KV-448 492.59 4.40 ×21.93 73.51 23.14 396.15 / 394.86 2.52 MoE 64K Full BF16 1,552.02 1.00 ×58.23 0.00 0.00 169.61 / 164.52 5.90 KIVI-2 463.63 3.35 ×57.41 0.00 14.20 201.19 / 200.51 4.97 KIVI-4 631.07 2.46 ×57.58 0.00 14.88 212.75 / 211.94 4.70
+> Trans-KV-384 463.63 3.35 ×57.46 54.86 14.59 271.05 / 269.72 3.69
+> Trans-KV-448 505.49 3.07 ×57.50 66.59 14.21 266.78 / 264.74 3.75 MoE 128K Full BF16 2,894.19 1.00 ×64.44 0.00 0.00 193.69 / 193.28 5.16 KIVI-2 715.28 4.05 ×62.80 0.00 46.35 276.60 / 262.17 3.62 KIVI-4 1,050.50 2.76 ×63.14 0.00 47.81 282.43 / 281.91 3.54
+> Trans-KV-384 715.29 4.05 ×62.87 109.74 29.22 369.04 / 355.45 2.71
+> Trans-KV-448 799.09 3.62 ×62.95 134.06 28.15 367.15 / 356.89 2.72
+
+Relative to idealized zero-scale-metadata global FP8 ( 1,094 .93 MB Dense, 1,552 .02 MB MoE at 
+
+128 K), T RANS -KV yields 2.22 ×–2.57 × net logical KV compression on Dense and 1.94 ×–2.17 × on MoE. Under a 40 .0 GB / 80 .0 GB usable decimal VRAM cap ( 2.95 /5.90 GB headroom below 42 .95 /85 .90 GB physical HBM), subtracting measured non-KV peak footprints ( 20 .84 GB Dense; 61 .55 GB MoE) leaves 
+
+Mpool = 19 .16 GB and 18 .45 GB; dividing each pool by measured per-session KV bytes gives estimated 
+
+128 K session capacities of 8 (BF16), 17 (FP8), and 38 –45 (T RANS -KV) on Dense, and 6, 11 , and 23 –25 
+
+on MoE (Figure 6a). In disaggregated prefill–decode serving, sending each compressed cache once would reduce serialized KV transfer volume by 72 .4% –80 .4% relative to BF16. At 128 K and batch size one, the unfused 384 -byte reference decoder reaches 3.01 versus 9.94 tok/s on Dense and 2.71 versus 5.16 tok/s on MoE relative to BF16; MoE bit-packing takes 29 .22 s versus 46 .35 s for KIVI-2, excluding allocation time. For the KV-read component alone under a single-pass model tkv = B/W with payload B and effective read bandwidth W [36], reading the compressed cache takes less time than a reference cache whenever 
+
+WTK 
+
+Wref 
+
+> BTK 
+
+Bref 
+
+, (10) corresponding to KV-read break-even bandwidths of 19 .6% –27 .6% of BF16, or 38 .9% –51 .5% of ideal global FP8 across the two budgets (Figure 6b). 
+
+6 Discussion and Architectural Scope 
+
+Decode cost. The reference implementation unpacks mixed-width blocks to BF16 during decoding. At 
+
+128 K tokens on E4B, the 384 -byte configuration occupies 425 .55 MB of logical KV storage and takes 
+
+332 .42 ms per output token, compared with 2,168 .68 MB and 100 .59 ms for BF16. Fusing bit-plane unpacking and inverse rotation into the attention kernel would permit testing the KV-read bandwidth threshold in Eq. (10) against end-to-end decode latency. 13 Architectural scope. The two Gemma-4 models differ in both projection sharing and expert routing, and the fixed-width rotation control isolates the effect of rotation only within each model. Evaluating an MoE architecture with separate key and value projections would separate projection coupling from sparse routing. Extending the method to multi-head latent attention [37], which caches a shared compressed latent vector alongside a separate positional key, would likewise require choosing which stored tensor to quantize. 
+
+7 Conclusion 
+
+When a document cache must be compressed before future questions arrive, the choice of quantization basis governs where bits can be saved safely. Across the dense and sparse Gemma-4 models, T RANS -KV combines blockwise key–value collinearity with observed prefix queries and orthogonal probes to reconstruct attention outputs more accurately than byte-matched two-bit KIVI-style quantization. On inputs up to 16 ,384 tokens, the 448 -byte configuration satisfies the prespecified 0.02 task-score non-inferiority margin relative to BF16. At 128 K tokens, retaining every global cache position requires 19 .6% –27 .6% of BF16 logical KV storage across the 384 - and 448 -byte configurations, while single-request decoding in the unfused reference runtime remains slower than BF16. Code and evaluation configurations are available at 
+
+https://github.com/cluster1900/trans-kv .
+
+References 
+
+[1] Zirui Liu, Jiayi Yuan, Hongye Jin, Shaochen Zhong, Zhaozhuo Xu, Vladimir Braverman, Beidi Chen, and Xia Hu. KIVI: A tuning-free asymmetric 2bit quantization for KV cache. In Proceedings of the 41st International Conference on Machine Learning (ICML) , 2024. arXiv:2402.02750. [2] Yuhong Li, Yingbing Huang, Bowen Yang, Bharat Venkitesh, Acyr Locatelli, Hanchen Ye, Tianle Cai, Patrick Lewis, and Deming Chen. SnapKV: LLM knows what you are looking for before generation. In Advances in Neural Information Processing Systems (NeurIPS) , 2024. [3] Fangyuan Xu, Tanya Goyal, and Eunsol Choi. RefreshKV: Updating small KV cache during long-form generation. In 
+
+Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 24878–24893, 2025. doi: 10.18653/v1/2025.acl-long.1211. [4] Zunhai Su, Hanyu Wei, Zhe Chen, Wang Shen, Linge Li, Huangqi Yu, and Kehong Yuan. RotateKV: Accurate and robust 2-bit KV cache quantization for LLMs via outlier-aware adaptive rotations. In Proceedings of the 34th International Joint Conference on Artificial Intelligence (IJCAI) , pages 6200–6208, 2025. doi: 10.24963/ijcai.2025/690. [5] Gemma Team, Google DeepMind. Gemma 4 technical report. arXiv preprint arXiv:2607.02770 , 2026. [6] Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis. Efficient streaming language models with attention sinks. In International Conference on Learning Representations (ICLR) , 2024. [7] Zhenyu Zhang, Ying Sheng, Tianyi Zhou, Tianlong Chen, Lianmin Zheng, Ruisi Cai, Zhao Song, Yuandong Tian, Christopher Ré, Clark Barrett, Zhangyang Wang, and Beidi Chen. H2O: Heavy-hitter oracle for efficient generative inference of large language models. In Advances in Neural Information Processing Systems (NeurIPS) , 2023. [8] Jang-Hyun Kim, Jinuk Kim, Sangwoo Kwon, Jae W. Lee, Sangdoo Yun, and Hyun Oh Song. KVzip: Query-agnostic KV cache compression with context reconstruction. In Advances in Neural Information Processing Systems (NeurIPS) , 2025. arXiv:2505.23416. [9] Simon Jégou and Maximilian Jeblick. KVzap: Fast, adaptive, and faithful KV cache pruning. arXiv preprint arXiv:2601.07891 , 2026. [10] Adam Zweiger, Xinghong Fu, Han Guo, and Yoon Kim. Fast KV compaction via attention matching. arXiv preprint arXiv:2602.16284 , 2026. [11] Dong Liu, Yanxuan Yu, Ben Lengerich, Ying Nian Wu, and Xuhong Wang. PiKV: KV cache management system for mixture of experts. arXiv preprint arXiv:2508.06526 , 2025. [12] Coleman Hooper, Sehoon Kim, Hiva Mohammadzadeh, Michael W. Mahoney, Yakun Sophia Shao, Kurt Keutzer, and Amir Gholami. KVQuant: Towards 10 million context length LLM inference with KV cache quantization. In Advances in Neural Information Processing Systems (NeurIPS) , 2024. arXiv:2401.18079. [13] Tianyi Zhang, Jonah Wonkyu Yi, Zhaozhuo Xu, and Anshumali Shrivastava. KV cache is 1 bit per channel: Efficient large language model inference with coupled quantization. In Advances in Neural Information Processing Systems (NeurIPS) ,2024. arXiv:2405.03917. [14] Samuel Fernández-Menduiña, Amir Ziashahabi, Eduardo Pavez, Antonio Ortega, and Salman Avestimehr. Spend bits where queries look: KV cache vector quantization with attention-preserving transforms. arXiv preprint arXiv:2608.04074 , 2026. [15] Saleh Ashkboos, Amirkeivan Mohtashami, Maximilian L. Croci, Bo Li, Pashmina Cameron, Martin Jaggi, Dan Alistarh, Torsten Hoefler, and James Hensman. QuaRot: Outlier-free 4-bit inference in rotated LLMs. In Advances in Neural Information Processing Systems (NeurIPS) , 2024. arXiv:2404.00456. 
+
+14 [16] Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge Soran, Dhruv Choudhary, Raghuraman Krishnamoorthi, Vikas Chandra, Yuandong Tian, and Tijmen Blankevoort. SpinQuant: LLM quantization with learned rotations. In International Conference on Learning Representations (ICLR) , 2025. arXiv:2405.16406. [17] Insu Han, Praneeth Kacham, Amin Karbasi, Vahab Mirrokni, and Amir Zandieh. PolarQuant: Vector quantization with polar transformation. In Proceedings of the 29th International Conference on Artificial Intelligence and Statistics , pages 5113–5121, 2026. [18] Amir Zandieh, Majid Daliri, and Insu Han. QJL: 1-bit quantized JL transform for KV cache quantization with zero overhead. In Proceedings of the AAAI Conference on Artificial Intelligence , 2025. arXiv:2406.03482. [19] Amir Zandieh, Majid Daliri, Majid Hadian, and Vahab Mirrokni. TurboQuant: Online vector quantization with near-optimal distortion rate. In International Conference on Learning Representations (ICLR) , 2026. arXiv:2504.19874. [20] June Yong Yang, Byeongwook Kim, Jeongin Bae, Beomseok Kwon, Gunho Park, Eunho Yang, Se Jung Kwon, and Dongsoo Lee. No token left behind: Reliable KV cache compression via importance-aware mixed precision quantization. arXiv preprint arXiv:2402.18096 , 2024. [21] Yefei He, Luoming Zhang, Weijia Wu, Jing Liu, Hong Zhou, and Bohan Zhuang. ZipCache: Accurate and efficient KV cache quantization with salient token identification. In Advances in Neural Information Processing Systems (NeurIPS) , 2024. arXiv:2405.14256. [22] Hao Kang, Qingru Zhang, Souvik Kundu, Geonhwa Jeong, Zaoxing Liu, Tushar Krishna, and Tuo Zhao. GEAR: An efficient KV cache compression recipe for near-lossless generative inference of LLM. arXiv preprint arXiv:2403.05527 , 2024. [23] Xing Li, Zeyu Xing, Yiming Li, Linping Qu, Hui-Ling Zhen, Yiwu Yao, Wulong Liu, Sinno Jialin Pan, and Mingxuan Yuan. KVTuner: Sensitivity-aware layer-wise mixed-precision KV cache quantization for efficient and nearly lossless LLM inference. In Proceedings of the 42nd International Conference on Machine Learning (ICML) , 2025. arXiv:2502.04420. [24] Fei Zuo, Zikang Zhou, Hao Cong, Xiaoyan Xi, and Ho Fai Leung. RateQuant: Optimal mixed-precision KV cache quantization via rate-distortion theory. arXiv preprint arXiv:2605.06675 , 2026. [25] Parvel Gu. Detecting a route flip is easier than knowing whether to fix it: Causal route-mediated damage in quantized mixture-of-experts. arXiv preprint arXiv:2608.11212 , 2026. [26] Naftali Tishby, Fernando C. Pereira, and William Bialek. The information bottleneck method. arXiv preprint physics/0004057 , 2000. [27] Christian Bayer and Josef Teichmann. The proof of Tchakaloff’s theorem. Proceedings of the American Mathematical Society , 134(10):3035–3040, 2006. [28] Yushi Bai, Xin Lv, Jiajie Zhang, Hongchang Lyu, Jiankai Tang, Zhidian Huang, Zhengxiao Du, Xiao Liu, Aohan Zeng, Lei Hou, Yuxiao Dong, Jie Tang, and Juanzi Li. LongBench: A bilingual, multitask benchmark for long context understanding. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL) , 2024. [29] Richard Yuanzhe Pang, Alicia Parrish, Nitish Joshi, Nikita Nangia, Jason Phang, Angelica Chen, Vishakh Padmakumar, Johnny Ma, Jana Thompson, He He, and Samuel R. Bowman. QuALITY: Question answering with long input texts, yes! In 
+
+Proceedings of the 2022 Conference of the North American Chapter of the Association for Computational Linguistics (NAACL) , 2022. [30] Cheng-Ping Hsieh, Simeng Sun, Samuel Kriman, Shantanu Acharya, Dima Rekesh, Fei Jia, Yang Zhang, and Boris Ginsburg. RULER: What’s the real context size of your long-context language models? In Conference on Language Modeling (COLM) ,2024. [31] Ian Waudby-Smith and Aaditya Ramdas. Estimating means of bounded random variables by betting. Journal of the Royal Statistical Society Series B: Statistical Methodology , 86(1):1–27, 2024. [32] Wassily Hoeffding. On the distribution of the number of successes in independent trials. The Annals of Mathematical Statistics , 27(3):713–721, 1956. [33] Herman Chernoff. A measure of asymptotic efficiency for tests of a hypothesis based on the sum of observations. The Annals of Mathematical Statistics , 23(4):493–507, 1952. [34] Roger L. Berger. Multiparameter hypothesis testing and acceptance sampling. Technometrics , 24(4):295–300, 1982. [35] Ruth Marcus, Eric Peritz, and K. Ruben Gabriel. On closed testing procedures with special reference to ordered analysis of variance. Biometrika , 63(3):655–660, 1976. [36] Jay Shah, Ganesh Bikshandi, Ying Zhang, Vijay Thakkar, Pradeep Ramani, and Tri Dao. FlashAttention-3: Fast and accurate attention with asynchrony and low-precision. In Advances in Neural Information Processing Systems (NeurIPS) , 2024. arXiv:2407.08608. [37] DeepSeek-AI. DeepSeek-V3 technical report. arXiv preprint arXiv:2412.19437 , 2024. 
+
+15 A Mathematical Proofs 
+
+Proof of Theorem 3.1 (Positive-Mass Joint-Moment Quadrature). Let ϕp(xi) ∈ RKp collect all 
+
+Kp =(︁ r+pp)︁ monomials of degree ≤ p with degree-0 entry equal to 1, and set Φi = [ ϕp(xi), yi ⊗ ϕp(xi)] ∈
+
+RD where D = ( a + 1) Kp. Normalizing positive weights wi = mi/M 0 > 0 (∑︁ Ni=1 wi = 1 ) places 
+
+¯Φ = ∑︁ Ni=1 wiΦi in the convex hull of {Φi}Ni=1 . Whenever more than D weights are strictly positive, linear dependence yields u̸ = 0 with ∑︁ i uiΦi = 0 (and ∑︁ i ui = 0 from the constant coordinate, ensuring u has positive entries). Updating w ← w − τ u with τ = min ui>0 wi/u i preserves ¯Φ, non-negativity, and unit sum while zeroing at least one support slot; repeating leaves at most min {N, D } original support pairs 
+
+{(kis , vis )}, which automatically inherit |t(q)⊤ ˆxs| ≤ δ and ∥ˆvs − v0∥2 ≤ R. Over |u| ≤ δ, Taylor’s remainder |eu −∑︁ pm=0 um/m !| ≤ eδδp+1 /(p + 1)! applied to Z(q) and centered numerator N (q) = ∑︁  
+
+> i
+
+mies(q,ki)(vi − v0), normalized by min( Z(q),ˆ︁ Z(q)) ≥ M0eb(q)−δ, yields |Z −ˆ︁ Z|/ min( Z, ˆ︁ Z) ≤
+
+ρp =⇒ | log ˆ︁ Z − log Z| ≤ log(1 + ρp). Writing ˆ︁ o − o = ( ˆ︁ N − N )/ˆ︁ Z + ( o − v0)( Z −ˆ︁ Z)/ˆ︁ Z likewise yields ∥ˆ︁ o − o∥2 ≤ min(2 R, 2Rρ p), and additivity of unnormalized moments across disjoint subsets (Tparent = T1 + T2) guarantees depth-invariant tree merging by induction. □
+
+Proofs of Finite-Sample Statistical Bounds (Section 5.1). (i) Betting E-Value: For independent Xi ∈
+
+[−1, 1] with μi := E[Xi], μ = 1
+
+> N
+
+∑︁ Ni=1 μi ≤ μ0 ∈ (−1, 1] , and grid λk ∈ (0 , 1) with weights wk > 0
+
+(∑︁ 12  
+
+> k=1
+
+wk = 1 ), ui(μ0) = ( Xi − μ0)/(1 + μ0) ≥ − 1 ensures 1 + λkui(μ0) > 0. Independence and AM–GM yield 
+
+EH0[︄ 
+
+> N
+
+∏︂ 
+
+> i=1
+
+(︁ 
+
+1 + λkui(μ0))︁]︄ =
+
+> N
+
+∏︂ 
+
+> i=1
+
+(︃ 
+
+1 + λk
+
+μi − μ0
+
+1 + μ0)︃ ≤(︃ 1 + λk
+
+μ − μ0
+
+1 + μ0)︃ 
+
+> N
+
+≤ 1.
+
+Thus the mixture wealth MN (X; μ0) := ∑︁ 12  
+
+> k=1
+
+wk∏︁ Ni=1 (1 + λkui(μ0)) > 0 satisfies EH0 [MN ] ≤ 1,so Markov’s inequality gives Pr H0 (MN ≥ α−1) ≤ α; continuity and non-increasing monotonicity in 
+
+μ0 ensure bisection inversion μ(X; α) := inf {μ0 : MN (X; μ0) < α −1} satisfies {μ(X; α) > μ } ⊆ {MN (X; μ) ≥ α−1}. (ii) Stratified Beta Dominance: For the balanced S-stratum 10% pooled trimmed mean θtrim = 10.8∫︁ 0.90.1 Qmix (u) du (ns = N/S , Fmix = 1
+
+> S
+
+∑︁ Ss=1 Fs), let ˜tk denote the upper (1 − αk)
+
+quantile of Beta( rk, N + 1 − rk) (Pr(Beta( rk, N + 1 − rk) > ˜tk) = αk) and set ps,k = Fs(Qmix (˜ tk)) 
+
+so ¯pk = 1
+
+> S
+
+∑︁ Ss=1 ps,k ≥ ˜tk. For each active rank rk (˜tk < 0.90 =⇒ rk ≤ N − 1,∑︁ k αk = α < 1/4), 
+
+Pr(Bin( N, r k/N ) ≤ rk − 1) ≥ 1/4 > α k implies ˜tk > r k/N and rk − 1 ≤ N ˜tk − 1 ≤ N ¯pk − 1. By tie-safe equivalence {X(rk ) > Q mix (˜ tk)} = {∑︁ Ni=1 1{Xi ≤ Qmix (˜ tk)} ≤ rk − 1} and Hoeffding [32, Theorem 4], this probability is bounded by Pr(Bin( N, ¯pk) ≤ rk − 1) ≤ Pr(Bin( N, ˜tk) ≤ rk − 1) = Pr(Beta( rk, N + 1 − rk) > ˜tk) = αk; union bound over k yields simultaneous (1 − α) quantile lower bounds on [0 .1, 0.9] . (iii) Chernoff–KL: For independent Xi ∈ [0 , 1] with μ = 1
+
+> N
+
+∑︁ Ni=1 E[Xi] ≥ μ0 > ¯X,convexity gives e−λX i ≤ 1−Xi +Xie−λ (λ > 0), so E[e−λ∑︁ Xi ] ≤ (1 −μ+μe −λ)N ≤ (1 −μ0 +μ0e−λ)N ;optimizing λ yields Pr( ¯X ≤ x) ≤ e−N kl( x∥μ0) ≤ α where kl( x ∥ μ0) = x log( x/μ 0) + (1 − x) log((1 −
+
+x)/(1 − μ0)) . (iv) Fixed-Sequence IUT Gatekeeping: Each 10 -pair block intersection–union test (IUT) tests 
+
+H0 =⋃︁ 10  
+
+> m=1
+
+H0,m by rejecting iff all 10 tests reject at level α, controlling IUT Type-I error at ≤ α [34]. Under 6-step ordered gatekeeping [35], if s∗ ∈ { 1, . . . , 6} is the first true null, any false confirmation requires rejecting H0,s ∗ , bounding FWER ≤ Pr H0,s ∗ (reject H0,s ∗ ) ≤ α = 0 .0125 . □
+
+16 B Experimental Control Specifications, Ablations, and Per-Stratum Breakdown 
+
+Table A1: Model specifications, fixed T RANS -KV hyperparameters, and baseline configurations. 
+
+Property / Parameter Dense ( Gemma-4-E4B-it ) Sparse MoE ( Gemma-4-26B-A4B-it )
+
+Layers / Hidden dimension 42 / 2,560 30 / 2,816 
+
+Sliding-window layers ( Wloc , d loc ) 35 (Wloc =512 , d loc =256 ) 25 (Wloc =1 ,024 , d loc =256 )Global full-attention layer indices {5, 11 , 17 , 23 , 29 , 35 , 41 } (7 layers) {5, 11 , 17 , 23 , 29 } (5 layers) Global KV owners 4 owners ( L23 shared by {23 , 29 , 35 , 41 }) 5 independent owners Global Query / KV heads / d 8 / 2 (GQA 4×) / 512 16 / 2 (GQA 8×) / 512 
+
+Global projection & FFN Untied WK̸ = WV ; Dense FFN 10 ,240 Tied WK = WV ; 128 -expert Top-8
+
+(704 /exp) BF16 sinks Ssink / recent Wrec 32 tokens / 96 tokens ( 0 B persistent CPU state) Evicted block N / group (gk , g v ) 256 tokens / (64 , 64) ; dual 20 -B headers ( 0.15625 B/tok/head) Collinearity threshold ckv 0.50 (100% enter untied regime) 0.50 (100% enter tied regime) Prefix fit Qfit / probe Qiso M = 256 causal queries ( 64 /consumer) / 32 Walsh–Hadamard rows ( seed = 0 )Composite prefix weight wf 0.50 at 384 B/tok/head; 0.70 at 
+
+320 /448 /480 B/tok/head 
+
+0.70 across all tiers KIVI-2 / KIVI-4 Asymmetric per-channel K / per-token V uniform quantization, gk = gv = 32 
+
+Uniform / Hadamard K2V3 Uniform (2 , 3) -bit, gk = gv = 64 ; Hadamard baseline rotates both K and V ( seed = 0 )Token-Mixed 4/2-bit 48 disjoint dev sources/arch, 4-fold CV 3-feature causal token scorer, (gk , g v ) = (32 , 64) 
+
+AttnSum-Mixed Top 50% cumulative-attention tokens at 4-bit, remainder 2-bit ( gk ∈ { 32 , 16 }, g v = 64 )
+
+Table A2: Sensitivity-weighting and bit-set ablations across 760 Dense development blocks ( N =64 ,
+
+384 B/tok/head nominal tier; matched (2 .5, 2.5) -bit variants without map deduction occupy 
+
+386 .25 B/tok/head at N =64 ). 
+
+Ablation Variant Single-Factor Modification Block NMSE ↓ Whole NMSE ↓ Attention KL ↓
+
+KIVI-2 ( g=32 ) Uniform 2-bit reference (384 .00 B/tok/head) 
+
+0.12321 0.005554 0.06216 
+
+Hadamard K2V3 ( g=64 ) Unconditional dual-axis Walsh–Hadamard transform (WHT) 
+
+0.06883 0.003548 0.09541 
+
+Unweighted Mixed ( 2.5-bit) Remove sensitivity weights (wu ≡ 1)
+
+0.06718 0.003340 0.02936 
+
+Symmetric {2, 3, 4}-bit Mixed Disallow 1-bit Key silent-channel harvesting 
+
+0.04175 0.001843 0.03021 
+
+Causal (E[q2 
+
+> j
+
+], E[a2 
+
+> t
+
+]) , strict 384 Deduct 2-bit maps strictly inside 384 .00 B/tok/head 
+
+0.04509 0.001957 0.02869 
+
+Causal (E[q2 
+
+> j
+
+], E[a2 
+
+> t
+
+]) , matched bits Asymmetric 
+
+{1, 2, 3, 4}/{2, 3, 4} prefix weights 
+
+0.04407 0.001908 0.02686 
+
+Factorized Jacobian ( 2.5-bit) Key weights E[q2 
+
+> j
+
+]E[ht] 0.04313 0.001913 0.02732 
+
+Full Joint Jacobian ( 2.5-bit) Exact joint weights 
+
+γtj = E[q2 
+
+> j
+
+ht]0.04291 0.001895 0.02719 
+
+Oracle Future Queries ( 2.5-bit) Non-causal true future queries (upper bound) 
+
+0.02739 0.001030 0.02533 
+
+17 Table A3: Progressive component ablations and sample-size power audit across strictly retired splits (1,826 cumulative prior contexts excluded before Step 9 held-out confirmation).                                                                  
+
+> Stage Configuration Evaluated Split Outcome Mechanistic Inference →Design Choice Retired
+> 1–2 Single-regime raw mixed-bit + router audit Dev + Block ( 144 /arch) 15 /20 IUT Tied WK=WVspikes perturb MoE routers →dual regime 410 3–4 Symmetric {2,3,4}/ dim-ratio rule Dev ( 86 /arch) 7/8checks Need 1-bit Key harvesting & data-driven ckv gate 410 5–6 +ckv Hadamard + 320 B/tok/head shrinkage Dev + Block ( 144 /arch) 19 /20 IUT MoE 10/10 ;1-bit Value tail at 448 B/tok/head (LB −0.0029 )698 7–8 TRANS -KV (N=480 Dense E2E) Block + E2E ( 480 )20/20 IUT; t=3 .70 Agr. +5 .85 pp ( p=1 .2×10 −4); binary e-value power 48 .1% 1,682
+> 9TRANS -KV (Unchanged Operator) Held-out ( 960 /840 )20/20 + 6/6 PASS High-power confirmation at FWER α=0 .0125 +128 K serving 1,826
+
+Table A4: Per-stratum end-to-end held-out task scores (Dense 160 /stratum, MoE 140 /stratum). In adapted RULER-CWE , scoring Q1 alone yields Dense Retrieval scores of 0.9706 (TK-384 ) and 0.9675 
+
+(TK-448 ), and 0.9982 on MoE for both. 
+
+Task Stratum Full BF16 KIVI-2 Unif. K2V3 TK-384 Tok-Mix TK-448 KIVI-4 Dense ( Gemma-4-E4B-it , N =960 )
+
+Code Completion 0.6116 0.6007 0.6235 0.6287 0.6255 0.6166 0.6183 
+
+Document QA 0.6625 0.6635 0.6627 0.6489 0.6614 0.6604 0.6635 
+
+Multi-Hop QA 0.5286 0.5186 0.5048 0.5390 0.5283 0.5277 0.5276 
+
+Summarization 0.1740 0.1744 0.1724 0.1751 0.1744 0.1746 0.1742 
+
+Multi-Step Tracking 0.2539 0.2602 0.2594 0.2570 0.2562 0.2586 0.2547 
+
+Synthetic Retrieval 0.9794 0.9769 0.9725 0.9712 0.9741 0.9681 0.9762 
+
+6-Stratum Macro Mean 0.5350 0.5324 0.5325 0.5367 0.5366 0.5343 0.5358 
+
+Sparse MoE ( Gemma-4-26B-A4B-it , N =840 )
+
+Code Completion 0.6215 0.5986 0.6034 0.6076 0.5855 0.6091 0.6216 
+
+Document QA 0.6796 0.6869 0.6755 0.6867 0.6822 0.6813 0.6640 
+
+Multi-Hop QA 0.6445 0.6469 0.6180 0.6467 0.6325 0.6631 0.6438 
+
+Summarization 0.1735 0.1757 0.1748 0.1771 0.1744 0.1738 0.1758 
+
+Multi-Step Tracking 0.4848 0.4232 0.4241 0.4857 0.4705 0.4732 0.4750 
+
+Synthetic Retrieval 0.9982 0.9839 0.9911 0.9982 0.9911 0.9982 0.9946 
+
+6-Stratum Macro Mean 0.6004 0.5859 0.5812 0.6003 0.5894 0.5998 0.5958 
+
+18

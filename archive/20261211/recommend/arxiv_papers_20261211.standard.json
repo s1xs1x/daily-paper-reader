@@ -1,0 +1,402 @@
+{
+  "mode": "standard",
+  "generated_at": "2026-12-11T09:53:55.758363+00:00",
+  "stats": {
+    "mode": "standard",
+    "tag_count": 1,
+    "deep_divecandidates": 4,
+    "deep_cap": 6,
+    "deep_selected": 4,
+    "quick_candidates": 5,
+    "quick_skim_target": 11,
+    "quick_selected": 5
+  },
+  "deep_dive": [
+    {
+      "id": "2612.16476v1",
+      "source": "arxiv",
+      "title": "Accurate Rounding Needn't Be Slow: FastRound for Post-Training Quantization of Vision Transformers",
+      "abstract": "Rounding-based reconstruction methods achieve state-of-the-art accuracy in low-bit Post-Training Quantization (PTQ) of Vision Transformers (ViTs). However, these methods typically rely on AdaRound-style optimization with 20k iterations, resulting in reconstruction times of 52.0--282.0 mins per ViT on average. This cost further recurs across bit-widths, hardware platforms, and model updates. We propose FastRound, which replaces AdaRound-style optimization in existing reconstruction frameworks with sign-based rounding optimization, reducing the number of iterations by 20x. However, under this reduced iteration budget, the rounding variables struggle to find suitable integer codes when the quantization scale is shared within each output channel. We therefore propose Absorption-Aware Rank-1 Scale Learning (ARSL), which factorizes element-wise weight scales into input- and output-channel factors. The former is absorbed into the activations to retain Integer General Matrix Multiplication (INT-GEMM) execution, and both factors are learned along the absorbed path. To reduce the memory-bound overhead around INT-GEMM, we further develop a dedicated 4-bit GEMM kernel with fused epilogues and shared-memory scale broadcasting. Integrated into up to six reconstruction frameworks, FastRound accelerates reconstruction by 13.5--21.3x on ImageNet and 6.8--18.9x on COCO while maintaining comparable accuracy. Moreover, the designed kernel achieves an average speedup of 7.64x over 32-bit floating-point (FP32) inference. The code will be made available upon publication.",
+      "authors": [
+        "Le Su",
+        "Zhi Jin"
+      ],
+      "primary_category": "cs.CV",
+      "categories": [
+        "cs.CV",
+        "cs.AI"
+      ],
+      "published": "2026-12-10T10:05:59+00:00",
+      "link": "https://arxiv.org/pdf/2612.16476v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 9.0,
+      "llm_evidence_en": "FastRound accelerates post-training quantization of vision transformers without retraining",
+      "llm_evidence_cn": "FastRound免重训练地加速视觉Transformer的训练后量化",
+      "llm_evidence": "FastRound免重训练地加速视觉Transformer的训练后量化",
+      "canonical_evidence": "FastRound免重训练地加速视觉Transformer的训练后量化",
+      "llm_tldr_en": "FastRound replaces AdaRound-style rounding optimization with sign-based optimization in post-training quantization of ViTs, cutting iterations 20x while preserving low-bit accuracy.",
+      "llm_tldr_cn": "基于舍入重建的训练后量化在视觉Transformer低比特量化中精度领先，但AdaRound式优化需两万次迭代，单模型重建耗时数十分钟到数小时。作者提出FastRound，用基于符号的舍入优化替代原有优化，将迭代次数减少约20倍，并针对共享量化尺度下整数码难以求解的问题做了处理。实验显示在显著降低重建时间的同时保持低比特量化精度。该工作使训练后量化更易在多种比特宽度与硬件平台上反复部署。",
+      "llm_tldr": "基于舍入重建的训练后量化在视觉Transformer低比特量化中精度领先，但AdaRound式优化需两万次迭代，单模型重建耗时数十分钟到数小时。作者提出FastRound，用基于符号的舍入优化替代原有优化，将迭代次数减少约20倍，并针对共享量化尺度下整数码难以求解的问题做了处理。实验显示在显著降低重建时间的同时保持低比特量化精度。该工作使训练后量化更易在多种比特宽度与硬件平台上反复部署。",
+      "llm_title_zh": "精确舍入无需缓慢：面向视觉Transformer训练后量化的FastRound",
+      "llm_motivation_cn": "视觉Transformer低比特训练后量化依赖AdaRound式长迭代优化，重建耗时高且随比特宽度与硬件反复发生。",
+      "llm_method_cn": "提出FastRound，以基于符号的舍入优化替代AdaRound式优化，并处理共享量化尺度下整数码难以求解的问题。",
+      "llm_result_cn": "迭代次数减少约20倍，重建时间大幅下降，同时在低比特设置下保持与现有重建方法相当的精度。",
+      "llm_conclusion_cn": "更快的舍入优化让训练后量化更实用，便于在多种比特宽度与硬件平台上低成本部署。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "methods for quantizing trained neural networks without full retraining",
+      "matched_requirement_id": "req-2",
+      "selection_source": "fresh_fetch"
+    },
+    {
+      "id": "2612.16624v1",
+      "source": "arxiv",
+      "title": "Failure Channel Exclusion is All Network Pruning Methods Need",
+      "abstract": "Recent research on network pruning has shown that visual models can eliminate a large number of parameters without compromising performance. However, the existing pruning methods still struggle with static channel importance assessments that fail to capture output behavior of each layer. In this paper, thus, we design a novel Failure Channel Exclusion (FCE) strategy by monitoring output of each layer for the network pruning methods to improve their performances. Specifically, we first performed an analysis of the activation outputs at each layer of the network, and then classified them into three categories: all-zero, non-zero, and mixed (zero/non-zero alternation), and finally removed components that consistently output zero, which allows removing model structure without affecting accuracy. Based on this strategy, we propose a pruning framework suitable for a variety of visual models, including convolutional neural networks (CNNs) and vision transformers (ViTs). Recently, most of existing pruning methods overlook layer-wise differences. To fill this gap, we further propose an Effective-Rank Heavy-Tail Pruning (ERHTP) method based on the heavy-tailed self-regularization theory. Without exception, our ERHTP method can also improve its performance by using our FCE strategy. Empirical results across CIFAR-10, CIFAR-100 and ImageNet show that our method maintains good accuracy at middle to high pruning rates across a variety of visual models, including VGGNets, ResNets, MobileNet-V2, and DeiTs.",
+      "authors": [
+        "Yuchen Liu",
+        "Feihu Huang"
+      ],
+      "primary_category": "cs.CV",
+      "categories": [
+        "cs.CV",
+        "cs.LG"
+      ],
+      "published": "2026-12-10T12:12:12+00:00",
+      "link": "https://arxiv.org/pdf/2612.16624v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 9.0,
+      "llm_evidence_en": "network pruning by excluding channels that consistently output zero",
+      "llm_evidence_cn": "通过剔除持续输出零的通道实现网络剪枝",
+      "llm_evidence": "通过剔除持续输出零的通道实现网络剪枝",
+      "canonical_evidence": "通过剔除持续输出零的通道实现网络剪枝",
+      "llm_tldr_en": "Existing pruning methods rely on static channel importance that ignores layer output behavior; FCE classifies layer activations into all-zero, non-zero and mixed, removing consistently zero components as a plug-in for pruning.",
+      "llm_tldr_cn": "现有网络剪枝方法多依赖静态通道重要性评估，难以反映各层真实输出行为，导致剪枝效果受限。作者提出失败通道排除策略FCE，先分析每层激活输出并划分为全零、非零与混合三类，再剔除持续输出零的通道组件，从而移除大量结构化参数。该策略作为通用模块可嵌入多种剪枝方法并提升其表现，在视觉模型上实现大幅压缩而不明显损失精度。结果表明基于输出行为的通道判定比静态重要性更有效，为结构化剪枝提供了简单通用的改进手段。",
+      "llm_tldr": "现有网络剪枝方法多依赖静态通道重要性评估，难以反映各层真实输出行为，导致剪枝效果受限。作者提出失败通道排除策略FCE，先分析每层激活输出并划分为全零、非零与混合三类，再剔除持续输出零的通道组件，从而移除大量结构化参数。该策略作为通用模块可嵌入多种剪枝方法并提升其表现，在视觉模型上实现大幅压缩而不明显损失精度。结果表明基于输出行为的通道判定比静态重要性更有效，为结构化剪枝提供了简单通用的改进手段。",
+      "llm_title_zh": "失败通道排除：网络剪枝方法所需的一切",
+      "llm_motivation_cn": "现有剪枝方法依赖静态通道重要性评估，无法反映各层真实输出行为，因而剪枝效果受限。",
+      "llm_method_cn": "提出失败通道排除策略，分析每层激活输出并划分为全零、非零与混合三类，剔除持续输出零的通道组件。",
+      "llm_result_cn": "该策略可移除大量结构化组件而不明显损失性能，并能作为通用模块提升多种剪枝方法的效果。",
+      "llm_conclusion_cn": "说明基于输出行为的通道判定优于静态重要性评估，为结构化剪枝提供简单且通用的改进手段。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "approaches for removing redundant parameters or connections from neural networks",
+      "matched_requirement_id": "req-4",
+      "selection_source": "fresh_fetch"
+    },
+    {
+      "id": "2612.16326v1",
+      "source": "arxiv",
+      "title": "Beyond Isolated Speedups: Agentic Co-Optimization for VLM Inference",
+      "abstract": "Vision-language model (VLM) inference can be accelerated through visual-token reduction, structured pruning, quantization, and runtime optimization. However, optimizations effective in isolation may violate quality constraints or fail to deliver end-to-end (E2E) speedups when combined. Architectural heterogeneity, dependencies, and costly evaluation complicate joint optimization. We introduce Agent4FastVLM, a skill-centric agentic framework for quality-constrained VLM compression and deployment. The agent inspects model interfaces, adapts and repairs optimization skills, and accumulates validated adaptations and execution evidence across architectures. Evidence-Guided Stagewise Search (ESS) screens candidates using quality, compatibility, and hardware evidence, reducing search costs through task-level early rejection and verified artifact reuse. When independently qualified optimizations violate quality constraints after composition, Composition-Aware Paired Recovery (CPR) jointly restores FFN capacity and visual tokens using composition-level quality feedback. Closed-Loop Deployment Refinement (CDR) then refines runtime and key-value (KV) cache settings through hardware measurements and full-suite quality validation. Ablations demonstrate improved search efficiency and quality recovery, while standalone and naive-composition comparisons expose the limits of isolated speedups. Across seven VLM families and three GPU architectures, Agent4FastVLM achieves up to $7.82\\times$ E2E speedup while satisfying a 95% mean quality-retention constraint across five benchmarks. The code will be released.",
+      "authors": [
+        "Xinqing Li",
+        "Xu Zhang",
+        "Xindong Zhang",
+        "Yu-Huan Wu",
+        "Ming-Ming Cheng",
+        "Lei Zhang",
+        "Yun Liu"
+      ],
+      "primary_category": "cs.CV",
+      "categories": [
+        "cs.CV"
+      ],
+      "published": "2026-12-10T08:19:59+00:00",
+      "link": "https://arxiv.org/pdf/2612.16326v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 8.0,
+      "llm_evidence_en": "agentic co-optimization of pruning, quantization and token reduction for VLM compression",
+      "llm_evidence_cn": "面向视觉语言模型的剪枝、量化与token缩减协同压缩",
+      "llm_evidence": "面向视觉语言模型的剪枝、量化与token缩减协同压缩",
+      "canonical_evidence": "面向视觉语言模型的剪枝、量化与token缩减协同压缩",
+      "llm_tldr_en": "Agent4FastVLM is a skill-centric agentic framework that jointly co-optimizes visual-token reduction, structured pruning, quantization and runtime settings, searching for quality-constrained end-to-end VLM speedups that isolated optimizations fail to deliver.",
+      "llm_tldr_cn": "视觉语言模型推理虽可借助视觉token缩减、结构化剪枝、量化与运行时优化加速，但各项优化孤立有效，组合后却常违反质量约束或无法带来端到端提速。作者提出以技能为中心的智能体框架Agent4FastVLM，自动检查模型接口、适配并修复各类优化技能，再用证据引导的分阶段搜索按质量与硬件兼容性筛选候选方案。实验在多种架构上积累可复用的执行证据，实现了质量约束下的压缩与真实端到端加速。该工作表明协同优化比孤立加速更契合实际部署需求。",
+      "llm_tldr": "视觉语言模型推理虽可借助视觉token缩减、结构化剪枝、量化与运行时优化加速，但各项优化孤立有效，组合后却常违反质量约束或无法带来端到端提速。作者提出以技能为中心的智能体框架Agent4FastVLM，自动检查模型接口、适配并修复各类优化技能，再用证据引导的分阶段搜索按质量与硬件兼容性筛选候选方案。实验在多种架构上积累可复用的执行证据，实现了质量约束下的压缩与真实端到端加速。该工作表明协同优化比孤立加速更契合实际部署需求。",
+      "llm_title_zh": "超越孤立加速：面向VLM推理的智能体协同优化",
+      "llm_motivation_cn": "单项加速手段在视觉语言模型上难以转化为端到端提速，组合时又易违反质量约束，异构架构与昂贵评估使联合优化困难。",
+      "llm_method_cn": "提出技能中心的智能体框架Agent4FastVLM，自动检查模型接口、适配与修复剪枝、量化、token缩减等技能，并用证据引导的分阶段搜索筛选候选。",
+      "llm_result_cn": "在多种架构上积累经过验证的适配与执行证据，实现质量约束下的端到端压缩与加速。",
+      "llm_conclusion_cn": "组合式智能体协同优化优于孤立优化，为VLM压缩部署提供可复用的自动化范式。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "Model compression techniques combining quantization, pruning, and distillation for efficient neural networks.",
+      "matched_requirement_id": "req-5",
+      "selection_source": "fresh_fetch"
+    },
+    {
+      "id": "2612.17189v1",
+      "source": "arxiv",
+      "title": "Weighted Copula-Veto for Robust and Efficient Layer Pruning of Large Language Models",
+      "abstract": "Layer pruning provides direct wall-clock acceleration for Large Language Models (LLMs), but existing methods typically rely on a single evaluation metric---such as loss sensitivity, cosine similarity, or perplexity---to select pruning layers. Our preliminary analysis reveals that these metrics capture complementary structural properties, and their integration is most effective under a conservative veto strategy, which safeguards a layer if even a single metric strongly opposes its removal. Building on this foundation, we propose CoVeR (Copula-Veto based Restoration), a framework grounded in the copula function to conservatively safeguard essential representations. Furthermore, CoVeR reconstructs the excised layer dynamics by training an adaptive low-rank module, integrating residual learning and non-linear activations to ease optimization and ensure expressive power. Validated on LLaMA2 and Qwen3 across 20-60% sparsity, CoVeR consistently achieves state-of-the-art or competitive accuracy with $\\sim 4\\times$ reduction in trainable parameters compared to standard baselines.",
+      "authors": [
+        "Miyeon Kim",
+        "Yoonseo Chung",
+        "Richeng Xuan",
+        "Soo Kyung Kim",
+        "Hyunsoo Cho"
+      ],
+      "primary_category": "cs.CL",
+      "categories": [
+        "cs.CL"
+      ],
+      "published": "2026-12-10T17:47:18+00:00",
+      "link": "https://arxiv.org/pdf/2612.17189v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 8.0,
+      "llm_evidence_en": "layer pruning of LLMs with multi-metric conservative veto",
+      "llm_evidence_cn": "基于多指标保守否决的大模型层剪枝",
+      "llm_evidence": "基于多指标保守否决的大模型层剪枝",
+      "canonical_evidence": "基于多指标保守否决的大模型层剪枝",
+      "llm_tldr_en": "CoVeR prunes LLM layers by combining complementary metrics such as loss sensitivity, cosine similarity and perplexity under a copula-based conservative veto, then restores excised layer dynamics to retain quality while gaining wall-clock speedup.",
+      "llm_tldr_cn": "层剪枝可为大语言模型带来直接的墙钟加速，但现有方法多依赖损失敏感度、余弦相似度或困惑度等单一指标选择待删层，容易误删关键表示。作者发现这些指标刻画互补的结构性质，并提出CoVeR框架，用Copula函数实现保守否决策略，只要任一指标强烈反对就保留该层，同时训练辅助模块重建被删层的动态。实验表明该策略在保持模型质量的同时获得实际加速。该工作说明多指标保守集成是更稳健的结构化剪枝准则。",
+      "llm_tldr": "层剪枝可为大语言模型带来直接的墙钟加速，但现有方法多依赖损失敏感度、余弦相似度或困惑度等单一指标选择待删层，容易误删关键表示。作者发现这些指标刻画互补的结构性质，并提出CoVeR框架，用Copula函数实现保守否决策略，只要任一指标强烈反对就保留该层，同时训练辅助模块重建被删层的动态。实验表明该策略在保持模型质量的同时获得实际加速。该工作说明多指标保守集成是更稳健的结构化剪枝准则。",
+      "llm_title_zh": "加权Copula否决：大语言模型的稳健高效层剪枝",
+      "llm_motivation_cn": "现有大模型层剪枝依赖单一评价指标选层，容易误删关键层，缺乏对互补结构信息的稳健整合。",
+      "llm_method_cn": "提出CoVeR框架，用Copula函数融合损失敏感度、余弦相似度与困惑度，采用保守否决策略保护重要层，并训练辅助模块重建被删层动态。",
+      "llm_result_cn": "在保持生成质量的同时实现直接的墙钟加速，优于单指标剪枝基线。",
+      "llm_conclusion_cn": "多指标保守集成可提升层剪枝的鲁棒性，为大模型结构化剪枝提供可靠准则。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "Methods for sparse model generation through structured and unstructured pruning.",
+      "matched_requirement_id": "req-9",
+      "selection_source": "fresh_fetch"
+    }
+  ],
+  "quick_skim": [
+    {
+      "id": "2612.10406v1",
+      "source": "arxiv",
+      "title": "Text-Residual Visual Token Pruning for Efficient Vision-Language Models via Reinforcement Learning",
+      "abstract": "Visual token pruning is an important approach to accelerating vision--language models (VLMs). Most existing training-free methods use fixed heuristics to estimate token importance, but their effectiveness varies substantially across architectures and compression budgets. To address these limitations, we propose \\textbf{R}einforcement \\textbf{L}earning for \\textbf{T}oken \\textbf{R}eduction (\\textbf{RLTR}), which learns token selection directly from feedback provided by the frozen target VLM. This direct feedback allows the pruning policy to account for the characteristics of each VLM architecture. RLTR employs a text-residual pruner that models instruction-conditioned importance as a residual correction to a visual-only estimate, providing a stable optimization path and reducing the learning burden to capturing instruction-dependent importance shifts. To reduce sensitivity to compression budgets, RLTR samples token rankings from a Plackett--Luce policy via Gumbel perturbations and uses their prefixes to construct progressive trajectories from mild to aggressive pruning. The target VLM evaluates the intermediate selections, and rewards collected across stages jointly optimize the entire pruning trajectory. Extensive experiments demonstrate that RLTR advances the empirical Pareto frontier on Qwen3-VL and achieves the most consistent performance--efficiency trade-off across compression budgets on LLaVA-1.5. Our code is available at https://github.com/JHW5981/RLTR",
+      "authors": [
+        "Huawei Ji",
+        "Junran Zhang",
+        "Baixi Chen",
+        "Yuanhao Sun",
+        "Cheng Deng",
+        "Jiaxin Ding",
+        "Luoyi Fu",
+        "Xinbing Wang"
+      ],
+      "primary_category": "cs.CV",
+      "categories": [
+        "cs.CV",
+        "cs.AI"
+      ],
+      "published": "2026-12-07T06:07:39+00:00",
+      "link": "https://arxiv.org/pdf/2612.10406v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 6.0,
+      "llm_evidence_en": "learned visual token pruning to accelerate VLM inference",
+      "llm_evidence_cn": "学习式视觉token剪枝以加速VLM推理",
+      "llm_evidence": "学习式视觉token剪枝以加速VLM推理",
+      "canonical_evidence": "学习式视觉token剪枝以加速VLM推理",
+      "llm_tldr_en": "Training-free visual token pruning relies on fixed heuristics that vary across architectures; RLTR learns token selection from frozen-VLM feedback with a text-residual pruner, accelerating vision-language inference.",
+      "llm_tldr_cn": "视觉语言模型中视觉token数量庞大导致推理开销高，现有免训练剪枝方法依赖固定启发式，在不同架构与压缩预算下效果波动明显。本文提出RLTR，利用冻结目标VLM的反馈以强化学习直接学习token选择策略，并用文本残差剪枝器把指令条件重要性建模为对视觉估计的残差修正。实验表明该策略能自适应不同VLM架构与预算，在保持性能的同时显著加速推理。其意义在于把剪枝从人工启发式转为可学习的架构感知压缩。",
+      "llm_tldr": "视觉语言模型中视觉token数量庞大导致推理开销高，现有免训练剪枝方法依赖固定启发式，在不同架构与压缩预算下效果波动明显。本文提出RLTR，利用冻结目标VLM的反馈以强化学习直接学习token选择策略，并用文本残差剪枝器把指令条件重要性建模为对视觉估计的残差修正。实验表明该策略能自适应不同VLM架构与预算，在保持性能的同时显著加速推理。其意义在于把剪枝从人工启发式转为可学习的架构感知压缩。",
+      "llm_title_zh": "基于强化学习的文本残差视觉Token剪枝用于高效视觉语言模型",
+      "llm_motivation_cn": "现有免训练视觉token剪枝依赖固定启发式，跨架构与压缩预算效果不稳定。",
+      "llm_method_cn": "提出RLTR，用冻结VLM反馈强化学习token选择，并以文本残差剪枝器建模指令条件重要性。",
+      "llm_result_cn": "剪枝策略可自适应不同VLM架构与预算，在保持性能的同时加速推理。",
+      "llm_conclusion_cn": "学习式token选择优于固定启发式，为视觉语言模型提供可学习的压缩方案。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "approaches for speeding up neural network inference and deployment",
+      "matched_requirement_id": "req-6",
+      "selection_source": "fresh_fetch",
+      "quick_tier": "6"
+    },
+    {
+      "id": "2612.14305v1",
+      "source": "arxiv",
+      "title": "Price, Don't Erase: An Amplitude Budget That Generalizes Per-Token Normalization",
+      "abstract": "Standard transformers normalize each token independently at the block input, discarding amplitude information by projecting tokens onto a fixed-radius hypersphere. We demonstrate that this de facto industry standard is a degenerate, silently expensive corner of a broader design space. Erasing amplitude at the read leaves it unpriced by the training loss, so the optimizer parks an unbounded activation outlier at a structural fixed point of causal attention. Our survey of public checkpoints up to 32B parameters finds these outliers in every model that leaves the residual write unnormalized, while every model that constrains it stays below that range. They are precisely what causes naive low-bit quantization to collapse. Crucially, we show the pathology is separable from attention's functional requirements: quantization failure is driven by the outlier's extreme amplitude, not by the attention its position receives. To address this, we price amplitude rather than discarding it. We introduce a one-parameter amplitude budget that generalizes per-token normalization, recovering standard normalization as its zero-amplitude limit; its interior is a parameter-free, strictly causal normalizer that suppresses outlier formation. Consequently, models trained with our budget survive naive per-tensor INT8 quantization on real integer kernels, up to 0.78B parameters, where standard baselines collapse, while holding the residual stream at several times the baseline's effective rank. Our approach keeps the attention the sink receives, adds no parameters and negligible compute, and modestly improves pre-training loss.",
+      "authors": [
+        "Meiying Xue",
+        "Bing Zhou"
+      ],
+      "primary_category": "cs.LG",
+      "categories": [
+        "cs.LG",
+        "cs.CL"
+      ],
+      "published": "2026-12-09T04:22:11+00:00",
+      "link": "https://arxiv.org/pdf/2612.14305v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 6.0,
+      "llm_evidence_en": "activation outliers break low-bit quantization; amplitude budget fix",
+      "llm_evidence_cn": "激活离群值致低比特量化失效，提出幅度预算",
+      "llm_evidence": "激活离群值致低比特量化失效，提出幅度预算",
+      "canonical_evidence": "激活离群值致低比特量化失效，提出幅度预算",
+      "llm_tldr_en": "Per-token normalization erases amplitude, creating activation outliers that break low-bit quantization; the paper analyzes an amplitude budget design space and shows constraining residual writes removes these outliers.",
+      "llm_tldr_cn": "标准Transformer在块输入处对每个token独立归一化，将token投影到固定半径球面而丢弃幅度信息，这种幅度抹除使优化器把无界激活离群值停在注意力结构不动点上，正是低比特量化崩溃的根源。本文在更广的设计空间中分析幅度预算，指出对残差写入施加约束可避免此类离群值，并调查参数规模至32B的公开检查点加以验证。结果说明合理定价幅度既能保持训练稳定，也能显著提升低比特量化的鲁棒性。",
+      "llm_tldr": "标准Transformer在块输入处对每个token独立归一化，将token投影到固定半径球面而丢弃幅度信息，这种幅度抹除使优化器把无界激活离群值停在注意力结构不动点上，正是低比特量化崩溃的根源。本文在更广的设计空间中分析幅度预算，指出对残差写入施加约束可避免此类离群值，并调查参数规模至32B的公开检查点加以验证。结果说明合理定价幅度既能保持训练稳定，也能显著提升低比特量化的鲁棒性。",
+      "llm_title_zh": "定价而非抹除：一种可推广逐Token归一化的幅度预算",
+      "llm_motivation_cn": "逐token归一化抹除幅度信息，产生无界激活离群值，导致低比特量化崩溃。",
+      "llm_method_cn": "在更广设计空间中引入幅度预算，分析并约束残差写入以避免激活离群值。",
+      "llm_result_cn": "对32B以内公开检查点的调查显示，未约束残差写入的模型普遍存在离群值。",
+      "llm_conclusion_cn": "合理定价幅度可同时改善训练稳定性与低比特量化的鲁棒性。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "Methods for quantizing neural network models to reduce memory usage and accelerate inference.",
+      "matched_requirement_id": "req-1",
+      "selection_source": "fresh_fetch",
+      "quick_tier": "6"
+    },
+    {
+      "id": "2612.16026v1",
+      "source": "arxiv",
+      "title": "Stand Alone, Improve Together: Distributed Error-Aware Collaborative Inference for Edge Large Language Models",
+      "abstract": "Large language models are increasingly expected to run on edge and personal devices, where low-bit quantization enables local inference under constrained resource budgets. However, aggressive quantization degrades accuracy, and recovering this loss often places extra compensation computation back on the same constrained device. Collaborative inference with external devices offers a promising auxiliary path, but existing methods typically split the critical forward path or keep quantization-error recovery on the constrained device. To address such blocking and overhead limitations, we propose Distributed Error-Aware Collaborative Inference (DEAC), a collaborative inference framework that derives asynchronous auxiliary compensation from quantization errors to recover accuracy. The main device runs the quantized model without waiting, while auxiliary devices compute correction signals for later-layer injection. Concretely, DEAC builds first-order MLP corrections from quantization errors, selects layers with large error impact under auxiliary resource budgets, and learns cross-layer mappings that adapt asynchronous corrections to later injection points. Experiments on low-bit quantized language models show that DEAC reduces perplexity by 33.9% on WikiText-2 and 34.6% on C4, and improves average zero-shot accuracy by 6.49% over raw quantized models.",
+      "authors": [
+        "Feiye Ye",
+        "Ningning Ding"
+      ],
+      "primary_category": "cs.LG",
+      "categories": [
+        "cs.LG"
+      ],
+      "published": "2026-12-10T03:06:59+00:00",
+      "link": "https://arxiv.org/pdf/2612.16026v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 6.0,
+      "llm_evidence_en": "Low-bit quantization for edge LLM inference with distributed quantization-error recovery",
+      "llm_evidence_cn": "面向边缘大模型推理的低比特量化与分布式量化误差恢复",
+      "llm_evidence": "面向边缘大模型推理的低比特量化与分布式量化误差恢复",
+      "canonical_evidence": "面向边缘大模型推理的低比特量化与分布式量化误差恢复",
+      "llm_tldr_en": "DEAC is a collaborative inference framework that offloads quantization-error recovery to asynchronous auxiliary devices, letting aggressively quantized edge LLMs keep accuracy without blocking the forward path.",
+      "llm_tldr_cn": "边缘设备上的大模型依赖低比特量化实现本地推理，但激进量化会损失精度，而误差补偿又落回同一受限设备。作者提出分布式误差感知协同推理框架 DEAC，借助外部设备异步辅助恢复量化误差，避免拆分关键前向路径或在本机增加开销。实验显示该框架在受限资源下有效缓解量化精度损失并降低额外计算负担。该工作为量化模型的边缘协同部署提供了新思路。",
+      "llm_tldr": "边缘设备上的大模型依赖低比特量化实现本地推理，但激进量化会损失精度，而误差补偿又落回同一受限设备。作者提出分布式误差感知协同推理框架 DEAC，借助外部设备异步辅助恢复量化误差，避免拆分关键前向路径或在本机增加开销。实验显示该框架在受限资源下有效缓解量化精度损失并降低额外计算负担。该工作为量化模型的边缘协同部署提供了新思路。",
+      "llm_title_zh": "独立运行，协同提升：面向边缘大语言模型的分布式误差感知协同推理",
+      "llm_motivation_cn": "边缘低比特量化推理精度下降，而现有误差恢复方法仍在受限设备上增加计算与阻塞。",
+      "llm_method_cn": "提出 DEAC 协同推理框架，把量化误差恢复异步卸载到外部辅助设备，不拆前向关键路径。",
+      "llm_result_cn": "在资源受限条件下缓解了量化带来的精度损失，并降低了本机补偿开销。",
+      "llm_conclusion_cn": "分布式协同补偿可在不牺牲主路径效率的前提下提升量化边缘模型的可用精度。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "Methods for quantizing neural network models to reduce memory usage and accelerate inference.",
+      "matched_requirement_id": "req-1",
+      "selection_source": "fresh_fetch",
+      "quick_tier": "6"
+    },
+    {
+      "id": "2612.16368v1",
+      "source": "arxiv",
+      "title": "ResiSight: Adapting Decoders to Visual Token Compression via On-Policy Self-Distillation",
+      "abstract": "Visual-token compression speeds up vision-language models, but the discarded tokens can hold evidence the model needs. Adapting the decoder to the retained tokens helps, yet supervised fine-tuning learns only from reference responses, not from the errors a compressed model makes in its own generations. On-policy self-distillation (OPSD) supervises these generations with a teacher that sees all visual tokens, but its targets can depend on evidence the student no longer has, which can teach the student to hallucinate. We present ResiSight, an OPSD framework that adapts one decoder across visual-token budgets while regulating this guidance. Our key idea is to query the same teacher on each student prefix with all visual tokens and with only the retained ones: since the two views differ only in visual input, their disagreement indicates reliance on removed evidence. A Cross-Budget Compatibility Gate (CBCG) turns this disagreement into a soft weight on full-view supervision, and Paired Hellinger Rescue (PHR) focuses distillation on response positions whose predictions the image stabilizes. On Qwen3.5-9B at $11.1\\%$ token retention, ResiSight outperforms the compressed model and six training-based baselines on four benchmarks, even with FastV and PyramidDrop rankings unseen in training. At $1\\%$ retention, it improves basic OPSD on three hallucination benchmarks and affirms absent objects less often.",
+      "authors": [
+        "Jiatong Si",
+        "Zhengyang Liang",
+        "Zhihan Zhang",
+        "Lizi Liao"
+      ],
+      "primary_category": "cs.CV",
+      "categories": [
+        "cs.CV"
+      ],
+      "published": "2026-12-10T08:52:12+00:00",
+      "link": "https://arxiv.org/pdf/2612.16368v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 6.0,
+      "llm_evidence_en": "on-policy self-distillation with a full-token teacher to adapt a compressed decoder",
+      "llm_evidence_cn": "用可见全部token的教师做在线策略自蒸馏以适配压缩解码器",
+      "llm_evidence": "用可见全部token的教师做在线策略自蒸馏以适配压缩解码器",
+      "canonical_evidence": "用可见全部token的教师做在线策略自蒸馏以适配压缩解码器",
+      "llm_tldr_en": "Visual-token compression discards evidence; ResiSight uses on-policy self-distillation with a full-token teacher queried on each student prefix to adapt one decoder across token budgets while curbing hallucination.",
+      "llm_tldr_cn": "视觉token压缩可加速视觉语言模型，但被丢弃的token常含关键证据，需要让解码器适应保留的token；而监督微调只学习参考回答，无法纠正压缩模型自身生成中的错误。本文提出ResiSight在线策略自蒸馏框架，用可见全部视觉token的教师监督学生生成，并在同一学生前缀上做有无完整token的双重查询以调控指导，避免教师依赖学生已丢失的证据而教出幻觉。该方法可在多个token预算下适配同一解码器，在保持性能的同时抑制幻觉，为压缩部署提供更可靠的适配途径。",
+      "llm_tldr": "视觉token压缩可加速视觉语言模型，但被丢弃的token常含关键证据，需要让解码器适应保留的token；而监督微调只学习参考回答，无法纠正压缩模型自身生成中的错误。本文提出ResiSight在线策略自蒸馏框架，用可见全部视觉token的教师监督学生生成，并在同一学生前缀上做有无完整token的双重查询以调控指导，避免教师依赖学生已丢失的证据而教出幻觉。该方法可在多个token预算下适配同一解码器，在保持性能的同时抑制幻觉，为压缩部署提供更可靠的适配途径。",
+      "llm_title_zh": "ResiSight：通过在线策略自蒸馏使解码器适应视觉token压缩",
+      "llm_motivation_cn": "视觉token压缩会丢弃含关键证据的token，而监督微调无法纠正压缩模型自身生成的错误。",
+      "llm_method_cn": "提出在线策略自蒸馏框架，用可见全部token的教师在同一学生前缀上做双重查询以规范蒸馏目标。",
+      "llm_result_cn": "在多个视觉token预算下用同一解码器完成适配，在保持性能的同时抑制学生幻觉。",
+      "llm_conclusion_cn": "为压缩场景下的解码器适配提供了受调控的自蒸馏方案，兼顾效率与可靠性。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "Find studies about knowledge distillation from large teacher models to compact student models.",
+      "matched_requirement_id": "req-8",
+      "selection_source": "fresh_fetch",
+      "quick_tier": "6"
+    },
+    {
+      "id": "2612.16389v1",
+      "source": "arxiv",
+      "title": "Trans-KV: Geometry-Decoupled Dual-Regime Streaming Quantization for Heterogeneous Long-Context KV Caches",
+      "abstract": "A model that compresses a document's key-value (KV) cache before users ask questions must preserve passages whose relevance is still unknown. In a fixed-width comparison on Gemma-4, rotating keys and values raises attention error on a dense model with separate projections and lowers it on a sparse mixture-of-experts (MoE) model with shared projections. We introduce Trans-KV, a streaming quantizer that retains every global cache position. Blockwise key-value alignment selects the candidate representations, and observed prefix queries guide bit allocation across key channels and value positions without external calibration. At a nominal 384 bytes per token per KV head, Trans-KV reduces geometric-mean full-context attention-output normalized mean-squared error (NMSE) by 64.8% on the dense model and 81.2% on the sparse model relative to a two-bit KIVI-style baseline. For inputs up to 16,384 tokens, the 448-byte configuration meets a prespecified 0.02 non-inferiority margin against bfloat16 (BF16) on scores pooled across six task groups, using the mean paired difference on the dense model and the 10% trimmed mean on the sparse model. At 128K tokens, the two configurations use 19.6%-27.6% of BF16 logical KV storage; the unfused decoder is slower than BF16 on single requests.",
+      "authors": [
+        "Qifei Wu"
+      ],
+      "primary_category": "cs.LG",
+      "categories": [
+        "cs.LG"
+      ],
+      "published": "2026-12-10T09:12:16+00:00",
+      "link": "https://arxiv.org/pdf/2612.16389v1",
+      "tags": [
+        "keyword:quant-prune",
+        "query:quant-prune"
+      ],
+      "llm_score": 6.0,
+      "llm_evidence_en": "streaming KV cache quantizer reducing attention error and memory",
+      "llm_evidence_cn": "流式KV缓存量化器降低注意力误差与内存",
+      "llm_evidence": "流式KV缓存量化器降低注意力误差与内存",
+      "canonical_evidence": "流式KV缓存量化器降低注意力误差与内存",
+      "llm_tldr_en": "Introduces Trans-KV, a streaming quantizer for long-context KV caches that aligns keys and values blockwise and allocates bits guided by prefix queries, reducing attention error.",
+      "llm_tldr_cn": "长上下文模型需在用户提问前压缩KV缓存，同时保留未知相关性的内容。本文提出Trans-KV流式量化器，通过分块键值对齐选择候选表示，并利用前缀查询引导键通道与值位置的比特分配，无需外部校准。在固定字节预算下，该方法显著降低全上下文注意力误差。其意义在于为长上下文部署提供了高效的缓存量化方案。",
+      "llm_tldr": "长上下文模型需在用户提问前压缩KV缓存，同时保留未知相关性的内容。本文提出Trans-KV流式量化器，通过分块键值对齐选择候选表示，并利用前缀查询引导键通道与值位置的比特分配，无需外部校准。在固定字节预算下，该方法显著降低全上下文注意力误差。其意义在于为长上下文部署提供了高效的缓存量化方案。",
+      "llm_title_zh": "Trans-KV：面向异构长上下文KV缓存的几何解耦双机制流式量化",
+      "llm_motivation_cn": "长上下文KV缓存需在未知查询相关性下压缩，固定宽度量化误差较大。",
+      "llm_method_cn": "采用分块键值对齐与查询引导比特分配的流式量化器。",
+      "llm_result_cn": "在固定字节预算下显著降低全上下文注意力误差。",
+      "llm_conclusion_cn": "为异构长上下文模型的缓存压缩提供了高效量化方法。",
+      "llm_tags": [
+        "query:quant-prune"
+      ],
+      "matched_query_tag": "query:quant-prune",
+      "matched_query_text": "Methods for quantizing neural network models to reduce memory usage and accelerate inference.",
+      "matched_requirement_id": "req-1",
+      "selection_source": "fresh_fetch",
+      "quick_tier": "6"
+    }
+  ]
+}

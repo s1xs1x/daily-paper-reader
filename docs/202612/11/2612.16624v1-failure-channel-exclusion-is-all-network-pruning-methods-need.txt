@@ -1,0 +1,2262 @@
+Failure Channel Exclusion is All Network Pruning Methods Need
+Yuchen Liu1, Feihu Huang1,2*
+1.College of Computer Science and Technology, Nanjing University of Aeronautics and Astronautics,
+211106, Nanjing, China.
+2.MIIT Key Laboratory of Pattern Analysis and Machine Intelligence,
+211106, Nanjing, China.
+huangfeihu2018@gmail.com
+Abstract
+Recent research on network pruning has shown that vi-
+sual models can eliminate a large number of parameters
+without compromising performance. However, the existing
+pruning methods still struggle with static channel impor-
+tance assessments that fail to capture output behavior of
+each layer.
+In this paper, thus, we design a novel Fail-
+ure Channel Exclusion (FCE) strategy by monitoring out-
+put of each layer for the network pruning methods to im-
+prove their performances. Specifically, we first performed
+an analysis of the activation outputs at each layer of the
+network, and then classified them into three categories: all-
+zero, non-zero, and mixed (zero/non-zero alternation), and
+finally removed components that consistently output zero,
+which allows removing model structure without affecting
+accuracy. Based on this strategy, we propose a pruning
+framework suitable for a variety of visual models, includ-
+ing convolutional neural networks (CNNs) and vision trans-
+formers (ViTs). Recently, most of existing pruning methods
+overlook layer-wise differences. To fill this gap, we further
+propose an Effective-Rank Heavy-Tail Pruning (ERHTP)
+method based on the heavy-tailed self-regularization theory.
+Without exception, our ERHTP method can also improve its
+performance by using our FCE strategy. Empirical results
+across CIFAR-10, CIFAR-100 and ImageNet show that our
+method maintains good accuracy at middle to high pruning
+rates across a variety of visual models, including VGGNets,
+ResNets, MobileNet-V2, and DeiTs.
+1. Introduction
+Over the past few years, the expansion in the scale of Deep
+Neural Networks (DNNs) has significantly advanced the
+field of computer vision [21, 23, 37]. Among them, the
+two main paradigms of visual models, Convolutional Neu-
+*Feihu Huang is the corresponding author.
+ral Networks (CNNs) and Visual Transformers (ViTs), have
+achieved success across a wide range of tasks by residual
+connections [18] and attention mechanisms [50]. However,
+training and inference for these large-scale models are very
+costly and consume a significant amount of energy, which
+is particularly evident in resource-constrained scenarios.
+To tackle the above challenges, many works [15, 28, 47]
+attempt to compress the parameters and size of DNNs.
+Pruning is a popular topic of model compression, including
+unstructured weight pruning and structured pruning meth-
+ods. Compared to unstructured weight pruning, structured
+pruning (i.e., channel pruning) is more friendly to device
+and achieves savings in computational and storage costs
+without requiring any post-processing steps. In this paper,
+thus, we focus on structured pruning for visual models. Re-
+cent works [10, 42, 46, 49] have demonstrated a significant
+parameters reduction with negligible performance loss. Yet
+there has not been much research attempting to determine
+the optimal timing for pruning prior to the pruning process.
+Although the lottery ticket hypothesis [8] and existing re-
+search [29] have demonstrated that optimal sub-networks
+often exist within over-parameterized networks, we believe
+that treating all structures equally and performing impor-
+tance assessments, whether using magnitude-based [14],
+feature map-based [27], gated-based [9] or optimization-
+based [12] methods, is not elegant.
+To support our argument, we analyzed a number of
+pre-trained models. Surprisingly, we found that the acti-
+vation functions commonly used today exhibit three dis-
+tinct characteristics in their outputs across all samples in
+over-parameterized models: (1) All-Zero, (2) Non-Zero,
+and (3) Mixed (zero/non-zero alternation), and these pat-
+terns become increasingly pronounced as the model struc-
+ture (width & depth) expands, in Fig. 1(a). These empirical
+results further confirm that the existing pruning methods di-
+rectly pruning pre-trained models lacks examine. Based on
+this interesting finding, we venture to speculate whether it
+is possible to remove the all-zero structure without loss of
+1
+arXiv:2612.16624v1  [cs.CV]  10 Dec 2026
+
+
+(b)
+ResNet-18
+ViT-S
+MobileNet-V2
+(a)
+ResNet-18
+MobileNet-V2
+ViT-S
+Figure 1. Visual experiment of activation outputs across multiple visual models. (a) Statistics on layer-wise activation outputs for ResNet-
+18, MobileNet-V2, and ViT-S; (b) Comparison of the number of parameters, MACs, and accuracy for the three models before and after
+removing failure channels.
+performance. In Fig. 1(b), we present experimental results
+showing that, in both CNNs and ViTs, fine-tuning for only
+10% of the standard training after removing these channels
+does not decrease accuracy. We consider it more reasonable
+to perform standard pruning tasks on this basis, as it effec-
+tively prevents all structural components from being treated
+unequally.
+What is more, as shown in Tab. 1, we selected three re-
+cently pruning algorithms with open-source code, followed
+their respective configurations, and conducted detailed ex-
+periments under different sparsity settings to demonstrate
+the effectiveness of our failure channel exclusion (FCE).
+Specifically, FCE continues to deliver benefits as the spar-
+sity ratio varies from moderate to high. For example, when
+applied to the ResNet-56 with DepGraph pruning method,
+performance improvements range from 0.16% to 0.30% as
+the sparsity rate increases from 0.3 to 0.7. Thus, when im-
+plementing the pruning algorithm, analyzing and removing
+channels that consistently die can effortlessly reduce the
+performance gap between the original and pruned model.
+Additionally, existing pruning methods for visual mod-
+els typically assign the sparsity budget uniformly across all
+layers, or rely on heuristically designed non-uniform dis-
+tributions, which makes it difficult to prune complex and
+diverse models flexibly. For example, Lin et al. [27] pro-
+pose HRank, which ranks filter importance by the rank of
+their feature maps and removes filters producing low-rank
+maps. However, HRank relies on manually designed heuris-
+tic sparsity rates per layer across different models. In seek-
+ing a more reasonable method to sparsity rate assignments,
+we were inspired by a series of recent works [17, 30, 53],
+including the Heavy-Tailed Self-Regularization (HT-SR)
+Theory [31, 32]. HT-SR analysis the weight matrix of mod-
+els reveals the relationship between the shape of the char-
+Table 1.
+Comparison results of different pruning methods on
+ResNet-56 for CIFAR-10 and VGG-19 for CIFAR-100, without
+and with FCE.
+ResNet-56
+Method
+Sparsity Rate
+0.30
+0.50
+0.70
+FPGM [19]
+93.60
+92.98
+92.54
+FPGM w/ FCE
+93.94
+93.51
+92.80
+LAMP [25]
+93.49
+93.25
+92.55
+LAMP w/ FCE
+93.65
+93.62
+92.72
+DepGraph [6]
+93.88
+93.59
+92.52
+DepGraph w/ FCE
+94.05
+93.89
+92.68
+VGG-19
+Method
+Sparsity Rate
+0.50
+0.65
+0.80
+FPGM [19]
+72.11
+71.78
+70.13
+FPGM w/ FCE
+72.83
+72.79
+70.52
+LAMP [25]
+72.66
+71.93
+70.01
+LAMP w/ FCE
+72.82
+72.17
+70.27
+DepGraph [6]
+73.03
+72.35
+70.68
+DepGraph w/ FCE
+73.24
+72.55
+71.06
+2
+
+
+acteristic spectrum of weight matrix and the training qual-
+ity. The conclusions drawn from the above references in-
+dicate that strong correlations exist among the entries of
+the weight matrix in well-trained models, thereby produc-
+ing an HT structure in the ESD of the layer weight matrix.
+Subsequently, the researchers also proposed a method for
+quantifying HT characteristics by fitting a power law (PL)
+distribution [1], using a metric called PL Alpha Hill. How-
+ever, we found that using it to guide pruning directly within
+the visual model poses certain risks. In Fig. 2, we observed
+the layer-wise results of the PL Alpha Hill metric for four
+visual models. It is evident that while the blue bars are non-
+uniform on a global scale, they are uniform within specific
+local regions (i.e., MobileNet-V2’s 15, 32, 44, and 54 lay-
+ers). Simple and efficient, from the perspective of scale met-
+ric, in Fig. 2, we found that the maximum singular values
+λmax of the weight matrix can be locally calibrated.
+To the best of our knowledge, in the context of structured
+pruning, we are the first work that removes failure channels
+prior to the pruning process. As illustrated in Fig. 3 (a), our
+study provides a framework that can be flexibly adapted to
+pruning strategies, and Fig. 3 (b) is our ERHTP method. We
+performed extensive experiments to examine the generaliz-
+ability of the FCE when applied to visual model pruning,
+and the pruning effectiveness of ERHTP. The evaluation in-
+cluded tests on a variety of datasets and across multiple net-
+work architectures. We summarize our major contributions
+as follows:
+• We design a novel Failure Channel Exclusion (FCE) strat-
+egy for the network pruning methods to improve their per-
+formances. Our empirical analysis reveals that current
+pruning methods that directly process pre-trained mod-
+els lack preliminary examination. By analyzing activa-
+tion outputs, we are able to losslessly remove ineffective
+structures prior to pruning.
+• We propose a pruning framework suitable for a variety of
+visual models, including convolutional neural networks
+(CNNs) and vision transformers (ViTs), based on our
+FCE strategy.
+• We
+present
+an
+Effective-Rank
+Heavy-Tail
+Pruning
+(ERHTP)
+method
+based
+on
+the
+heavy-tailed
+self-
+regularization theory.
+Without exception, our ERHTP
+method can also improve its performance by using our
+FCE strategy.
+• Extensive experiments on CIFAR-10, CIFAR-100, and
+ImageNet demonstrate that our method attains higher
+sparse rates than prior methods while reducing the per-
+formance gap between the pruned and original models.
+2. Proposed Method
+2.1. Notations and Preliminaries
+To make it easier to understand, we’ll first describe some es-
+sential notations. In this paper, we study the pruning prob-
+lem of visual models, including CNNs and ViTs. For CNNs
+[23], we assume a pre-trained model has L convolutional
+layers, and Cl is the number of l-th layer’s channels. Let Wl
+denote the filters in l-th layer, with Wl ∈RCl×Cl−1×kl×kl,
+where Cl and Cl−1 are the number of output channels
+and input channels and, kl is the kernel size. Similarly,
+For ViTs [5], we consider a pre-trained model composed
+of L transformer blocks. Each block l contains a Multi-
+Head Attention (MHA) module and a Feed-Forward Net-
+work (FFN) module. Let Hl denote the number of heads
+in the l-th block. We define the query, key, value, and out-
+put projection matrices for the h-th head as W (l,h)
+Q
+, W (l,h)
+K
+,
+W (l,h)
+V
+∈Rd×dh and W (l,h)
+O
+∈Rdh×d, where d and dh
+are the embedding dimension and dimension of each head,
+respectively. For the FFN module, let W l
+1 ∈Rd×el and
+W l
+2 ∈Rel×d denote the projection matrices, where el is the
+hidden dimension, which is typically 4d. In general, for a
+visual model M with L layers, the structured channel prun-
+ing problem can be expressed as:
+(s1, s2, . . . , sL)∗= arg min L(M(s1, s2, . . . , sL)), (1)
+s.t. P(M(s1, s2, . . . , sL)∗) < T ,
+where sl ∈[0, 1) is the sparsity rate of l-th layers, and L
+is the loss function. P(.) represents an evaluator used to
+determine whether the number of parameters or floating-
+point operations (FLOPs) for a given combination of spar-
+sity rates (s1, s2, . . . , sL) satisfy the resource constraints T .
+2.2. Failure Channel Exclusion
+Definition (Failure Channels): For visual models, includ-
+ing VGGNets [40], ResNets [18], MobileNets [38], and
+ViTs [5], the activation function is widely used. Taking
+ReLU as an example, it is well known that its output is a
+piecewise function, which is identically zero on the nega-
+tive half-axis and preserves the original value on the pos-
+itive half-axis. Given a validation set Dval containing N
+samples, for the n-th input sample, let Ai
+l,n denote the ac-
+tivation value of the i-th channel in the l-th layer. Based
+on the output patterns observed over the dataset Dval, we
+classify each channel into three mutually exclusive cate-
+gories: (1) All-Zero channels, where Ai
+l,n = 0 for all n;
+(2) Non-Zero channels, where Ai
+l,n > 0 for all n; and (3)
+Mixed (zero/non-zero alternation) channels, which con-
+tain both positive activations (∃Ai
+l,n1 > 0) and zero activa-
+tions (∃Ai
+l,n2 = 0).
+3
+
+
+ResNet-18
+MobileNet-V2
+DeiT-S
+ViT-S
+Figure 2. Visualization of training quality for multiple vision models, where the blue bars represent the shape metric PL Alpha Hill metric
+and the orange bars represent the scale metric maximum singular value λmax of the corresponding weight matrix.
+Effective-Rank Heavy-Tail Pruning (ERHTP) 
+Empirical Spectral Density
+Tail Index α
+Sub-matrix 
+Sampling
+α
+Sparsity Rate
+✄ Joint Cluster Center +Top-K Pruning
+...
+Top-K
+Low
+High
+  
+Weight
+Matrix W
+λ max  Adjustment
+Datasets Input
+All-Zero
+Layer-wise Channel Output Analysis
+Non-Zero
+Mixed
+Dead Channel 
+Identification
+Failure Channel Exclusion (FCE) 
+Finetuning & Test
+Compressed Model
+↓ Parameters
+↓ FLOPs
+Accuracy Maintained
+Trainset
+Testset
+✄ Dead Channel Structured Remove
+Reconstructed Network
+Original Network
+Flexible Pruning 
+Strategies
+(b)
+(a)
+Figure 3. The flowchart of FCE strategy and ERHTP pruning method. (a) FCE is designed to analyze the outputs of each layer in the
+network before pruning is performed and to remove channels that exhibit failure across all samples. (b) ERHTP relies on the HT-SR theory
+to guide and adjust the hierarchical sparsity of the allocation layer based on the λmax, while simultaneously achieving effective pruning.
+This classification method describes the sparsity of chan-
+nel activation caused by nonlinear functions across all ob-
+served samples and spatial locations: channels with con-
+stantly zero values remain inactive, channels with con-
+stantly non-zero values exhibit dense activation, and chan-
+nels with mixed activation patterns indicate that their acti-
+vation patterns depend on the input sample or spatial loca-
+tion. Among these categories, specifically, we define chan-
+nels whose activation output is consistently zero as failure
+channels. Accordingly, the number and proportion of fail-
+ure channels in l-th layer are N fail
+l
+. Thus, the failure rate of
+l-th layer can be further defined as:
+ρfail
+l
+= N fail
+l
+Cl
+,
+(2)
+where Cl denotes the number of channels in l-th layer. A
+larger ρfail
+l
+indicates that a greater proportion of channels
+produce no activations. This output-based statistic identi-
+fies potentially redundant channels, whose removal prior to
+structured pruning prevents the subsequent channel impor-
+tance evaluation from being diluted or distorted.
+2.3. Effective-Rank Heavy-Tail Pruning
+Heavy-Tail Metric: To assess the heavy-tailedness of the
+network weights, given a weight matrix Wl of the l-th layer,
+we compute the eigenvalues of its correlation matrix Xl =
+W ⊤
+l Wl to obtain the ESD. We then fit a power-law density
+function p(λ) to the heavy-tailed portion of the ESD within
+the interval [λmin, λmax], in the form of:
+p(λ) ∝λ−α, λmin < λ < λmax.
+(3)
+To approximate α, as [30, 53] mentioned, we use the Hill
+4
+
+
+estimator following the power-law fitting, where a lower
+value indicates a more pronounced heavy-tailed character-
+istic. Formally, given the eigenvalues {λi}n
+i=1 sorted in as-
+cending order, the Hill estimator is defined as:
+PL Alpha Hill = 1 +
+k
+k
+∑︂
+i=1
+ln λn−i+1
+λn−k
+(4)
+where k is used to control the cutoff point for the tail fit.
+In addition, to eliminate aspect ratio bias, we adopted the
+same strategy as in [20] when actually calculating α, we di-
+vided the entire matrix into overlapping submatrices with a
+fixed aspect ratio. In Fig. 2, the α values estimated from
+various models indicate heterogeneous heavy-tailed behav-
+ior across different layers. To ensure a non-uniform dis-
+tribution of sparsity at both the global and local levels un-
+der specific resource constrained sparsity requirements, we
+reorder the data in ascending order of layer α and formu-
+late layer grouping as an optimal one-dimensional contigu-
+ous segmentation problem. We divide the L layers into K
+groups, and the objective is to minimize the sum of squared
+errors within each group:
+E(K) = min
+I
+K
+∑︂
+t=1
+∑︂
+i∈It
+(α(i) −µt)2,
+(5)
+where I = {I1, . . . , IK} denotes a partition into contigu-
+ous intervals, and µt is the mean exponent of group It. We
+solve this problem using dynamic programming and select
+K refer to Bayesian Information Criterion (BIC) [39]:
+BIC(K) = L ln max(E(K), ε0)
+L
++ 2K ln L,
+(6)
+where L is the number of layers and ε0 ensures numerical
+stability. This procedure adaptively groups layers with sim-
+ilar heavy-tail characteristics without manually specifying
+group boundaries.
+To adjust the sparsity distribution with scale metrics, we
+estimate the maximum eigenvalue λi,max of each layer and
+normalize its logarithm within each group It, yielding ˜λi ∈
+[0, 1]. We then calibrate the heavy-tail exponent as:
+αadj
+i
+= ˆαi −ϵRt
+(︃
+˜λi −1
+2
+)︃
+,
+i ∈It,
+(7)
+where Rt denotes the exponent range within group It and ϵ
+is the hyperparameter that controls the calibration strength.
+This calibration process adaptively adjusts the heavy-tailed
+index based on the degree of heterogeneity within the group,
+thereby more accurately determining the sparsity rate for
+subsequent allocation, as formulated below:
+sl = η
+[︄
+s1 + αadj
+l
+−αadj
+min
+αadj
+max −αadj
+min
+(s2 −s1)
+]︄
+,
+(8)
+where s1 and s2 control the range of sparsity, while η acts
+as a normalization factor to rescale all projected sparsities
+to meet the target global sparsity level.
+Effective-Rank
+Pruning:
+Inspired
+by
+the
+recent
+widespread use of matrix analysis methods in DNNs
+[30, 48], we believe that the structural redundancy in large
+pre-trained models stems from overlaps between structural
+components. Specifically, we extract the feature maps of
+each layer and compute the Pearson correlation matrix R.
+To determine the intrinsic number of independent feature
+directions, we compute the effective rank of R via spectral
+entropy. Let {λi}C
+i=1 be the eigenvalues of R, normalized
+as ˆλi = λi/ ∑︁
+j λj and the effective rank is defined as:
+erank(R) = exp
+(︄
+−
+C
+∑︂
+i=1
+ˆλi ln ˆλi
+)︄
+.
+(9)
+According to the layer-wise sparsity rate sl, we then
+select the most representative channels rather than relying
+solely on the magnitude of the weights. Specifically, for
+each cluster, we first identify the channel with the highest
+average internal correlation as the cluster center:
+c∗= arg max
+i∈C
+1
+|C| −1
+∑︂
+j∈C,j̸=i
+Rij.
+(10)
+After the selected centers of all clusters are retained, the
+remaining channels are sorted using the Slimming Pruner
+[28], which utilizes the scaling parameters of batch normal-
+ization, to form a Top-K retained set, thereby preserving the
+original performance to the greatest extent possible.
+3. Experiments
+3.1. Implementation Details
+In this section, to verify our method, we apply CIFAR-10
+[22], CIFAR-100 [22] and ImageNet [4] as benchmarks.
+For visual models, we choose mainstream models, includ-
+ing VGGNet [40], ResNet [18], MobileNet [38], ViT [5],
+and DeiT [43] models. We use various evaluation metrics
+to test the pruning performance. All experiments are based
+on PyTorch [36]. For CIFAR-10 and CIFAR-100, we use
+Stochastic Gradient Descend (SGD) optimizer to train the
+models from scratch for 200 epochs whose learning rate
+is 0.1, momentum is 0.9, and weight decay is 5 × 10−4.
+All experiments use the standard data augmentation and
+preprocessing protocols, as commonly adopted in CIFAR
+benchmarks. For ImageNet, we directly use the official pre-
+trained model. After pruning, we reduce the learning rate
+by 10×, and use settings similar to the training stage for
+5
+
+
+fine-tuning. Since most papers do not make their complete
+experimental code open source, all benchmark comparison
+results are taken from their own reports to ensure consis-
+tency in the comparisons. Additionally, our ERHTP uses a
+pruned model following FCE by default. We conduct all ex-
+periments on a machine fitted with a single NVIDIA RTX
+4090 GPU.
+3.2. CIFAR-10 Results
+In Tab. 2, we show the comparative experimental results
+of ERHTP on CIFAR-10 across ResNet-18/56, MobileNet-
+V2, and ViT-S. For ResNet-18, compared with OTOv2
+and ATO, our method achieves the highest speedup while
+maintaining the similar accuracy on ∆-Acc. Similarly, for
+ResNet-56, our method shows superior performance at ap-
+proximately 55% FLOPs compression ratios. For example,
+our method reduces 4.2% more FLOPs than HRank and im-
+proves the accuracy by 0.32% (ERHTP +0.23% vs. HRank
+-0.09%) and our method improves accuracy by 0.40% over
+OCSPruner at a comparable FLOPs and speedup (ER-
+HTP 2.18× vs. OCSPruner 2.13×). MobileNet-V2 is a
+lightweight and efficient computational model that is dif-
+ficult to prune, with pruning rates of around 40% for all
+models. For MobileNet-V2, compared to SCOP and DDNP,
+our method reduces 14.4% and 11.7% more FLOPs, but im-
+proves the accuracy by 0.74%. ERHTP achieves the highest
+compression, compared with the second best method ATO,
+our method has a 0.41% improvement in terms of top-1 ac-
+curacy (ERHTP +0.74% vs. ATO +0.33%).
+3.3. CIFAR-100 Results
+For CIFAR-100, which is a fine-grained extension of
+CIFAR-10 with the same image count and resolution but
+10× more classes. In Tab. 3, we use VGG-19 and ResNet-
+18 to verify the pruning performance of our method. For
+VGG-19, our method achieves a 6.06× speedup while re-
+ducing FLOPs by approximately the same as Kron-OBD,
+and attains a higher accuracy.
+Compared with pruning
+methods that require more careful design, such as Eigen-
+Damage and GReg, although our method has a loss in re-
+ducing FLOPs, it performs better and is simpler and more
+efficient (ERHTP -5.28% vs. EigenDamage -8.16%). In
+addition, we believe that adding FCE to the above method
+will achieve better results than the original approach. For
+ResNet-18, compared with two recent works OTOv2 and
+ATO, our algorithm prunes more FLOPs and enhance the
+performance of the pruned model.
+3.4. ImageNet Results
+In pruning tasks, ImageNet serves as a large-scale bench-
+mark that is more relevant to real applications and is also
+more sensitive to pruning.
+To evaluate the performance
+on mainstream visual models, we select the widely used
+Table 2. Pruning performance on CIFAR-10 is summarized as fol-
+lows, and + and - denoting a gain or loss relative to the baseline.
+Method
+Pruned Acc
+(%)
+∆-Acc
+(%)
+↓FLOPs
+(%)
+Speedup
+(×)
+ResNet-18
+94.36
+-
+-
+1.00
+OTOv2 [3]
+92.86
+-0.16
+79.7
+4.93
+ATO [46]
+94.51
++0.10
+79.8
+4.95
+ERHTP80%
+94.44
++0.08
+80.7
+5.17
+ResNet-56
+93.42
+-
+-
+1.00
+FPGM [19]
+93.49
+-0.10
+52.6
+2.11
+HRank [27]
+93.17
+-0.09
+50.0
+2.00
+DDNP [11]
+93.83
++0.21
+51.0
+2.04
+ATO [46]
+93.50
++0.24
+55.0
+2.22
+OCSPruner [13]
+93.80
+-0.17
+53.1
+2.13
+ERHTP53%
+93.65
++0.23
+54.2
+2.18
+MobileNet-V2
+94.53
+-
+-
+1.00
+DMC [9]
+94.49
++0.26
+40.0
+1.67
+SCOP [42]
+94.24
+-0.24
+40.3
+1.68
+DDNP [11]
+94.81
++0.23
+43.0
+1.75
+ATO [46]
+94.78
++0.33
+45.8
+1.84
+ERHTP55%
+95.27
++0.74
+54.7
+2.20
+Table 3. Pruning performance on CIFAR-100 is summarized as
+follows, and + and - denoting a gain or loss relative to the baseline.
+Method
+Pruned Acc
+(%)
+∆-Acc
+(%)
+↓FLOPs
+(%)
+Speedup
+(×)
+VGG-19
+73.62
+-
+-
+1.00
+NN Slimming [28]
+58.69
+-14.65
+77.6
+4.46
+Kron-OBD [44]
+60.70
+-12.64
+82.6
+5.75
+EigenDamage [44]
+65.18
+-8.16
+88.6
+8.77
+GReg [45]
+67.75
+-6.27
+88.7
+8.85
+ERHTP84%
+68.34
+-5.28
+83.5
+6.06
+ResNet-18
+77.75
+-
+-
+1.00
+OTOv2 [3]
+74.96
+-
+39.8
+1.66
+ATO [46]
+76.79
+-1.16
+40.1
+1.67
+ERHTP46%
+78.81
++1.06
+46.4
+1.87
+ResNet-34/50 and DeiT-T/S as our test model in Tab. 4. For
+ResNet-34, our method achieves 1.78× speedup at 43.9%
+FLOPs reduction, and the ∆-Acc is the lowest. Compared
+to the recent ATO algorithm, we can improve 0.04% accu-
+6
+
+
+Table 4. Pruning performance on ImageNet is summarized as fol-
+lows, and + and - denoting a gain or loss relative to the baseline.
+Method
+Pruned Acc
+(%)
+∆-Acc
+(%)
+↓FLOPs
+(%)
+Speedup
+(×)
+ResNet-34
+73.31
+-
+-
+1.00
+FPGM [19]
+72.63
+-1.29
+41.5
+1.71
+SCOP [42]
+72.62
+-0.69
+44.8
+1.87
+DMC [9]
+72.57
+-0.73
+43.4
+1.77
+ATO [46]
+72.92
+-0.39
+44.1
+1.79
+ERHTP44%
+72.96
+-0.35
+43.9
+1.78
+ResNet-50
+76.15
+-
+-
+1.00
+LeanFlex-GKP [51]
+75.62
+-0.51
+33.1
+1.49
+TMI-GKP [52]
+75.53
+-0.62
+33.2
+1.50
+HRank [27]
+74.98
+-1.17
+43.8
+1.78
+SCOP [42]
+75.26
+-0.89
+54.6
+2.20
+OCSPruner [13]
+75.49
+-0.80
+57.0
+2.33
+ERHTP47%
+76.17
++0.02
+47.0
+1.88
+ERHTP56%
+75.92
+-0.23
+55.8
+2.26
+racy after pruning under comparable FLOPs. For ResNet-
+50, which is a extended version of residual network, and
+is used as a common structure for visual tasks.
+In this
+model, we conduct two compression rate (47% & 56%) to
+test our ERHTP’s performance between sota models. Obvi-
+ously, under 47% pruning setting, our method can prune
+more FLOPs while improve the pruned model’s perfor-
+mance in terms of ∆-Acc across LeanFlex-GKP, TMI-GKP
+and HRank. Similarly, our method also achieves best results
+among those in the 54%–57% compression range.
+4. Ablation Study
+4.1. Ablation for Removal of Failure Channels
+As we mentioned above, nowadays pruning algorithms di-
+rectly prune the original models, which calculate the impor-
+tance of each channel at the same level by default. In Fig. 1,
+we have initiated preliminary discussions, and these chan-
+nels actually exhibit three distinct characteristics. To further
+explore this issue, in Tab. 5, we conducted exhaustive tests
+on MobileNet-V2. We use the following simplified nota-
+tion: AZ: All-Zero channels; NZ: Non-Zero channels, and
+MX: Mixed zero and non-zero channels.
+The experimental results in Tab. 5 are consistent with our
+expectations, when the all-zero channel is removed, the ac-
+curacy of original model increases further. Because these
+channels occupy the original parameter space but do not
+participate in learning, they interfere with the updating of
+effective parameters. Additionally, when the key channels
+Table 5. Ablation experiments on different types of channels.
+Method
+Remove Strategy
+Pruned Acc (%)
+∆-Acc (%)
+AZ
+NZ
+MX
+Baseline
+-
+-
+-
+94.53
+-
+MobileNet-V2
+✓
+95.13
++0.60
+✓
+94.90
++0.37
+✓
+10.00
+-84.53
+✓
+✓
+94.88
++0.35
+✓
+✓
+10.00
+-84.53
+that continuously change during feature learning were re-
+moved, the accuracy naturally suffered a catastrophic drop.
+Surprisingly, we also observed that removing all channels
+that are non-zero across all samples does not degrade accu-
+racy either. We assume these channels, which consistently
+remain non-zero, primarily learn low-frequency representa-
+tions that are common across the entire image, including lu-
+minance, texture, and color. They do not encode local spa-
+tial details but act more like learnable biases with an overall
+linear variation. Furthermore, this linear elimination can be
+restored by the DNNs through their own fitting processes.
+In addition, we visualized the activation heatmap from an
+interpretable perspective, as shown in Fig. 4. Clearly, the
+visualization results are consistent with our analysis.
+4.2. Effect of FCE
+After understanding the principles behind FCE, to investi-
+gate the specific changes its incorporation brings to pruned
+models, we selected our ERHTP model and two popular
+pruning methods [6, 19], and conducted experiments using
+their official code. Specifically, unlike the accuracy metrics
+that have been discussed repeatedly in the past, we believe
+that removing these failure channels eliminates the noise
+and redundancy caused by model overfitting, thereby mak-
+ing the model more robust. In Fig. 5, we can find that
+pruning directly on the original model, whilst eliminating
+redundant channels, resulted in an extremely sharp cliff in
+the parameter space due to the abrupt removal of channels.
+Even a slight step in a random direction caused the loss
+to skyrocket. Although our ERHTP achieves a lower loss
+than other methods, it also has this issue. However, when
+FCE was introduced prior to pruning, the model was first
+reduced to a flat, wide basin, and thereafter, regardless of
+the splicing pruning used, this flat manifold was fully pre-
+served, and the fine-tuned model converged further within
+this basin. These results further demonstrate that remov-
+ing failed channels before pruning can effectively balance
+compression ratio and robust generalization ability.
+7
+
+
+(a) Original Images
+(b) All-Zero Channels
+(c) Non-Zero Channels
+(d) Mixed Channels
+Figure 4. Visualization of activation heatmaps for the three channel types based on 10 images randomly selected from ImageNet. (a)
+original images sampled from the dataset; (b) Channels that were not activated in any of the samples, meaning there are no regions
+of interest; (c) Activation channels that are non-zero in all samples, capturing low-frequency boundary information; (d) Channels that
+continuously change, focusing on local features strongly correlated with the input content.
+4.3. Effect of Our ERHTP Pruning
+To demonstrate the effectiveness of the sparsity allocation
+pruning method we proposed, which combines heavy-tailed
+self-regularization with shape and scale metrics, we con-
+ducted experiments on CIFAR-10 and ImageNet. Tab. 9
+shows the results, where w/o and w/ FCE denote the results
+obtained by applying ERHTP pruning directly to the orig-
+inal model without using the FCE and with FCE, respec-
+tively. We can see that without removing failure channel
+before pruning process, our method achieves results com-
+parable to those of recent work at the similar FLOPs re-
+duction. For example, compared with FPGM and HRank
+on ResNet-56, ERHTPw/o FCE improves accuracy by 0.20%
+and 0.21% (see Tab. 6). Similarly, on MobileNet-V2 and
+ResNet-50, our method achieved comparable results at the
+same compression rate. This demonstrates that, in addition
+to popular scale metrics, shape metrics can also be applied
+to pruning tasks, providing new insights for future research.
+In addition, after applying FCE prior to our ERHTP, without
+a doubt, the pruning performance on the three baseline mod-
+els improved by 0.12% to 0.48%. Furthermore, for models
+with more failure channels, such as MobileNet-V2, prun-
+ing can reduce computational load even further while still
+improving performance.
+5. Conclusion
+In this paper, we designed a novel Failure Channel Ex-
+clusion (FCE) strategy by monitoring the activation out-
+puts of each layer to improve the performance of network
+pruning methods. Based on this strategy, we proposed an
+effective pruning framework suitable for a variety of vi-
+sual models, including CNNs and ViTs. Meanwhile, we
+Original
+FPGM
+FCE
+FCE+FPGM
+FCE+ DepGraph
+DepGraph
+FCE+ ERHTP
+ERHTP
+Figure 5. Comparison of model loss landscape maps before and
+after applying FCE across different pruning methods.
+presented an ERHTP method based on the heavy-tailed
+self-regularization theory. Without exception, our ERHTP
+method can also improve its performance by using our
+FCE strategy. Experimental results on various mainstream
+benchmark datasets and models show that our method con-
+sistently performs better than previous pruning methods.
+LLM Usage Statement
+No LLM or AI-assisted tools were used in this paper. All
+content, figures, tables, and analyses in this paper are our
+original work.
+References
+[1] Jeff Alstott, Ed Bullmore, and Dietmar Plenz. powerlaw:
+a python package for analysis of heavy-tailed distributions.
+PloS one, 9(1):e85777, 2014. 3
+8
+
+
+Table 6.
+Pruning results on ResNet-56 and MobileNet-V2 on
+CIFAR-10 and ResNet-50 on ImageNet are outlined below.
+Method
+Pruned Acc
+(%)
+↓Params
+(%)
+↓FLOPs
+(%)
+Speedup
+(×)
+ResNet-56
+93.42
+-
+-
+1.00
+FPGM [19]
+93.49
+-0.10
+52.6
+2.11
+HRank [27]
+93.17
+-0.09
+50.0
+2.00
+ERHTP w/o FCE
+93.53
++0.11
+52.1
+2.09
+ERHTP w/ FCE
+93.65
++0.23
+54.2
+2.18
+MobileNet-V2
+94.53
+-
+-
+1.00
+SCOP [42]
+94.24
+-0.24
+40.3
+1.68
+DMC [9]
+94.49
++0.26
+40.0
+1.67
+ERHTP w/o FCE
+94.79
++0.26
+43.2
+1.76
+ERHTP w/ FCE
+95.27
++0.74
+54.7
+2.20
+ResNet-50
+76.15
+-
+-
+1.00
+SCOP [42]
+75.26
+-0.89
+54.6
+2.20
+OCSPruner [13]
+75.49
+-0.80
+57.0
+2.33
+ERHTP w/o FCE
+75.52
+-0.63
+55.7
+2.26
+ERHTP w/ FCE
+75.92
+-0.23
+55.8
+2.26
+[2] Tianlong Chen, Yu Cheng, Zhe Gan, Lu Yuan, Lei Zhang,
+and Zhangyang Wang. Chasing sparsity in vision transform-
+ers: An end-to-end exploration. Advances in neural informa-
+tion processing systems, 34:19974–19988, 2021. 3
+[3] Tianyi Chen, Luming Liang, Tianyu Ding, Zhihui Zhu, and
+Ilya Zharkov. OTOv2: Automatic, generic, user-friendly. In
+The Eleventh International Conference on Learning Repre-
+sentations, 2023. 6
+[4] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li,
+and Li Fei-Fei. Imagenet: A large-scale hierarchical image
+database. In 2009 IEEE conference on computer vision and
+pattern recognition, pages 248–255. Ieee, 2009. 5, 2
+[5] Alexey Dosovitskiy.
+An image is worth 16x16 words:
+Transformers for image recognition at scale. arXiv preprint
+arXiv:2010.11929, 2020. 3, 5
+[6] Gongfan Fang, Xinyin Ma, Mingli Song, Michael Bi Mi, and
+Xinchao Wang. Depgraph: Towards any structural pruning.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 16091–16101. IEEE,
+2023. 2, 7
+[7] Gongfan Fang, Xinyin Ma, Michael Bi Mi, and Xinchao
+Wang. Isomorphic pruning for vision models. In European
+Conference on Computer Vision, pages 232–250. Springer,
+2024. 3
+[8] Jonathan Frankle and Michael Carbin. The lottery ticket hy-
+pothesis: Finding sparse, trainable neural networks. arXiv
+preprint arXiv:1803.03635, 2018. 1
+[9] Shangqian Gao, Feihu Huang, Jian Pei, and Heng Huang.
+Discrete model compression with resource constraint for
+deep neural networks. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+1896–1905. IEEE, 2020. 1, 6, 7, 9
+[10] Shangqian Gao, Feihu Huang, Weidong Cai, and Heng
+Huang. Network pruning via performance maximization. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 9266–9276, 2021. 1
+[11] Shangqian Gao, Feihu Huang, Yanfu Zhang, and Heng
+Huang.
+Disentangled differentiable network pruning.
+In
+European Conference on Computer Vision, pages 328–345.
+Springer, 2022. 6
+[12] Shangqian Gao, Yanfu Zhang, Feihu Huang, and Heng
+Huang. Bilevelpruning: Unified dynamic and static channel
+pruning for convolutional neural networks. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 16090–16100. IEEE, 2024. 1
+[13] Deepak Ghimire, Dayoung Kil, Seonghwan Jeong, Jae-
+sik Park, and Seong-heum Kim.
+One-cycle structured
+pruning via stability-driven subnetwork search.
+In 2026
+IEEE/CVF Winter Conference on Applications of Computer
+Vision (WACV), pages 5467–5476. IEEE, 2026. 6, 7, 9
+[14] Song Han, Jeff Pool, John Tran, and William Dally. Learn-
+ing both weights and connections for efficient neural net-
+work. Advances in neural information processing systems,
+28, 2015. 1
+[15] Song Han, Huizi Mao, and William J Dally.
+Deep com-
+pression: Compressing deep neural networks with pruning,
+trained quantization and huffman coding. 2016. 1
+[16] Babak Hassibi, David G Stork, and Gregory J Wolff. Optimal
+brain surgeon and general network pruning. In IEEE interna-
+tional conference on neural networks, pages 293–299. IEEE,
+1993. 1
+[17] Di He, Songjun Tu, Ajay Jaiswal, Li Shen, Ganzhao Yuan,
+Shiwei Liu, and Lu Yin. Alphadecay: Module-wise weight
+decay for heavy-tailed balancing in llms. Advances in Neural
+Information Processing Systems, 38:29745–29768, 2026. 2,
+1
+[18] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 770–778, 2016. 1, 3, 5
+[19] Yang He, Ping Liu, Ziwei Wang, Zhilan Hu, and Yi
+Yang.
+Filter pruning via geometric median for deep con-
+volutional neural networks acceleration. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 4340–4349, 2019. 2, 6, 7, 9
+[20] Yuanzhe Hu, Kinshuk Goel, Vlad Killiakov, and Yaoqing
+Yang. Eigenspectrum analysis of neural networks without
+aspect ratio bias. In Forty-second International Conference
+on Machine Learning, 2025. 5
+[21] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C Berg, Wan-Yen Lo, et al. Segment any-
+thing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 4015–4026,
+2023. 1
+[22] Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple
+layers of features from tiny images. 2009. 5, 1
+9
+
+
+[23] Alex Krizhevsky, Ilya Sutskever, and Geoffrey E Hinton.
+Imagenet classification with deep convolutional neural net-
+works. Advances in neural information processing systems,
+25, 2012. 1, 3
+[24] Yann LeCun, John Denker, and Sara Solla. Optimal brain
+damage. Advances in neural information processing systems,
+2, 1989. 1
+[25] Jaeho Lee, Sejun Park, Sangwoo Mo, Sungsoo Ahn, and Jin-
+woo Shin. Layer-adaptive sparsity for the magnitude-based
+pruning. In International Conference on Learning Represen-
+tations, 2021. 2
+[26] Hao Li, Asim Kadav, Igor Durdanovic, Hanan Samet, and
+Hans Peter Graf. Pruning filters for efficient convnets. In In-
+ternational Conference on Learning Representations, 2017.
+1
+[27] Mingbao Lin, Rongrong Ji, Yan Wang, Yichen Zhang,
+Baochang Zhang, Yonghong Tian, and Ling Shao. Hrank:
+Filter pruning using high-rank feature map. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition, pages 1529–1538, 2020. 1, 2, 6, 7, 9
+[28] Zhuang Liu, Jianguo Li, Zhiqiang Shen, Gao Huang,
+Shoumeng Yan, and Changshui Zhang. Learning efficient
+convolutional networks through network slimming. In Pro-
+ceedings of the IEEE international conference on computer
+vision, pages 2736–2744, 2017. 1, 5, 6
+[29] Zhuang Liu, Mingjie Sun, Tinghui Zhou, Gao Huang, and
+Trevor Darrell.
+Rethinking the value of network pruning.
+In International Conference on Learning Representations,
+2019. 1
+[30] Haiquan Lu, Yefan Zhou, Shiwei Liu, Zhangyang Wang,
+Michael W Mahoney, and Yaoqing Yang.
+Alphapruning:
+Using heavy-tailed self regularization theory for improved
+layer-wise pruning of large language models.
+Advances
+in neural information processing systems, 37:9117–9152,
+2024. 2, 4, 5, 1
+[31] Charles H Martin and Michael W Mahoney. Heavy-tailed
+universality predicts trends in test accuracies for very large
+pre-trained deep neural networks. In Proceedings of the 2020
+SIAM International Conference on Data Mining, pages 505–
+513. SIAM, 2020. 2, 1
+[32] Charles H Martin and Michael W Mahoney. Implicit self-
+regularization in deep neural networks: Evidence from ran-
+dom matrix theory and implications for learning. Journal of
+Machine Learning Research, 22(165):1–73, 2021. 2, 1
+[33] Charles H Martin, Tongsu Peng, and Michael W Mahoney.
+Predicting trends in the quality of state-of-the-art neural net-
+works without access to training or testing data. Nature Com-
+munications, 12(1):4122, 2021. 1
+[34] Ari Morcos, Haonan Yu, Michela Paganini, and Yuandong
+Tian. One ticket to win them all: generalizing lottery ticket
+initializations across datasets and optimizers. Advances in
+neural information processing systems, 32, 2019. 1
+[35] Zizheng Pan, Bohan Zhuang, Jing Liu, Haoyu He, and Jian-
+fei Cai. Scalable vision transformers with hierarchical pool-
+ing. In 2021 IEEE/CVF international conference on com-
+puter vision (ICCV), pages 367–376. IEEE, 2021. 3
+[36] Adam Paszke, Sam Gross, Soumith Chintala, Gregory
+Chanan, Edward Yang, Zachary DeVito, Zeming Lin, Al-
+ban Desmaison, Luca Antiga, Adam Lerer, et al. Automatic
+differentiation in pytorch. 2017. 5
+[37] Joseph Redmon, Santosh Divvala, Ross Girshick, and Ali
+Farhadi. You only look once: Unified, real-time object detec-
+tion. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 779–788, 2016.
+1
+[38] Mark Sandler, Andrew Howard, Menglong Zhu, Andrey
+Zhmoginov, and Liang-Chieh Chen.
+Mobilenetv2:
+In-
+verted residuals and linear bottlenecks. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 4510–4520. Ieee, 2018. 3, 5
+[39] Gideon Schwarz. Estimating the dimension of a model. The
+annals of statistics, pages 461–464, 1978. 5
+[40] Karen Simonyan and Andrew Zisserman. Very deep convo-
+lutional networks for large-scale image recognition. arXiv
+preprint arXiv:1409.1556, 2014. 3, 5
+[41] Zhenfeng Su, Kang Zhao, Han Bao, Tao Yuan, Zhongzhe
+Hu, Xianzhi Yu, and Wenxuan Wang.
+Rethinking depth
+pruning for vision transformers: A heterogeneity-aware per-
+spective.
+In Forty-third International Conference on Ma-
+chine Learning, 2026. 1
+[42] Yehui Tang, Yunhe Wang, Yixing Xu, Dacheng Tao, Chun-
+jing Xu, Chao Xu, and Chang Xu. Scop: Scientific control
+for reliable neural network pruning. Advances in Neural In-
+formation Processing Systems, 33:10936–10947, 2020. 1, 6,
+7, 9
+[43] Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco
+Massa, Alexandre Sablayrolles, and Herv´e J´egou. Training
+data-efficient image transformers & distillation through at-
+tention. In International conference on machine learning,
+pages 10347–10357. PMLR, 2021. 5
+[44] Chaoqi Wang, Roger Grosse, Sanja Fidler, and Guodong
+Zhang. Eigendamage: Structured pruning in the kronecker-
+factored eigenbasis. In International conference on machine
+learning, pages 6566–6575. PMLR, 2019. 6
+[45] Huan Wang, Can Qin, Yulun Zhang, and Yun Fu. Neural
+pruning via growing regularization. In International Confer-
+ence on Learning Representations, 2021. 6
+[46] Xidong Wu, Shangqian Gao, Zeyu Zhang, Zhenzhen Li,
+Runxue Bao, Yanfu Zhang, Xiaoqian Wang, and Heng
+Huang.
+Auto-train-once: Controller network guided au-
+tomatic network pruning from scratch.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 16163–16173, 2024. 1, 6, 7
+[47] Zhuguanyu Wu, Shihe Wang, Jiayi Zhang, Jiaxin Chen, and
+Yunhong Wang. Fima-q: Post-training quantization for vi-
+sion transformers by fisher information matrix approxima-
+tion. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 14891–14900,
+2025. 1
+[48] Liangwei Yang, Yuhui Xu, Juntao Tan, Doyen Sahoo, Caim-
+ing Xiong, Huan Wang, Shelby Heinecke, et al. Entropy-
+based block pruning for efficient large language models.
+In International Conference on Learning Representations,
+pages 103724–103740, 2026. 5
+10
+
+
+[49] Fang Yu, Kun Huang, Meng Wang, Yuan Cheng, Wei Chu,
+and Li Cui. Width & depth pruning for vision transformers.
+In Proceedings of the AAAI conference on artificial intelli-
+gence, pages 3143–3151, 2022. 1, 3
+[50] Xiaohua Zhai, Alexander Kolesnikov, Neil Houlsby, and Lu-
+cas Beyer. Scaling vision transformers. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 12104–12113, 2022. 1
+[51] Jiamu Zhang, Shaochen Zhong, Andrew Ye, Zirui Liu, Se-
+bastian Zhao, Kaixiong Zhou, Li Li, Soo-Hyun Choi, Rui
+Chen, Xia Hu, et al. Flexible group count enables hassle-free
+structured pruning. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+4807–4818. IEEE, 2025. 7
+[52] Shaochen Zhong, Guanqun Zhang, Ningjia Huang, and
+Shuai Xu.
+Revisit kernel pruning with lottery regulated
+grouped convolutions.
+In International Conference on
+Learning Representations, 2022. 7
+[53] Yefan Zhou, Tianyu Pang, Keqin Liu, Michael W Mahoney,
+Yaoqing Yang, et al.
+Temperature balancing, layer-wise
+weight analysis, and neural network training. Advances in
+Neural Information Processing Systems, 36:63542–63572,
+2023. 2, 4, 1
+11
+
+
+Failure Channel Exclusion is All Network Pruning Methods Need
+Supplementary Material
+6. Related Works
+6.1. Unstructured Weight Pruning
+Unstructured weight pruning generates sparse matrices by
+removing insignificant elements from the weight matrix,
+allowing the network to produce sparse patterns at arbi-
+trary locations.
+Early research stemmed from the Opti-
+mal Brain Damage (OBD) [24] and the Optimal Brain Sur-
+geon (OBS) [16] methods. These works rely on second-
+order Hessian information to assess weight importance and
+iteratively prune the parts with the least impact on the
+loss.
+Subsequently, Han et al. [15] proposed a learning
+weight connection scheme that established the three-stage
+training–pruning–fine-tuning paradigm, achieving effective
+compression of DNNs. Furthermore, Morcos et al. [34],
+under the lottery ticket hypothesis [8], analyzed the distri-
+bution of winning lottery tickets and proposed that winning
+ticket initialization is not limited to specific datasets or op-
+timizers but exhibits transferability across datasets and op-
+timizers.
+Liu et al. [29] pointed out that the true value
+of pruning lies in the network architectures it discovers,
+rather than in the retained weights, and noted that under
+certain models, the Lottery Hypothesis actually performs
+worse than random initialization. Although weight pruning
+can significantly reduce the number of model parameters,
+without the support of sparse computation libraries or spe-
+cialized hardware, it is difficult to truly reduce storage and
+computational overhead.
+6.2. Structured Pruning
+Structured pruning attempts to eliminate structured compo-
+nents in a DNNs, such as kernels, channels, blocks, lay-
+ers, and so on. Unlike unstructured weight pruning, struc-
+tured pruning results in more regular sub-networks, which
+are more hardware-friendly. However, as suggested by the
+“no free lunch”, removing an entire block leads to an ac-
+curacy gap that is harder to compensate for than removing
+weights in a fine-grained manner. Filter pruning attempts
+to remove the filters which feature extraction capabilities
+can be replaced by other filters without affecting accuracy
+[26]. For channel pruning, Gao et al. propose a series of
+works [9, 10, 12, 46] in which they treated the entire chan-
+nel pruning process as a differentiable optimization problem
+by relaxing the discrete binary structured gates to continu-
+ous values g ∈[0, 1]. For pruning layers, Yu et al. [49]
+insert several shallow classifiers into the class token of the
+intermediate layers of transformers and select one shallow
+classifier as the output and discarded all subsequent blocks,
+thereby training a more compact model in a single pass.
+Furturemore, Su et al. [41] point out that the true reason
+for layer pruning failure is not overly coarse granularity, but
+rather the failure to account for heterogeneity across layers.
+Therefore, they designed a model accuracy predictor to de-
+termine the sparsity rate of different layers, and they remove
+activation functions between two linear layers and directly
+merge the adjacent layers avoiding dimensional mismatch.
+6.3. Heavy-Tailed Self-Regularization Theory
+HT-SR theory [31, 32] reveals, based on implicit phenom-
+ena arising from the training process of modern DNNs, that
+for well-trained neural network layers, the ESDs are typi-
+cally heavy-tailed due to the strong correlation among the
+weight matrices. Furthermore, the more pronounced the
+heavy-tailed nature, the higher the training quality of the
+current layer and the stronger its generalization ability [33].
+The HT-SR theory requires no training data and has already
+been widely applied in various machine learning scenarios.
+For example, layer quality metrics can be used to diagnose
+potential internal issues in a specific model and provide an
+optimal strategy for adjusting the learning rate on a layer-
+wise basis [53]. Similarly, He et al. [17] argue that weight
+decay during training should also be tied to layer quality,
+particularly during the training process of LLMs. Lu et al.
+[30] use it in LLM unstructured weight pruning to assign
+pruning rates based on differences in layer quality and sys-
+tematically compared the effectiveness of shape metrics and
+scale metrics. To the best of our knowledge, the application
+of HT-SR theory to structured pruning of visual models has
+received limited attention. Most existing structured prun-
+ing methods are either data-driven or rely entirely on data-
+free static magnitude comparisons. However, layer quality
+embodies task specific knowledge and is naturally and effi-
+ciently suited for structured pruning.
+7. Experimental setup
+7.1. Dataset
+CIFAR-10 [22]. The CIFAR-10 dataset consists of 60,000
+color images at a resolution of 32×32 pixels, evenly dis-
+tributed across 10 mutually exclusive classes, including air-
+plane, automobile, bird, cat, deer, dog, frog, horse, ship,
+and truck, with 6,000 images per class. The dataset is split
+into 50,000 training images and 10,000 test images, which
+has long served as the standard benchmark for small-scale
+image classification.
+CIFAR-100 [22]. CIFAR-100 shares the same image scale
+and resolution as CIFAR-10 but extends the label space to
+100 classes, each containing 600 images, where 500 for
+1
+
+
+training and 100 for testing. A distinctive feature of CIFAR-
+100 is its hierarchical label structure, which makes CIFAR-
+100 suitable not only for fine-grained classification evalu-
+ation but also for hierarchical classification and multi-task
+learning areas.
+ImageNet [4].
+ImageNet is a large-scale image dataset,
+in which each synset corresponds to a visual concept and
+is illustrated by an average of approximately 500 to 1,000
+human-annotated images. In this paper, we focus primarily
+on research in image classification, the ILSVRC ImageNet
+Large Scale Visual Recognition Challenge (ILSVRC) sub-
+set is adopted, comprising 1,000 categories with approxi-
+mately 1.2 million training images and 50,000 validation
+images, which are preprocessed to 224×224 to suit main-
+stream network architectures. The scale and hierarchical
+organization of ImageNet have established it as a critical
+benchmark for assessing the generalization capability of
+deep models.
+7.2. Evaluation Metrics
+Acc. Let N denote the total number of samples in the eval-
+uation set. To comprehensively evaluate the model’s perfor-
+mance, we report Top-1 classification accuracy.
+Top-1 accuracy requires the predicted class with the
+highest probability to match the ground-truth label.
+Let
+NTop-1 correct be the number of correctly classified samples
+under this criterion. The Top-1 classification accuracy is
+defined as:
+ATop-1 = NTop-1 correct
+N
+× 100%.
+(11)
+Furturemore, we set ABase as the accuracy of the original
+model, and APruned as the accuracy after pruning. Then, the
+accuracy gap between them is defined as:
+∆-Acc = APruned −ABase.
+(12)
+Model Size. Let a network with L layers, We use number of
+parameters (Params) and floating-point operations (FLOPs)
+to denote the model size, and after pruning the amount of
+decrease of them can be defined as:
+↓Params = ParamsBase −ParamsPruned
+ParamsBase
+× 100%.
+(13)
+↓FLOPs = FLOPsBase −FLOPsPruned
+FLOPsBase
+× 100%.
+(14)
+Speedup. In practice, FLOPs are often calculated as twice
+the number of multiply-accumulate operations (MACs), as
+one MAC consists of one multiplication and one addition.
+We report MACs as the standard metric for computational
+complexity. Based on this, we define the Speedup of our
+method over the baseline as the ratio of their MACs. Then,
+the Speedup is defined as:
+Speedup = MACsBase
+MACsPruned
+.
+(15)
+A Speedup value greater than 1× indicates that model re-
+quires fewer computational operations and is therefore more
+efficient than the baseline.
+Throughput.Throughput represents the number of samples
+a model can process per unit of time (imgs/s) and reflects
+the actual inference speed of model under a fixed hardware
+and software environment. Formally, let Nbatch denote the
+batch size and Tbatch denote the average inference time for
+processing one batch. The throughput is calculated as:
+Throughput = Nbatch
+Tbatch
+.
+(16)
+Latency.
+Latency measures end-to-end response time,
+which is critical for real-time deployments. We define la-
+tency as the average time it takes for the model to process a
+single image. The latency is calculated as:
+Latency = Tbatch
+Nbatch
+.
+(17)
+Note that in the actual test, we set the batch size to 1, so
+the latency is equal to T1.
+Algorithm 1 Failure Channel Exclusion is All Network
+Pruning Methods Need
+1: Input: Pre-trained model M with L layers, validation
+set Dval.
+/* Failure Channel Exclusion. */
+2: for layer l from 1 to L do
+3:
+Classify each channel into all-zero, non-zero, or
+mixed by collecting layer-wise outputs Ai
+l,n on Dval.
+4:
+Mark failure channels F i
+l if Ai
+l,n = 0 for all n.
+5: end for
+6: Remove failure channels from M to obtain M′.
+/* Model Pruning. */
+7: Using pruning metric on M′.
+8: return Pruned model M∗, then fine-tune it.
+8. Our FCE and ERHTP Algorithm
+The FCE and ERHTP have been discussed above, respec-
+tively. As summarized in Alg. 1 and Alg. 2, we consolidate
+them into two complete procedure. The Alg. 1 takes as
+input a pre-trained visual model M comprising L layers;
+the validation set Dval, used for collecting activation output
+statistics; (lines 2–5) implements Failure Channel Exclu-
+sion (FCE). For each layer, we randomly sample 4,000 im-
+ages in dataset as the Dval, and channel activations Ai
+l,n are
+2
+
+
+Algorithm 2 Effective-Rank Heavy-Tail Pruning
+1: Input: Pre-trained model M with L layers, sparsity
+range [s1, s2], calibration strength ϵ.
+2: for layer l from 1 to L do
+3:
+Compute ESD of Xl = W ⊤
+l Wl and fit power law.
+4:
+Estimate PL Alpha Hill via Hill estimator.
+5: end for
+6: Sort layers by α and group into K contiguous intervals.
+7: for each group It do
+8:
+Normalize log λi,max within It to get ˜λi.
+9:
+Calibrate αadj
+i
+= ˆαi −ϵRt(˜λi −1
+2).
+10: end for
+11: Map calibrated exponents to sparsity sl.
+12: for layer l from 1 to L do
+13:
+Compute channel correlation matrix R and effective
+rank erank(R).
+14:
+Select cluster center c∗.
+15:
+Keep c∗and Top-K remaining channels.
+16: end for
+17: return Pruned model M∗.
+gathered over Dval and categorized as all-zero, non-zero,
+or mixed (zero/non-zero alternation). Channels whose re-
+sponses remain zero across all samples are identified as fail-
+ure channels. These units are removed directly, after which
+a brief fine-tuning yields the intermediate model M′. Then,
+based on the M′, existing pruning methods can be applied
+flexibly (i.e., magnitude-based, feature map-based, gated-
+based or optimization-based). Ultimately, we can obtain a
+more robust and generalizable pruned subnetwork, which
+yields better results than pruning the original model when
+fine-tuned.
+From the perspective of combining shape metrics and
+scale metrics, we propose a pruning method for ERHTP, as
+shown in Alg. 2. The algorithm takes as input a pre-trained
+visual model M comprising L layers; the range of layer-
+wise sparsity s1, s2; and the ϵ hyperparameter governing
+the strength of scale calibration. For each layer, the empir-
+ical spectral density of the correlation matrix is computed
+and a power-law exponent, PL Alpha Hill, is fitted via the
+Hill estimator as a shape metric of layer training quality.
+Since this metric tends to be locally homogeneous in visual
+models, layers are first sorted by α and partitioned into K
+contiguous intervals. Within each interval, the normalized
+maximum singular value ˜λi is employed to refine the ex-
+ponent into αadj
+i
+, which is then linearly mapped to a layer-
+wise sparsity sl to satisfy the global budget. For structured
+pruning, the algorithm departs from magnitude-only com-
+parison and instead adopts a correlation-oriented view. The
+channel correlation matrix and its effective rank are calcu-
+lated to quantify structural redundancy; subsequently, the
+channel with the highest average internal correlation is cho-
+sen as the cluster center c∗. Cluster centers are retained first,
+and the remaining channels are ranked by Slimming Pruner,
+with the Top-K portion kept according to sl. The resulting
+model M∗is finally fine-tuned to recover performance.
+As expected, the conclusions from the experimental sec-
+tion have shown that our ERHTP, when combined with
+FCE, can also achieve better results. Unlike existing struc-
+tured pruning methods that employ a uniform pruning rate
+and rely on heuristic design, ERHTP allocates a sparsity
+budget across layers based on training quality and per-
+forms structured pruning.
+Meanwhile, the FCE frame-
+work ensures that the pruning algorithm operates in a flat
+environment while balancing extreme compression rates
+with robust generalization capabilities. Finally, these de-
+sign choices collectively ensure that the compressed subnet-
+works can be fairly compared structurally, without leaving
+any significant redundancy.
+Table 7. Pruning performance on CIFAR-10 is summarized as fol-
+lows, and + and - denoting a gain or loss relative to the baseline.
+Method
+Pruned Acc
+(%)
+∆-Acc
+(%)
+↓FLOPs
+(%)
+Speedup
+(×)
+ViT-S
+87.95
+-
+-
+1.00
+L1-norm
+86.83
+-1.12
+46.6
+1.87
+Iso-Prune [7]
+86.99
+-0.96
+50.0
+2.00
+ERHTP50%
+88.15
++0.20
+49.9
+2.00
+ERHTP60%
+87.52
+-0.43
+60.1
+2.50
+DeiT-T
+72.20
+-
+-
+1.00
+SSP [2]
+68.59
+-3.61
+23.7
+1.31
+S2ViTE [2]
+70.12
+-2.08
+23.7
+1.31
+HVT [35]
+69.70
+-2.50
+46.2
+1.86
+WDPruning [49]
+70.34
+-1.86
+46.2
+1.86
+ERHTP49%
+70.91
+-1.29
+48.7
+1.95
+DeiT-S
+79.85
+-
+-
+1.00
+SSP [2]
+77.74
+-2.11
+31.6
+1.46
+S2ViTE [2]
+79.22
+-0.63
+31.6
+1.46
+HVT [35]
+78.00
+-1.85
+47.8
+1.92
+WDPruning [49]
+78.38
+-1.47
+43.5
+1.77
+ERHTP33%
+79.31
+-0.54
+33.1
+1.49
+ERHTP50%
+78.20
+-1.65
+49.9
+2.00
+9. Pruning results on ViT and DeiTs Models
+Unlike CNNs, the ViT model focuses on global interaction
+and requires more refined pruning design. For ViT-S, our
+3
+
+
+Table 8. Statistics on Channel Activation Outputs of CNN-Based
+and ViT-Based Visual Models.
+Method
+Dataset
+All-Zero
+Non-Zero
+Mixed
+Total
+VGG-19
+CIFAR-100
+1337
+0
+12359
+13696
+MobileNet-V2
+CIFAR-10
+5056
+869
+9659
+15584
+ResNet-18
+CIFAR-10
+72
+4
+3828
+3904
+ResNet-56
+CIFAR-10
+159
+27
+1846
+2032
+ResNet-50
+ImageNet
+203
+156
+22361
+22720
+DeiT-T
+ImageNet
+94
+1
+9121
+9216
+DeiT-S
+ImageNet
+1924
+38
+16470
+18432
+Table 9. Distribution of the number of failure channels on DeiTs.
+Method
+Layer index
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+DeiT-T
+1
+0
+0
+0
+0
+1
+0
+4
+65
+19
+3
+1
+DeiT-S
+4
+2
+0
+1
+1
+4
+42
+593
+698
+468
+108
+3
+method prunes the same level FLOPs while achieves the
+best ∆-Acc. We show the specific comparison experiment
+results in Tab. 7. For example, when we remove 10.1%
+more FLOPs than Iso-Prune, we can still obtain less accu-
+racy gap. For the popular DeiT model, we choose its tiny
+and small version between the recent structured pruning
+methods, including SSP, S2ViTE, HVT, and WDPruning.
+For DeiT-T, our method prunes more FLOPs and achieves
+a speedup of 1.95×, while improving accuracy by 0.57%
+to 2.32%. For DeiT-S, our method outperforms the afore-
+mentioned comparison models under two different sparsity
+ratios. At a sparsity rate of 33%, our method reduces FLOPs
+more than SSP and S2ViTE, while improving accuracy by
+1.57% and 0.09%, respectively. Similarly, at a sparsity rate
+of 50%, our method also achieves the best results, with a
+49.9% reduction in FLOPs and ∆-Acc metric of -1.65%.
+10. Statistical Analysis of Channel Activation
+To conduct a more detailed analysis of the phenomenon
+where channel activation outputs exhibit different specific
+behaviors in current visual models, we performed a de-
+tailed analysis of mainstream models such as VGG-19,
+MobileNet-V2, ResNet-18/56/50, and DeiT-T/S/B. The re-
+sults are shown in Tab. 8. For CNN-based models, the
+ReLU (.) is commonly used in activation function, which
+can be analyzed simply by counting the two types of cases
+among the samples (zero activation and positive activation).
+However, when we shift our focus to ViT-based models, the
+discussion becomes slightly more complex because the ac-
+tivation function has been replaced with GELU (.), which is
+a variant of ReLU (.). The definitions of the two activation
+functions are as follows:
+ReLU(x) = max(0, x) =
+{︄
+x,
+if x > 0
+0,
+if x ≤0
+(18)
+GELU(x) = x · Φ(x),
+(19)
+where GELU (.) is a fully differentiable function, and
+Φ(x) is a smooth soft thresholding function (probabilistic
+weights) that behaves similarly to ReLU (.), preserving the
+entire input signal when x is a very large positive number
+and clipping the input signal when x is a very large nega-
+tive number. However, when x is a small negative number,
+GELU (.) allows a small amount of negative information to
+pass through. Given the differences between the two acti-
+vation functions, a simple transfer approach may not work
+for all models. Thus, in practice, for GELU (.) we classify
+both constant positive and constant negative channels into
+the non-zero category and set a threshold of τ = 10−6; if
+the activation output Ai
+l,n < τ, the channel is deemed to be
+failure.
+In Tab. 8, we can find that the number of failure chan-
+nels is influenced by the network depth and width.
+For
+example, a 56-layer ResNet has more failure channels (re-
+dundancy) than an 18-layer ResNet on the same CIFAR-10
+dataset. Moreover, when the depth is similar, a wider archi-
+tecture results in more failed channels, including ResNet-56
+vs. ResNet-50 and the DeiTs series.
+Furturemore, we show the details of faliure channels of
+visual models in Tab. 9. Due to the limited depth of the
+table, we use the DeiTs series of models as an example. It
+is clear that most of the failure channels are concentrated
+in the deeper regions, particularly in the section where the
+depth is greater than 8. This is consistent with the layer-
+wise pruning rate of the DeiT model mentioned in recent
+pruning works, and is also related to the disappearance of
+deep information discussed. Therefore, to prevent the as-
+sessment of pruning importance from being disrupted by
+these failure channels, it is crucial to remove them, espe-
+cially in key pruning regions.
+11. The Effect of the Local Sparsity Rate Ad-
+justment.
+To verify the issue of uniform local sparsity distribution re-
+sulting from the global sparsity distribution guided by the
+original heavy-tailed index, we performed an ablation study
+on λmax. Tab. 10 presents the results among ResNet-18
+and ResNet-56, where w/o λmax represents using the stan-
+dard PL Alpha Hill to allocate sparsity and + λmax is our
+method. Although using PL Alpha Hill directly to guide
+4
+
+
+MobileNet-V2
+ResNet-18
+ResNet-34
+ResNet-50
+VGG-19
+DeiT-S
+ViT-S
+ResNet-56
+Figure 6. The distribution of layer-wise sparsity rates for each visual models, with the target sparsity range centered around 0.5.
+MobileNet-V2
+ResNet-18
+ResNet-34
+ResNet-50
+VGG-19
+DeiT-S
+ViT-S
+ResNet-56
+Figure 7. The distribution of layer-wise sparsity rates for each visual models, with the target sparsity range centered around 0.8.
+Table 10. Aablation experiments of λmax on ResNet-18/56 with
+different sparsity rates on CIFAR-10.
+Method
+Sparsity Rate
+Remove (%)
+Pruned Acc (%)
+ResNet-18
+(Base: 94.36%)
+0.5
++ λmax
+95.07
+w/o λmax
+94.83
+0.7
++ λmax
+94.62
+w/o λmax
+94.32
+ResNet-56
+(Base: 93.42%)
+0.3
++ λmax
+93.71
+w/o λmax
+93.49
+0.5
++ λmax
+93.65
+w/o λmax
+93.28
+visual model pruning can improve accuracy in some cases,
+our method consistently outperforms it as the sparsity in-
+creases. For example, under 0.7 sparsity rate, our method
+improved accuracy by 0.26%, while the comparison method
+reduced accuracy by 0.04% on ResNet-18. Similarly, our
+method improved the top-1 accuracy by 0.37% at a spar-
+sity rate of 0.5 on Reset-56. Therefore, making the sparsity
+rates adjustment can effectively improve the accuracy of the
+pruned model. These results also inspire us to consider that
+combining shape metrics and scale metrics may be an effec-
+tive approach for future research on pruning methods.
+12. Visualization of Sparsity
+As shown in Fig. 6 and Fig. 7, to more clearly illustrate
+the distribution of layers-wise sparsity in the subnetworks
+obtained using our method, we visualized various visual
+models at two sparsity levels of 0.5 and 0.8. Clearly, be-
+cause our method allocates sparsity based on the quality of
+the pre-trained model while performing fine-grained adjust-
+ments locally, it assigns pruning rates differentially layer
+by layer across various methods. Specifically, we assign a
+lower sparsity rate to layers with high training quality, and
+conversely, a higher sparsity rate to layers with poor train-
+ing quality. For example, we assign a lower sparsity rate to
+the shallow layers of VGG-19 and ResNet-18 because these
+layers are used to extract key feature information, while we
+assign a higher sparsity rate to the deeper layers. For deep
+and redundant models such as ResNet-56 and MobileNet-
+V2, our sparsity assignment is more flexible. In particular,
+for certain layers, we can even assign a sparsity rate of ap-
+proximately 90%. Furturemore, in Fig. 7, we can find that
+as the sparsity rate increases, the overall layer-wise sparsity
+rate decreases. However, it is clear that the pruned sub-
+networks also follow the same trend layer by layer. Thus,
+5
+
+
+our method can minimize the performance gap between the
+pruned model and the original model by maintaining the
+training quality based on the pre-trained model as the spar-
+sity rate increases.
+13. Comparison with Uniform Pruning
+Our method can adaptively provide a globally non-uniform
+sparsity distribution based on the training quality of the pre-
+trained model and can be effectively adapted to various ex-
+isting visual models. To compare with traditional uniform
+pruning methods, we selected four commonly used vision
+models, including ResNet-56, MobileNet-V2, ResNet-18,
+and ViT-S. The results are shown in Fig. 8. Notably, our
+method outperforms the uniform pruning method across all
+sparsity levels. In particular, even at high sparsity levels, our
+method is able to maintain accuracy better than a uniform
+strategy because it continues to make feasible allocations
+based on training quality as the pruning rate increases.
+MobileNet-V2
+ResNet-56
+ResNet-18
+ViT-S
+Figure 8. Comparative experiments of ERHTP and uniform prun-
+ing at different sparsity rates with ResNet-56, MobileNet-V2,
+ResNet-18, and ViT-S.
+14. Detailed Results
+To illustrate the pruning effectiveness of our method in de-
+tail, in Tab.
+11, we compare the baseline model across
+various metrics, including Top-1 accuracy, reduction in the
+number of FLOPs, reduction in the number of parameters,
+speedup ratio, throughput, and latency.
+Our evaluations
+across CIFAR-10 (ResNet-18, ResNet-56, MobileNet-V2,
+ViT-S), CIFAR-100 (VGG-19) and ImageNet (ResNet-34,
+ResNet-50, DeiT-S), and achieve middle and higher two
+types of sparsity rates. For middle level compression, our
+method demonstrates exceptional efficiency in balancing
+performance and model size. In this regime, the pruned
+models exhibit negligible accuracy degradation, and in sev-
+eral cases, even outperform the original baselines. For in-
+stance, at a sparsity rate of 0.54, ResNet-18 achieves a
+remarkable 53.59% reduction in FLOPs, while the accu-
+racy increases by 0.57%.
+Similarly, for ResNet-56, our
+method can improve 0.23% performance after pruning. or
+Transformer-based architectures, our method also demon-
+strates effectiveness. ViT-S achieves a 2.00× speedup at
+0.50 sparsity while gaining 0.20% in accuracy. Meanwhile,
+DeiT-S achieves a 1.49× speedup at a lower sparsity of
+0.33, with an accuracy drop of merely 0.54%.
+Under high sparsity settings, our method maintains com-
+petitive accuracy.
+For instance, ResNet-18 achieves a
+80.65% reduction in FLOPs and 72.42% reduction in pa-
+rameters and a 5.17× speedup with a 0.08% improvement
+in accuracy.
+Moreover, for ResNet-50, our method can
+prune 67.72% FLOPs and 63.28% Params with only a 0.94
+accuracy gap between pruned and original model. Notably,
+for lightweight models like MobileNet-V2, our approach
+even yields a slight decrease in accuracy (-0.75%) at 0.73
+sparsity. These results demonstrate that our method effec-
+tively reduces model size and accelerates inference with-
+out significantly impacting performance, while exhibiting
+strong generalizability across a variety of visual models, in-
+cluding CNNs and ViTs.
+6
+
+
+Table 11. Detailed pruning results of multiple evaluation metrics for visual models with different sparsity rates.
+Method
+Sparsity Rate
+Pruned Acc
+(%)
+∆-Acc
+(%)
+↓FLOPs
+(%)
+↓Params
+(%)
+Speedup
+(×)
+Throughput
+(imgs/s)
+Latency
+(ms)
+VGG-19
+(ABase: 73.62%)
+0.42
+72.18
+-1.44
+41.91
+46.00
+1.72
+35306.75
+1.56
+0.84
+68.34
+-5.28
+83.49
+78.59
+6.06
+41551.71
+1.54
+ResNet-18
+(ABase: 94.36 %)
+0.54
+94.93
++0.57
+53.59
+39.32
+2.16
+37023.11
+1.61
+0.81
+94.44
++0.08
+80.65
+72.42
+5.17
+46138.62
+1.55
+ResNet-56
+(ABase: 93.42 %)
+0.54
+93.65
++0.23
+54.22
+55.11
+2.18
+14082.68
+4.62
+0.80
+91.47
+-1.95
+79.73
+81.64
+4.93
+14916.72
+4.41
+ResNet-34
+(ABase: 73.31 %)
+0.44
+72.96
+-0.35
+43.94
+50.19
+1.78
+6039.06
+3.15
+0.64
+70.14
+-3.17
+64.09
+69.01
+2.79
+8103.03
+2.94
+ResNet-50
+(ABase: 76.15 %)
+0.47
+76.17
++0.02
+46.95
+44.92
+1.89
+2948.76
+4.38
+0.68
+75.21
+-0.94
+67.72
+63.28
+3.10
+3353.44
+3.96
+MobileNet-V2
+(ABase: 94.53 %)
+0.55
+95.27
++0.74
+54.64
+51.64
+2.20
+18289.72
+3.51
+0.73
+93.78
+-0.75
+72.89
+67.86
+3.69
+18795.10
+3.43
+ViT-S
+(ABase: 87.95 %)
+0.50
+88.15
++0.20
+49.92
+50.02
+2.00
+12538.92
+4.12
+0.60
+87.52
+-0.43
+60.06
+60.14
+2.50
+13041.59
+3.90
+DeiT-S
+(ABase: 79.85 %)
+0.33
+79.31
+-0.54
+32.97
+32.41
+1.49
+2880.86
+3.81
+0.50
+78.20
+-1.65
+49.90
+48.89
+2.00
+4073.97
+3.76
+7

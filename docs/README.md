@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-10</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-11</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 17 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 9 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>4</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>5</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-10 08:30:41 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 09:54:57 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精读6篇、速读11篇，共筛出17篇，重点聚焦大模型量化与高效推理。最值得看的是《Quantization Scientist》（9.0/10）用智能体自动发现LLM服务的量化配方，以及《CommitQuant》（8.0/10）针对多模态扩散语言模型的量化方案。普通读者可先读这两篇精读文章的摘要，再按需跟进混合线性注意力KV缓存量化等速读方向。</p>
+<p>今日精选9篇论文、精读4篇，聚焦视觉Transformer量化与网络剪枝两项9.0分工作。最值得看的是FastRound实现无需牺牲精度的快速训练后量化，以及失败通道排除作为通用剪枝关键。建议普通读者优先读这两篇高分精读，速读部分可按兴趣了解视觉token剪枝与边缘协同推理。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">6 篇</strong>
+    <strong class="dpr-home-dashboard-count">4 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Quantization Scientist: Agent-Driven Discovery of Optimized Quantization Recipes for LLM Serving">Quantization Scientist: Agent-Driven Discovery of Optimized Quantization Recipes for LLM Serving</span></li><li><span class="dpr-home-dashboard-paper-title" title="CommitQuant: Commitment-Aware Quantization for Multimodal Diffusion Language Models">CommitQuant: Commitment-Aware Quantization for Multimodal Diffusion Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling">CoptV2X: Coupling-Aware Bilevel Optimization for V2X Perception Model Compression and Backend Scheduling</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Accurate Rounding Needn&#x27;t Be Slow: FastRound for Post-Training Quantization of Vision Transformers">Accurate Rounding Needn&#x27;t Be Slow: FastRound for Post-Training Quantization of Vision Transformers</span></li><li><span class="dpr-home-dashboard-paper-title" title="Failure Channel Exclusion is All Network Pruning Methods Need">Failure Channel Exclusion is All Network Pruning Methods Need</span></li><li><span class="dpr-home-dashboard-paper-title" title="Beyond Isolated Speedups: Agentic Co-Optimization for VLM Inference">Beyond Isolated Speedups: Agentic Co-Optimization for VLM Inference</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>6</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>4</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">11 篇</strong>
+    <strong class="dpr-home-dashboard-count">5 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="RTAQ: Reasoning Termination Aware Quantization for Mixture of Experts Architectures">RTAQ: Reasoning Termination Aware Quantization for Mixture of Experts Architectures</span></li><li><span class="dpr-home-dashboard-paper-title" title="Multiplier-less Neural Network Inference for Low-Power Embedded LSTMs">Multiplier-less Neural Network Inference for Low-Power Embedded LSTMs</span></li><li><span class="dpr-home-dashboard-paper-title" title="Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs">Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Text-Residual Visual Token Pruning for Efficient Vision-Language Models via Reinforcement Learning">Text-Residual Visual Token Pruning for Efficient Vision-Language Models via Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="Price, Don&#x27;t Erase: An Amplitude Budget That Generalizes Per-Token Normalization">Price, Don&#x27;t Erase: An Amplitude Budget That Generalizes Per-Token Normalization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Stand Alone, Improve Together: Distributed Error-Aware Collaborative Inference for Edge Large Language Models">Stand Alone, Improve Together: Distributed Error-Aware Collaborative Inference for Edge Large Language Models</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>11</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">quant-prune <strong>5</strong></span></div>
 </section>
 </div>
 

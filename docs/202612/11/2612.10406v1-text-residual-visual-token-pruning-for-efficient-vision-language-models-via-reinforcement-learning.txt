@@ -1,0 +1,614 @@
+Title: Text-Residual Visual Token Pruning for Efficient Vision-Language Models via Reinforcement Learning
+
+URL Source: https://arxiv.org/pdf/2612.10406v1
+
+Published Time: Tue, 08 Dec 2026 05:02:49 GMT
+
+Number of Pages: 9
+
+Markdown Content:
+# Text-Residual Visual Token Pruning for Efficient Vision-Language Models via Reinforcement Learning 
+
+## Huawei Ji 1, Junran Zhang 1, Baixi Chen 2, Yuanhao Sun 1, Cheng Deng 3,Jiaxin Ding 1∗, Luoyi Fu 1, Xinbing Wang 1
+
+> 1
+
+Shanghai Jiao Tong University, Shanghai, China 
+
+> 2
+
+Tongji University, Shanghai, China 
+
+> 3
+
+University of Edinburgh, Edinburgh, United Kingdom {sjtu3365981, zjr2022, h_iden, jiaxinding, yiluofu, xwang8}@sjtu.edu.cn 
+
+Abstract 
+
+Visual token pruning is an important approach to accelerating vision–language models (VLMs). Most existing training-free methods use fixed heuristics to estimate token importance, but their effectiveness varies substantially across architec-tures and compression budgets. To address these limitations, we propose Reinforcement Learning for Token Reduction (RLTR ), which learns token selection directly from feedback provided by the frozen target VLM. This direct feedback al-lows the pruning policy to account for the characteristics of each VLM architecture. RLTR employs a text-residual pruner that models instruction-conditioned importance as a residual correction to a visual-only estimate, providing a stable opti-mization path and reducing the learning burden to capturing instruction-dependent importance shifts. To reduce sensitivity to compression budgets, RLTR samples token rankings from a Plackett–Luce policy via Gumbel perturbations and uses their prefixes to construct progressive trajectories from mild to ag-gressive pruning. The target VLM evaluates the intermediate selections, and rewards collected across stages jointly opti-mize the entire trajectory. Extensive experiments demonstrate that RLTR advances the empirical Pareto frontier on Qwen3-VL and achieves the most consistent performance–efficiency trade-off across compression budgets on LLaVA-1.5. 
+
+## Introduction 
+
+Vision–language models (VLMs) have achieved remarkable progress in visual question answering, OCR, and document understanding (Hudson and Manning 2019; Kim et al. 2022; Huang et al. 2022), including academic literature parsing (Ji et al. 2025). However, the large number of visual tokens substantially increases the language model’s context length, leading to considerable computational and memory over-head. Prior work has shown that many of these tokens are redundant and contribute little to the final response (Bolya et al. 2023). Visual token pruning therefore offers a promis-ing way to improve inference efficiency while preserving model performance. Existing training-free visual token pruning methods typ-ically estimate token importance using heuristic signals de-rived from attention patterns or visual representations (Chen 
+
+> ∗
+
+Corresponding author. Copyright © 2027, Association for the Advancement of Artificial Intelligence (www.aaai.org). All rights reserved. LLaVA-1.5 Qwen3-VL −20 −15 −10 −5 0510 
+
+> Gain over Random (pp)
+
++1.6 -0.6 +2.8 -4.4 +4.6 -2.3 +3.2 -12.1 
+
+(a) Architecture Sensitivity    
+
+> VisionZip FastV SparseVLM PDrop
+
+10 20 30 40 50 60 
+
+Relative FLOPs (%) 
+
+50 60 70 80 90 100 
+
+> Performance Retention (%)
+
+(b) Budget Sensitivity on LLaVA-1.5 
+
+Random VisionZip FastV CDPruner SparseVLM 
+
+Figure 1: Architecture and budget sensitivity of training-free pruning. (a) Performance gains over Random at 40% relative FLOPs. (b) Efficiency–performance curves on LLaVA-1.5. The relative advantages of different methods vary across ar-chitectures and computational budgets. et al. 2024b; Yang et al. 2025a). Although easy to deploy, these proxies may not reflect each token’s actual contribution to downstream generation, causing their effectiveness to vary across architectures and computational budgets. Figure 1(a) quantifies this architecture sensitivity by reporting perfor-mance gains over random token selection. The evaluated heuristics consistently improve over Random on LLaVA-1.5 (Liu et al. 2024a) but underperform Random on Qwen3-VL (Bai et al. 2025). Beyond architecture sensitivity, Fig-ure 1(b) shows that heuristic rankings also vary across com-putational budgets. CDPruner (Zhang et al. 2026) is more competitive at lower budgets, whereas SparseVLM (Zhang arXiv:2612.10406v1 [cs.CV] 7 Dec 2026 et al. 2024) performs better as the budget increases. Notably, FastV (Chen et al. 2024b) degrades sharply under aggressive compression. This budget sensitivity makes heuristic results an incomplete reference for the empirical pruning frontier. To overcome the limitations of heuristic signals, training-based methods learn token-retention policies from down-stream supervision. Direct task feedback reduces reliance on hand-crafted proxies and aligns token selection with per-formance. However, pruner designs introduce optimization trade-offs. Some pruners jointly model visual and textual information, increasing expressiveness but enlarging the op-timization space, demanding more data and potentially desta-bilizing policy learning (Cao et al. 2026; Zeng et al. 2026). Others select tokens using only visual features (Zhu et al. 2025; Wang et al. 2026). Although easier to optimize, such policies cannot capture instruction-dependent relevance. Be-yond this trade-off, existing methods typically treat each com-pression budget as an independent target or conditioning vari-able, leaving token selections across budgets uncoupled and producing inconsistent rankings across retention ratios (Ma et al. 2026; Huang et al. 2025). To address these limitations, we propose RLTR , short for 
+
+Reinforcement Learning for Token Reduction. RLTR intro-duces a text-residual pruner that decomposes token impor-tance into a visual base score and a text-conditioned residual. The visual pathway provides a stable ranking, while the resid-ual branch adjusts it based on the instruction. When textual guidance is uninformative, the correction can approach zero. This design preserves instruction-dependent selection with-out learning a multimodal importance function from scratch, reducing the burden of policy optimization. To improve consistency across compression budgets, RLTR organizes multiple retention ratios into a progressive trajectory from mild to aggressive pruning. It samples token rankings from a Plackett–Luce policy via Gumbel perturba-tions and uses their prefixes to construct nested selections across budgets. The frozen target VLM evaluates each se-lection using the gold-answer likelihood. Rewards collected across stages jointly optimize the shared ranking policy, ex-plicitly coupling token selection across retention ratios. This formulation allows feedback from multiple budgets to shape a unified policy and provides a stronger reference for charac-terizing the empirical pruning frontier. Extensive experiments show that RLTR advances the em-pirical Pareto frontier on Qwen3-VL. At 10% token re-tention, RLTR preserves 88 .4% of full-model performance at 65 .7% relative end-to-end FLOPs, outperforming the strongest baseline by 0.7 percentage points while using 5.1
+
+points fewer FLOPs. At 30% retention, it achieves 95 .1% 
+
+performance retention, exceeding the strongest baseline by 
+
+1.6 points while using 12 .4 points fewer FLOPs. On LLaVA-1.5, RLTR retains 95 .9% and 98 .8% of full-model perfor-mance at 10% and 30% token retention, respectively. Com-pared with the strongest lower-FLOPs baseline at each bud-get, RLTR improves performance retention by 6.4 and 2.8
+
+percentage points, demonstrating consistent performance– efficiency gains across compression budgets. Our contributions are threefold. (1) We introduce a text-residual pruner that refines a stable visual ranking with tex-tual corrections, reducing the burden of multimodal policy optimization. (2) We formulate multi-budget pruning as pro-gressive ranking trajectories, using Gumbel sampling and Plackett–Luce policy optimization to couple target-model feedback across retention ratios. (3) RLTR advances the em-pirical Pareto frontier on Qwen3-VL and achieves consistent performance–efficiency gains across budgets on LLaVA-1.5. 
+
+## Related Work 
+
+Training-Free Visual Token Compression. Training-free methods rank or merge tokens using attention, redundancy, similarity, or diversity. FastV, PyramidDrop, and Sparse-VLM (Chen et al. 2024b; Liang et al. 2026; Zhang et al. 2024) use attention or visual redundancy, while LLaVA-PruMerge and VisionZip (Shang et al. 2025; Yang et al. 2025b) com-bine importance-based selection with token merging. Di-vPrune promotes token diversity (Alvar et al. 2025), and TopV considers spatial information (Yang et al. 2025a). Fit-Prune and HiPrune (Ye et al. 2025; Liu, Zhu, and Du 2026) refine selection; HAP (Sun et al. 2026) weights attention heads by cross-modal alignment. Although easy to deploy, these heuristics only approximate token contribution to the response. Performance is therefore sensitive to model archi-tecture, hyperparameters, and budget, so no single heuristic consistently dominates the efficiency–performance frontier. 
+
+Training-Based Visual Token Pruning. Training-based methods learn token-retention policies from downstream supervision. Dynamic-LLaVA (Huang et al. 2025) learns vision–language sparsification through supervised training, while CaCoVID and MARC (Ma et al. 2026; Wu et al. 2025) optimize video-token selection using reinforcement learning. VisionSelector and TOP-RL (Zhu et al. 2025; Wang et al. 2026) learn selection from visual features, whereas TPRL and GlimpsePrune (Cao et al. 2026; Zeng et al. 2026) jointly model visual and textual information. GRIP-VLM (Huang et al. 2026) introduces budget conditioning and group-relative policy optimization. VisPCO (Ji et al. 2026) opti-mizes pruning configurations along a budget-aware Pareto frontier. Configuration search complements learning token rankings; RLTR couples nested selections across budgets through shared trajectory feedback, combining a text-residual pruner with a progressive multi-budget trajectory. 
+
+## Methodology 
+
+Text-Residual Pruner 
+
+We introduce a text-residual pruner, illustrated in Figure 2(a), to learn instruction-conditioned visual token importance for downstream generation. Textual instructions help identify visual evidence relevant to the task. However, learning token scores from joint vision–language representations enlarges the optimization space. Inspired by residual learning (He et al. 2016), we instead introduce textual guidance as an incremental correction to a vision-based pathway. Let the multimodal representation be 
+
+X = [ ˜T ; ˜V ], (1) where ˜T ∈ RNt×d and ˜V ∈ RNv ×d denote the position-encoded textual and visual representations before entering (b) Task-Oriented Policy Optimization (a) Text-Residual Pruner      
+
+> 2176
+> 16 23
+> ��19 13
+> 1439
+> 14 23 42 16 11
+
+Text-Residual Pruner ��    
+
+> � ⋅ � (ℓ)
+> �(ℓ+1)
+> �(ℓ)
+> RMSNorm RMSNorm
+> ��, � �(ℓ)
+> RMSNorm
+> �(ℓ)
+> Visual Tokens �Text Tokens �
+> ×�
+> RMSNorm Linear Projection Sigmoid
+> Text-Residual Pruner Block
+> Text-Visual Cross-Attention Visual Self-Attention
+> � = [�; �]
+
+Token Importance Scores � 1 RLTR Framework 2 Trajectory Sampling 3 Policy Update 
+
+Visual Input Embedding before LLM  
+
+> 1��
+
+Scoring Logits �
+
+> Add Gumbel Noise Visual Tokens Text Tokens Retained Tokens Pruned Tokens
+> What is the man doing in the picture?
+
+Text Input 
+
+> ...
+
+�1
+
+�2
+
+��   
+
+> 92357
+> 14 23
+> ��11
+
+logits ranking keep ratio 
+
+�1
+
+keep ratio 
+
+�2
+
+keep ratio 
+
+��> >   
+
+> Frozen VLM  ��
+> ��(1) ��(2) ��(3) ��(�)
+
+�� Step-wise Reward    
+
+> ��=�=1 �
+> ����(�)
+
+�� Trajectory Reward Group Normalization    
+
+> ��= ��− � �
+> ��+ �
+
+Update Pruner 
+
+��
+
+Policy Objective    
+
+> ℒ�  =− 1��=1 �
+> 푚� [� ���,푐푙� (� �, 1 − �, 1 + �)� �]+�� �  (� �||� ��  )
+> Linear Projection
+> RMSNorm
+
+logits ranking keep ratio 
+
+�1
+
+keep ratio 
+
+�2
+
+keep ratio 
+
+��> >
+
+logits ranking keep ratio 
+
+�1
+
+keep ratio 
+
+�2
+
+keep ratio 
+
+��> >Figure 2: Overview of RLTR. (a) The text-residual pruner predicts instruction-aware token importance through residual cor-rections. (b) Gumbel perturbations sample G token rankings, whose prefixes form nested masks across budgets. Frozen VLM evaluates each stage using gold-answer likelihood. Rewards are aggregated and group-normalized to optimize the shared ranking through a clipped Plackett–Luce objective with reference-policy KL regularization. See the main text for detailed formulations. the LLM. Since importance scores are predicted only for visual tokens, we initialize the visual pathway as 
+
+H(0) = ˜V . (2) At the ℓ-th pruner block, where ℓ = 0 , . . . , B − 1, visual self-attention first captures interactions among visual tokens: 
+
+U (ℓ) = SelfAttn 
+
+
+
+RMSNorm( H(ℓ))
+
+
+
+. (3) The resulting representations then attend to the multimodal sequence: 
+
+C(ℓ) = CrossAttn 
+
+
+
+RMSNorm( U (ℓ)), RMSNorm( X)
+
+
+
+.
+
+(4) Here, U (ℓ) provides the queries, while X provides the keys and values. The visual and cross-modal representations are combined to update the visual pathway: 
+
+Z(ℓ) = RMSNorm 
+
+
+
+Linear( U (ℓ) + C(ℓ))
+
+
+
+, (5) 
+
+H(ℓ+1) = H(ℓ) + ηZ (ℓ), (6) where H(ℓ), U (ℓ), C (ℓ), Z (ℓ) ∈ RNv ×d. RMSNorm stabi-lizes the feature scales during attention and fusion, while η
+
+is a fixed factor that controls the residual magnitude. After 
+
+B blocks, the pre-sigmoid logits q ∈ RNv and importance scores s ∈ (0 , 1) Nv are 
+
+q = H(B)ws + bs, s = σ(q), (7) where ws and bs are learnable projection parameters. Un-rolling the residual updates gives 
+
+H(B) = ˜V + η
+
+> B−1
+
+X
+
+> ℓ=0
+
+Z(ℓ). (8) The scoring logits can therefore be written as 
+
+q = ˜V w s + bs
+
+| {z }  
+
+> qv( ˜V)
+
++ η
+
+> B−1
+
+X
+
+> ℓ=0
+
+Z(ℓ)ws
+
+| {z }   
+
+> ∆qθ( ˜V , ˜T)
+
+. (9) This is a functional decomposition induced by the residual parameterization rather than a partition into disjoint parame-ter sets. The first term provides a direct visual ranking, while the second captures instruction-conditioned corrections in-troduced through cross-attention. When textual guidance is uninformative, the correction can remain small, allowing the pruner to rely primarily on its visual pathway. 
+
+Task-Oriented Policy Optimization 
+
+After obtaining logits, we optimize the pruner with task-level feedback from the frozen target VLM. Rather than optimiz-ing retention ratios independently, RLTR represents multi-budget pruning as a trajectory from mild to aggressive com-pression. Each trajectory samples a token ranking and uses its prefixes to construct nested selections across budgets. Feed-back along the trajectory jointly optimizes the ranking across retention ratios. Figure 2(b) illustrates the pipeline. 
+
+Gumbel-Based Progressive Trajectory. Let q ∈ RNv de-note the importance logits produced by the pruner. We con-sider a decreasing sequence of retention ratios 
+
+1 ≥ ρ1 > ρ 2 > · · · > ρ K > 0, (10) where smaller ratios indicate more aggressive compression. To explore alternative token rankings, we independently per-32 40 48 56 64 72        
+
+> Score
+> Qwen3-VL on Average
+> Random VisionZip FastV SparseVLM RLTR 40 48 56 64 72 80 Qwen3-VL on VQAv2
+> 15 30 45 60 75
+> Qwen3-VL on TextVQA
+> 015 30 45 60 75
+> Qwen3-VL on OCRBench
+> 32 40 48 56 64 72
+> Qwen3-VL on MME
+> 100 80 60 40 20 0
+
+Rel. FLOPs (%)      
+
+> 35 40 45 50 55 60
+> Score
+> LLaVA-1.5 on Average
+> Random VisionZip FastV SparseVLM RLTR
+> 100 80 60 40 20 0
+
+Rel. FLOPs (%)       
+
+> 42 48 54 60 66 72 78 LLaVA-1.5 on VQAv2
+> 100 80 60 40 20 0
+
+Rel. FLOPs (%)      
+
+> 816 24 32 40 48 LLaVA-1.5 on TextVQA
+> 100 80 60 40 20 0
+
+Rel. FLOPs (%)      
+
+> 36912 15 18
+> LLaVA-1.5 on OCRBench
+> 100 80 60 40 20 0
+
+Rel. FLOPs (%)  
+
+> 36 42 48 54 60 66 LLaVA-1.5 on MME
+
+Figure 3: Per-benchmark computation–performance trade-offs on Qwen3-VL (top) and LLaVA-1.5 (bottom). The first column shows the normalized average, followed by four representative benchmarks. Each point corresponds to a token keep ratio, and the dashed line marks the unpruned baseline. The FLOPs axis is reversed, with more aggressive compression toward the right. turb the logits for each trajectory: 
+
+ˆq(g) 
+
+> i
+
+= qi + λϵ (g) 
+
+> i
+
+, ϵ(g) 
+
+> i
+
+∼ Gumbel(0 , 1) , (11) where λ controls exploration and g ∈ { 1, . . . , G } indexes the sampled trajectories. At stage k, the mask is constructed from the corresponding prefix of the sampled ranking: 
+
+m(k) 
+
+> g
+
+= TopKMask 
+
+
+
+ˆq(g), ⌊ρkNv ⌋
+
+
+
+. (12) Because all stages share the same ranking, the retained token sets are nested: 
+
+V(1)  
+
+> g
+
+⊃ V (2)  
+
+> g
+
+⊃ · · · ⊃ V (K) 
+
+> g
+
+. (13) The resulting trajectory is 
+
+τg =
+
+
+
+m(1)  
+
+> g
+
+, m (2)  
+
+> g
+
+, . . . , m (K)
+
+> g
+
+
+
+. (14) Each input produces G trajectories that explore different rankings while coupling selections across budgets. 
+
+Ordered-Prefix Likelihood. Adding i.i.d. Gumbel noise and sorting the perturbed logits induces a Plackett–Luce distribu-tion over token rankings (Kool, Van Hoof, and Welling 2019). Let ag = ( i1, . . . , i M ) denote the ordered prefix sampled for trajectory g, where M = ⌊ρ1Nv ⌋ is the largest number of retained tokens. Its probability is 
+
+πθ (ag | I, T ) = 
+
+> M
+
+Y
+
+> j=1
+
+exp  qij /λ X
+
+> i / ∈{ i1,...,i j−1}
+
+exp ( qi/λ ) . (15) The ordered prefix deterministically induces the nested mask trajectory τg = f (ag ). Although multiple ordered prefixes may induce the same mask-only trajectory, policy optimiza-tion operates on the sampled action ag , with its reward eval-uated on f (ag ). We therefore use πθ (ag | I, T ) as the policy likelihood. This shared-prefix formulation avoids separately modeling K dependent masks and couples feedback across budgets through a single ranking policy. 
+
+Trajectory Reward. At each stage, the retained visual tokens are passed to the frozen target VLM. Their task utility is measured by the token-normalized likelihood of the ground-truth answer: 
+
+r(k) 
+
+> g
+
+= 1
+
+L
+
+> L
+
+X
+
+> t=1
+
+log pϕ
+
+
+
+yt | y<t , ˜T , ˜V (k)
+
+> g
+
+
+
+, (16) where L is the answer length and ϕ denotes the frozen VLM parameters. We aggregate feedback across budgets into the reward associated with the sampled ranking: 
+
+Rg =
+
+> K
+
+X
+
+> k=1
+
+wkr(k) 
+
+> g
+
+,
+
+> K
+
+X
+
+> k=1
+
+wk = 1 , (17) where wk controls the contribution of stage k. This reward evaluates the sampled ordered prefix through its induced multi-budget mask trajectory. 
+
+Group-Relative Policy Optimization. For each input, we normalize the rewards of its G sampled ordered prefixes to obtain group-relative advantages: 
+
+Ag = Rg − μR
+
+σR + δ , (18) where μR and σR are the group reward mean and standard deviation, and δ ensures numerical stability. Since ordered prefixes are sampled by the behavior policy πθold , we define the action-level importance ratio as 
+
+ϱg (θ) = πθ (ag | I, T )
+
+πθold (ag | I, T ) . (19) The pruner is optimized using a clipped objective with Method Keep Rel. FLOPs VQA Text/OCR Perception Reasoning Avg. VQAv2 GQA TextVQA OCRB POPE SEED SQA MME Score Ret. Qwen3-VL Full 100% 100.0% 78.5 59.3 80.2 72.0 87.9 76.2 87.3 72.7 76.8 100.0 VisionZip (Yang et al. 2025b) 10% 62.5% 62.7 48.3 38.4 26.4 78.2 68.5 76.5 59.3 57.3 74.6 FastV (Chen et al. 2024b) 10% 65.2% 46.6 38.3 43.0 8.9 65.4 52.4 71.0 50.8 47.1 61.3 PDrop (Liang et al. 2026) 10% 80.0% 72.2 52.4 65.8 38.3 86.0 71.5 82.2 67.2 66.9 87.2 SparseVLM (Zhang et al. 2024) 10% 70.1% 71.1 53.4 56.9 25.5 86.7 73.0 81.7 68.3 64.6 84.1 VisionSelector (Zhu et al. 2025) 10% 68.9% 68.8 52.7 55.6 34.2 85.3 72.6 81.2 66.1 64.6 84.1 GlimpsePrune (Zeng et al. 2026) 10% 70.8% 72.4 53.3 66.3 37.9 86.8 72.5 82.4 66.9 67.3 87.7 RLTR (Ours) 10% 65.7% 74.2 52.1 70.3 45.1 83.6 69.6 84.3 63.6 67.8 88.4 
+
+VisionZip (Yang et al. 2025b) 30% 70.4% 73.6 55.1 63.5 41.3 86.3 73.9 80.7 65.5 67.5 87.9 FastV (Chen et al. 2024b) 30% 72.5% 68.5 51.0 73.3 38.7 82.5 66.9 80.5 62.6 65.5 85.3 PDrop (Liang et al. 2026) 30% 86.0% 75.6 56.8 74.1 52.4 88.3 73.6 84.0 69.4 71.8 93.5 SparseVLM (Zhang et al. 2024) 30% 77.7% 76.2 56.8 71.1 46.9 88.1 74.1 84.4 69.7 70.9 92.4 VisionSelector (Zhu et al. 2025) 30% 72.3% 76.2 55.8 71.4 47.5 87.4 73.5 83.7 68.9 70.5 91.9 GlimpsePrune (Zeng et al. 2026) 30% 78.2% 76.0 56.5 70.9 48.2 88.1 74.9 84.5 69.5 71.1 92.6 RLTR (Ours) 30% 73.6% 77.3 57.9 75.2 56.5 88.0 74.4 85.0 69.6 73.0 95.1 
+
+LLaVA-1.5 Full 100% 100.0% 75.9 60.5 47.2 19.4 83.8 65.2 66.0 63.6 60.2 100.0 VisionZip (Yang et al. 2025b) 10% 30.0% 65.5 51.2 38.4 14.0 75.9 54.6 65.2 39.0 50.5 83.8 FastV (Chen et al. 2024b) 10% 34.7% 64.3 50.4 38.1 11.5 67.5 52.7 65.9 51.9 50.3 83.5 CDPruner (Zhang et al. 2026) 10% 30.5% 70.6 55.1 38.6 14.7 80.6 59.8 66.3 45.5 53.9 89.5 SparseVLM (Zhang et al. 2024) 10% 40.7% 74.2 58.8 44.5 17.3 81.6 63.5 65.9 62.5 58.5 97.2 
+
+VisionSelector (Zhu et al. 2025) 10% 35.6% 67.9 54.3 40.2 16.6 78.2 59.2 65.1 58.8 55.0 91.4 GlimpsePrune (Zeng et al. 2026) 10% 41.5% 74.3 58.7 44.1 16.9 81.6 63.3 65.8 61.4 58.3 96.8 RLTR (Ours) 10% 35.1% 70.3 58.4 45.6 17.5 80.9 63.1 66.6 59.7 57.8 95.9 VisionZip (Yang et al. 2025b) 30% 45.3% 72.8 57.7 45.3 18.5 81.8 61.8 65.9 53.8 57.2 95.0 FastV (Chen et al. 2024b) 30% 49.0% 72.8 56.2 45.9 18.4 79.4 61.4 66.2 61.7 57.8 95.9 CDPruner (Zhang et al. 2026) 30% 45.8% 74.0 59.0 44.2 17.9 83.0 63.2 66.4 54.3 57.8 96.0 SparseVLM (Zhang et al. 2024) 30% 55.8% 75.5 60.7 47.1 19.4 83.2 64.8 66.4 63.9 60.1 99.9 
+
+VisionSelector (Zhu et al. 2025) 30% 51.8% 74.7 59.0 46.6 18.2 81.8 62.7 64.4 62.4 58.7 97.5 GlimpsePrune (Zeng et al. 2026) 30% 59.9% 75.3 60.8 47.2 19.5 82.8 64.9 66.5 63.8 60.1 99.8 RLTR (Ours) 30% 50.3% 75.7 59.2 46.4 19.1 83.3 63.6 65.6 62.8 59.5 98.8 
+
+Table 1: Main results on Qwen3-VL and LLaVA-1.5 across multiple compression budgets. We report individual benchmark scores, average scores, performance retention, and relative end-to-end inference FLOPs. MME is normalized when computing the overall average score. Bold denotes the best result in each column at the same retention ratio. reference-policy regularization: 
+
+LRL = − 1
+
+G
+
+> G
+
+X
+
+> g=1
+
+min 
+
+h
+
+ϱg (θ)Ag ,
+
+clip ( ϱg (θ), 1 − ε, 1 + ε) Ag
+
+i
+
++ β bDKL (πθ ∥πref ) ,
+
+(20) where ε is the clipping threshold and β controls KL reg-ularization. The reference policy πref is obtained through supervised warm-starting and remains frozen during rein-forcement learning. Thus, multi-budget feedback updates the shared ranking policy while the clipped action-level ratio and KL term stabilize policy optimization. 
+
+## Experiments 
+
+Experimental Setup 
+
+Training Data. We warm-start RLTR using 19 ,978 instruc-tion samples from the training splits of DocVQA (Mathew, Karatzas, and Jawahar 2021), LLaVA-80K (Liu et al. 2023), A-OKVQA (Schwenk et al. 2022), ChartQA (Masry et al. 2022), MathVista (Lu et al. 2024), COCO Cap-tion (Chen et al. 2015), Flickr30K (Plummer et al. 2015), ShareGPT4V (Chen et al. 2024a), and RefCOCOg (Yu et al. 2016). The resulting mixture covers VQA, reasoning, cap-tioning, and grounding tasks. We remove duplicate sam-ples both within and across data sources and exclude all evaluation-split samples to prevent data leakage. The RL stage uses a randomly sampled 10% subset of this dedupli-cated training mixture during policy optimization. 
+
+Training Details. We use Qwen3-VL-2B and LLaVA-1.5-7B as frozen VLMs and optimize the three-block RLTR pruner. The pruners contain 75 .5M and 324 .6M trainable parameters, respectively. We set the residual scale to η = 0 .1.We warm-start the ranking policy for one epoch in BF16 with a learning rate of 2 × 10 −5 and a warmup ratio of 
+
+0.1. RL is initialized from this checkpoint. For each input, we sample G = 20 rankings, each inducing a trajectory over K = 4 retention ratios, {0.40 , 0.30 , 0.20 , 0.10 }. Their reward weights are {0.25 , 0.25 , 0.25 , 0.25 }, respectively. We set the Gumbel exploration scale to λ = 0 .05 , the clipping threshold to ε = 0 .1, and the KL coefficient to β = 0 .01 . RL training runs for one epoch with a learning rate of 1 × 10 −5.
+
+Benchmarks and Metrics. For a comprehensive evaluation, we evaluate all methods with lmms-eval (Zhang et al. 2025) on GQA (Hudson and Manning 2019), VQAv2 (Goyal et al. 2019), SEED-Bench (Li et al. 2023a), OCRBench (Liu Backbone Method Keep TTFT (ms) ↓ ∆Mem. (MB) ↓ Tok./s ↑                                                
+
+> Qwen3-VL VisionZip 20% 44.3 214.3 58.4
+> SparseVLM 20% 59.0 214.3 35.6 RLTR 20% 46.7 47.3 56.7 VisionZip 40% 43.7 214.3 59.7
+> SparseVLM 40% 59.4 214.3 34.9 RLTR 40% 47.6 47.3 56.8 LLaVA-1.5 VisionZip 20% 44.4 87.3 62.8
+> SparseVLM 20% 62.3 162.0 37.8 RLTR 20% 43.3 123.2 61.4 VisionZip 40% 57.0 156.9 60.6
+> SparseVLM 40% 71.8 207.3 37.8 RLTR 40% 53.2 192.6 60.3
+
+Table 2: End-to-end hardware efficiency on Qwen3-VL-2B and LLaVA-1.5-7B. Measurements use one NVIDIA H20 GPU, BF16 precision, and batch size 1.                                   
+
+> Category Architecture Training Cost Avg. Ret. (%) Params (M) GPU Hours (h) Peak Mem. (GB) 10% 20% 30% Vision-Only Pruners Dynamic-LLaVA 78.3 3.11 39.4 84.1 92.2 94.9 VisionSelector 80.0 3.14 39.2 75.3 83.7 89.6 Vision–Text Pruners Glimpse 80.3 3.15 39.7 78.0 88.0 92.5 CaCoVID 79.1 3.13 40.1 85.9 92.3 94.9 Direct Fusion 75.5 2.83 38.6 82.3 90.8 94.8 Sequential Fusion 75.5 2.83 38.6 83.9 91.7 95.3 Text-Residual (Ours) 75.5 2.83 38.6 88.4 92.4 95.1
+
+Table 3: Ablation on pruner architectures. Four baselines fol-low open-source designs, while Direct and Sequential Fusion ablate our residual formulation. All variants use comparable parameters and identical training settings. et al. 2024b), TextVQA (Singh et al. 2019), POPE (Li et al. 2023b), ScienceQA-Image (Lu et al. 2022), and MME (Fu et al. 2026). These benchmarks cover VQA, perception, OCR, hallucination, and scientific reasoning. We report rel-ative FLOPs and performance retention normalized by the unpruned backbone, and compare the resulting efficiency– performance Pareto frontiers across retention ratios. 
+
+Main Results 
+
+Results on Qwen3-VL. The top row of Figure 3 shows RLTR’s computation–performance trade-off relative to training-free methods, while Table 1 additionally compares it with training-based baselines. At a 10% keep ratio, RLTR retains 88 .4% of full-model performance at 65 .7% relative FLOPs. It outperforms VisionSelector and GlimpsePrune by 
+
+4.3 and 0.7 performance points while using 3.2 and 5.1 fewer FLOPs points, respectively. This advantage persists at 30% 
+
+retention, where RLTR achieves 95 .1% performance reten-tion at 73 .6% relative FLOPs. The strongest baseline, PDrop, retains 93 .5% while requiring 86 .0% relative FLOPs; RLTR therefore improves retention by 1.6 points while using 12 .4
+
+fewer FLOPs points. The gains are particularly pronounced on text-intensive tasks. At 10% retention, RLTR reaches 70 .3
+
+on TextVQA and 45 .1 on OCRBench, exceeding the strongest TextVQA OCRB GQA 020 40 60 80     
+
+> Accuracy
+> (a) 10% Keep
+> 10% 20% 30% 020 40 60 80 100
+> Avg. Retention (%)  (b) Across Budgets
+> SFT Only RL from Scratch SFT + RL
+
+Figure 4: Effect of supervised initialization and reinforce-ment learning on Qwen3-VL. (a) Benchmark scores at 10% token retention. (b) Average performance retention across compression budgets. 
+
+Scheme Train Ratios (%) Time (h) Test Avg. Ret. (%) 10 15 † 20 25 † 30 Single SFT 10 1.01 88.5 89.2 90.8 91.4 92.9 20 1.01 83.4 86.5 92.4 92.7 93.5 30 1.01 80.2 82.9 85.1 90.3 95.4 
+
+Single RL 10 0.53 88.4 89.0 89.6 90.9 92.5 20 0.53 82.6 86.7 92.2 92.5 93.1 30 0.53 81.4 83.5 85.5 89.4 95.4 
+
+Multi SFT (40,30,20,10) 4.4 87.9 88.4 92.3 93.1 94.9 
+
+Trajectory RL {40,30,20,10} 2.5 88.4 90.3 92.4 93.2 95.1 
+
+Table 4: Single- and multi-budget training on Qwen3-VL. Each single-budget row uses a separate policy. † marks un-seen interpolation budgets. baselines by 4.0 and 6.8 points, respectively. These results support the effectiveness of text-residual guidance in identi-fying instruction-relevant visual evidence. 
+
+Results on LLaVA-1.5. The bottom row of Figure 3 shows that pruning inside the language model preserves more per-formance but incurs additional computation. At 10% re-tention, SparseVLM preserves 97 .2% of full-model perfor-mance, compared with 95 .9% for RLTR, but requires 40 .7% 
+
+relative FLOPs, 5.6 points more than RLTR. At 30% , Spar-seVLM improves retention by 1.1 points while requiring 5.5
+
+additional FLOPs points. GlimpsePrune exhibits a similar trade-off, requiring 6.4 and 9.6 additional FLOPs points for 
+
+0.9 and 1.0 higher retention at the two budgets. In contrast, RLTR dominates VisionSelector: it improves retention by 4.5
+
+and 1.3 points while using 0.5 and 1.5 fewer FLOPs points at 10% and 30% , respectively. RLTR also outperforms CD-Pruner by 6.4 and 2.8 performance points for only 4.6 and 
+
+4.5 additional FLOPs points. RLTR therefore provides in-termediate Pareto-optimal operating points between efficient pre-LLM pruning and more computationally expensive prun-ing inside the language model. 
+
+Hardware Efficiency. Table 2 reports end-to-end efficiency on Qwen3-VL and LLaVA-1.5 at 20% and 40% retention. Setting VQA Text/OCR Perception Reasoning Average VQAv2 GQA TextVQA OCRB POPE SEED SQA MME Score Ret.                                                                                                                                                                                             
+
+> Default :B= 3 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .05 , η = 0 .174.2 52.1 70.3 45.1 83.6 69.6 84.3 63.6 67.8 88.4
+> B= 1 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .05 , η = 0 .171.2 49.5 65.6 41.9 79.7 66.0 80.2 57.5 64.0 83.3
+> B= 2 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .05 , η = 0 .173.4 51.6 67.8 43.2 82.6 68.4 82.5 61.6 66.4 86.5
+> B= 4 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .05 , η = 0 .174.1 52.1 70.5 45.1 83.5 69.6 84.5 63.4 67.8 88.4
+> B= 3 ,lr = 5 ×10 −5, β = 0 .01 , λ = 0 .05 , η = 0 .164.5 43.2 61.3 40.6 72.4 59.7 75.4 55.2 59.0 76.9
+> B= 3 ,lr = 5 ×10 −6, β = 0 .01 , λ = 0 .05 , η = 0 .173.2 51.4 67.8 44.3 80.1 67.3 83.3 61.2 66.1 86.1
+> B= 3 ,lr = 1 ×10 −5, β = 0 .05 , λ = 0 .05 , η = 0 .172.4 50.6 67.7 43.2 82.1 68.9 82.6 61.4 66.1 86.1
+> B= 3 ,lr = 1 ×10 −5, β = 0 .005 , λ = 0 .05 , η = 0 .173.9 51.4 69.6 44.2 82.8 69.6 84.2 63.5 67.4 87.8
+> B= 3 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .01 , η = 0 .174.3 52.3 65.7 42.5 83.2 69.6 83.1 62.2 66.6 86.8
+> B= 3 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .005 , η = 0 .173.5 51.2 69.8 43.9 82.6 68.5 84.2 62.1 67.0 87.2
+> B= 3 ,lr = 1 ×10 −5, β = 0 .01 , λ = 0 .05 , η = 0 .563.2 41.8 61.4 40.7 71.7 58.5 72.3 56.2 58.2 75.9
+
+Table 5: Each row reports the complete configuration, with one hyperparameter varied from the default. MME is normalized when computing the average. Bold denotes the best result in each column. On Qwen3-VL at 20% , RLTR achieves 46 .7 ms TTFT and 
+
+56 .7 tokens/s, close to VisionZip, while reducing incremen-tal peak memory from 214 .3 to 47 .3 MB. VisionZip and SparseVLM materialize full attention matrices before prun-ing, causing their memory peaks to occur before the keep ratio takes effect. This effect is particularly pronounced on Qwen3-VL because importance estimation precedes visual-token merging and operates on roughly 1,000 tokens. LLaVA processes fewer visual tokens along a different implementa-tion path, so its peak memory is more influenced by post-pruning computation and varies with the keep ratio. On LLaVA-1.5, RLTR achieves the lowest TTFT at both ra-tios. At 40% , it reduces TTFT from 57 .0 to 53 .2 ms relative to VisionZip while maintaining similar throughput. Overall, RLTR achieves competitive latency and throughput without attention-induced memory peaks. 
+
+Ablation Study 
+
+Ablation on Pruner Architecture. We compare Text-Residual with four open-source pruner architectures and two fusion variants under identical training settings. Table 3 groups them by whether token selection uses visual features alone or incorporates textual information. Text-Residual per-forms best at 10% and 20% retention, reaching 88 .4% and 
+
+92 .4% , respectively. At 10% , it surpasses CaCoVID, Direct Fusion, and Sequential Fusion by 2.5, 6.1, and 4.5 points. Sequential Fusion is only 0.2 points higher at 30% . These re-sults show that residual textual guidance provides its largest benefit under aggressive compression while remaining com-petitive at milder budgets. 
+
+Ablation on RL Training. This ablation examines the im-portance of applying RL after supervised initialization to ex-plore stronger visual pruning policies. As shown in Figure 4, RL from Scratch consistently underperforms SFT Only, indi-cating that supervised initialization provides a stable ranking policy. Building on this initialization, SFT + RL performs best across all budgets. It improves average retention over SFT Only by 4.9, 4.4, and 2.1 points at 10% , 20% , and 30% 
+
+retention, respectively. At 10% , the gain reaches 8.4 points on OCRBench, showing that task-level feedback helps preserve fine-grained evidence beyond supervised learning. 
+
+Ablation on Trajectory Optimization. After supervised warm-starting, we apply trajectory optimization to reduce the policy’s sensitivity to compression budgets. As shown in Ta-ble 4, single-budget policies perform well near their training ratios but transfer poorly to other budgets. For example, Sin-gle SFT trained at 30% drops from 95 .4% retention at 30% 
+
+to 80 .2% at 10% . Starting from the warm-started policy, Tra-jectory RL instead maintains 88 .4% –95 .1% retention with a single policy. It performs best at the unseen 15% and 25% 
+
+ratios and remains within 0.3 points of the best specialized policies at the seen budgets. It also consistently outperforms Multi SFT. Excluding the shared supervised warm-start cost, the subsequent trajectory-optimization stage takes 2 hours, compared with 4 hours for Multi SFT, demonstrating the benefit of coupling feedback across budgets. 
+
+Ablation on Hyperparameters. We vary one hyperparam-eter at a time around the default configuration. As shown in Table 5, increasing the pruner depth from B = 1 to B = 3 
+
+improves retention from 83 .3% to 88 .4% , while B = 4 
+
+provides no further gain. The learning rate and residual scale have larger effects. Increasing the learning rate to 5×10 −5 or the residual scale to η = 0 .5 reduces retention to 76 .9% and 
+
+75 .9% , respectively. Moderate variations in β and λ produce smaller degradation. We therefore use B = 3 , lr = 1 ×10 −5,
+
+β = 0 .01 , λ = 0 .05 , and η = 0 .1.
+
+## Conclusion 
+
+RLTR combines text-residual token scoring with progres-sive multi-budget policy optimization. Target-model feed-back jointly refines nested selections across budgets. Exper-iments on Qwen3-VL and LLaVA-1.5 demonstrate compet-itive performance–efficiency trade-offs, supported by abla-tions of residual scoring, supervised initialization, and tra-jectory optimization. Future work will reduce training costs and extend RLTR to broader multimodal settings. Ethics Statement 
+
+RLTR aims to reduce the computational cost of vision– language models. Visual token pruning may discard critical evidence and affect reliability, particularly in safety-sensitive applications. Pruning does not eliminate biases, hallucina-tions, or privacy risks inherited from the underlying mod-els and data. Deployment should respect applicable licenses and privacy requirements and include task-specific evalua-tion and appropriate human oversight. 
+
+## Acknowledgments 
+
+We sincerely thank the students and engineers at the Data Intelligence Research Center, Shanghai Jiao Tong Univer-sity, for their assistance during the development of this work. This work was supported by NSF China under Grant No.T2421002, 92579104, 62525209, T2542021. 
+
+## References 
+
+Alvar, S. R.; Singh, G.; Akbari, M.; and Zhang, Y. 2025. Di-vprune: Diversity-based visual token pruning for large mul-timodal models. In Proceedings of the Computer Vision and Pattern Recognition Conference , 9392–9401. Bai, S.; Cai, Y.; Chen, R.; Chen, K.; Chen, X.; Cheng, Z.; Deng, L.; Ding, W.; Gao, C.; Ge, C.; et al. 2025. Qwen3-vl technical report. arXiv preprint arXiv:2511.21631 .Bolya, D.; Fu, C.-Y.; Dai, X.; Zhang, P.; Feichtenhofer, C.; and Hoffman, J. 2023. Token Merging: Your ViT but Faster. In International Conference on Learning Representations .Cao, S.; Zhang, J.; Zheng, P.; Yan, J.; Qin, C.; Ye, Y.; Dong, W.; Wang, P.; Yang, Y.; and Zhang, C. 2026. Language-guided token compression with reinforcement learning in large vision-language models. arXiv preprint arXiv:2603.13394 .Chen, L.; Li, J.; Dong, X.; Zhang, P.; He, C.; Wang, J.; Zhao, F.; and Lin, D. 2024a. ShareGPT4V: Improving Large Multi-Modal Models with Better Captions. In European Conference on Computer Vision , 370–387. Springer. Chen, L.; Zhao, H.; Liu, T.; Bai, S.; Lin, J.; Zhou, C.; and Chang, B. 2024b. An image is worth 1/2 tokens af-ter layer 2: Plug-and-play inference acceleration for large vision-language models. In European Conference on Com-puter Vision , 19–35. Springer. Chen, X.; Fang, H.; Lin, T.-Y.; Vedantam, R.; Gupta, S.; Dollár, P.; and Zitnick, C. L. 2015. Microsoft COCO Cap-tions: Data Collection and Evaluation Server. arXiv preprint arXiv:1504.00325 .Fu, C.; Chen, P.; Shen, Y.; Qin, Y.; Zhang, M.; Lin, X.; Yang, J.; Zheng, X.; Li, K.; Sun, X.; et al. 2026. Mme: A comprehensive evaluation benchmark for multimodal large language models. Advances in Neural Information Process-ing Systems , 38. Goyal, Y.; Khot, T.; Agrawal, A.; Summers-Stay, D.; Batra, D.; and Parikh, D. 2019. Making the V in VQA Matter: Elevating the Role of Image Understanding in Visual Ques-tion Answering. International Journal of Computer Vision ,127(4): 398–414. He, K.; Zhang, X.; Ren, S.; and Sun, J. 2016. Deep residual learning for image recognition. In Proceedings of the IEEE conference on computer vision and pattern recognition , 770– 778. Huang, M.; Wang, W.; Ding, X.; Mi, L.; Wen, H.; Li, Y.; Pang, L.; Yang, S.; Liu, Y.; and Cao, T. 2026. GRIP-VLM: Group-Relative Importance Pruning for Efficient Vision-Language Models. arXiv preprint arXiv:2605.13375 .Huang, W.; Zhai, Z.; Shen, Y.; Cao, S.; Zhao, F.; Xu, X.; Ye, Z.; and Lin, S. 2025. Dynamic-llava: Efficient multimodal large language models via dynamic vision-language context sparsification. In International Conference on Learning Rep-resentations , volume 2025, 69927–69955. Huang, Y.; Lv, T.; Cui, L.; Lu, Y.; and Wei, F. 2022. Lay-outlmv3: Pre-training for document ai with unified text and image masking. In Proceedings of the 30th ACM interna-tional conference on multimedia , 4083–4091. Hudson, D. A.; and Manning, C. D. 2019. Gqa: A new dataset for real-world visual reasoning and compositional question answering. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , 6700–6709. Ji, H.; Deng, C.; Xue, B.; Jin, Z.; Ding, J.; Gan, X.; Fu, L.; Wang, X.; and Zhou, C. 2025. AceParse: A Compre-hensive Dataset with Diverse Structured Texts for Academic Literature Parsing. In ICASSP 2025-2025 IEEE Interna-tional Conference on Acoustics, Speech and Signal Process-ing (ICASSP) , 1–5. IEEE. Ji, H.; Sun, Y.; Jin, Y.; Deng, C.; Ding, J.; Fu, L.; and Wang, X. 2026. VisPCO: Visual Token Pruning Configuration Op-timization via Budget-Aware Pareto-Frontier Learning for Vision-Language Models. In Proceedings of the 64th An-nual Meeting of the Association for Computational Linguis-tics (Volume 1: Long Papers) , 9281–9301. Kim, G.; Hong, T.; Yim, M.; Nam, J.; Park, J.; Yim, J.; Hwang, W.; Yun, S.; Han, D.; and Park, S. 2022. Ocr-free document understanding transformer. In European Confer-ence on Computer Vision , 498–517. Springer. Kool, W.; Van Hoof, H.; and Welling, M. 2019. Stochastic beams and where to find them: The gumbel-top-k trick for sampling sequences without replacement. In International conference on machine learning , 3499–3508. PMLR. Li, B.; Wang, R.; Wang, G.; Ge, Y.; Ge, Y.; and Shan, Y. 2023a. SEED-Bench: Benchmarking Multimodal LLMs with Generative Comprehension. arXiv preprint arXiv:2307.16125 .Li, Y.; Du, Y.; Zhou, K.; Wang, J.; Zhao, W. X.; and Wen, J.-R. 2023b. Evaluating Object Hallucination in Large Vision-Language Models. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , 292– 305. Association for Computational Linguistics. Liang, Y.; Li, X.; Chen, X.; Chen, H.; Zhen, Y.; Liu, Z.; Zhu, R.; Li, B.; and Xue, X. 2026. Pyramid token pruning for high-resolution large vision-language models via region, token, and instruction-guided importance. IEEE Transactions on Circuits and Systems for Video Technology .Liu, H.; Li, C.; Li, Y.; and Lee, Y. J. 2024a. Improved baselines with visual instruction tuning. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 26286–26296. IEEE. Liu, H.; Li, C.; Wu, Q.; and Lee, Y. J. 2023. Visual instruction tuning. Advances in neural information processing systems ,36: 34892–34916. Liu, J.; Zhu, G.; and Du, F. 2026. Hiprune: Training-free visual token pruning via hierarchical attention in vision-language models (student abstract). In Proceedings of the AAAI Conference on Artificial Intelligence , volume 40, 41275–41277. Liu, Y.; Li, Z.; Huang, M.; Yang, B.; Yu, W.; Li, C.; Yin, X.-C.; Liu, C.-L.; Jin, L.; and Bai, X. 2024b. OCRBench: On the Hidden Mystery of OCR in Large Multimodal Models. 
+
+Science China Information Sciences , 67(12). Lu, P.; Bansal, H.; Xia, T.; Liu, J.; Li, C.; Hajishirzi, H.; Cheng, H.; Chang, K.-W.; Galley, M.; and Gao, J. 2024. Mathvista: Evaluating mathematical reasoning of foundation models in visual contexts. In International Conference on Learning Representations , volume 2024, 23439–23554. Lu, P.; Mishra, S.; Xia, T.; Qiu, L.; Chang, K.-W.; Zhu, S.-C.; Tafjord, Ø.; Clark, P.; and Kalyan, A. 2022. Learn to Explain: Multimodal Reasoning via Thought Chains for Science Question Answering. In Advances in Neural Infor-mation Processing Systems , volume 35. Ma, Y.; Zhou, Q.; Wang, Z.; Chen, X.; Yang, H.; Song, J.; and Zheng, B. 2026. Contribution-aware token compression for efficient video understanding via reinforcement learning. In Proceedings of the AAAI Conference on Artificial Intelli-gence , volume 40, 24317–24325. Masry, A.; Tan, J. Q.; Joty, S.; Hoque, E.; et al. 2022. Chartqa: A benchmark for question answering about charts with visual and logical reasoning. In Findings of the association for computational linguistics: ACL 2022 , 2263–2279. Mathew, M.; Karatzas, D.; and Jawahar, C. 2021. Docvqa: A dataset for vqa on document images. In Proceedings of the IEEE/CVF winter conference on applications of computer vision , 2200–2209. Plummer, B. A.; Wang, L.; Cervantes, C. M.; Caicedo, J. C.; Hockenmaier, J.; and Lazebnik, S. 2015. Flickr30k enti-ties: Collecting region-to-phrase correspondences for richer image-to-sentence models. In Proceedings of the IEEE in-ternational conference on computer vision , 2641–2649. Schwenk, D.; Khandelwal, A.; Clark, C.; Marino, K.; and Mottaghi, R. 2022. A-OKVQA: A Benchmark for Visual Question Answering Using World Knowledge. In Proceed-ings of the European Conference on Computer Vision , 146– 162. Shang, Y.; Cai, M.; Xu, B.; Lee, Y. J.; and Yan, Y. 2025. Llava-prumerge: Adaptive token reduction for efficient large multimodal models. In Proceedings of the IEEE/CVF Inter-national Conference on Computer Vision , 22857–22867. Singh, A.; Natarajan, V.; Shah, M.; Jiang, Y.; Chen, X.; Ba-tra, D.; Parikh, D.; and Rohrbach, M. 2019. Towards VQA Models That Can Read. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,8317–8326. Sun, Y.; Ji, H.; Jin, Y.; Deng, C.; Fu, L.; and Wang, X. 2026. HAP: Head-Adaptive Visual Token Pruning via Cross-Modal Alignment. In Findings of the Association for Computational Linguistics: EMNLP 2026 , 30893–30911. Wang, H.; Xie, W.; Jiang, H.; Wei, Y.; Jiang, K.; Cao, M.; Hao, C.; and Fang, L. 2026. TOP-RL: Task-Optimized Pro-gressive Token Pruning with Reinforcement Learning for Vision Language Models. In Proceedings of the AAAI Con-ference on Artificial Intelligence , volume 40, 15824–15832. Wu, P.; Yu, Z.; Liu, Y.; Wu, C.-H.; Zhou, E.; and Shen, J. 2025. MARC: Memory-Augmented RL Token Com-pression for Efficient Video Understanding. arXiv preprint arXiv:2510.07915 .Yang, C.; Sui, Y.; Xiao, J.; Huang, L.; Gong, Y.; Li, C.; Yan, J.; Bai, Y.; Sadayappan, P.; Hu, X.; et al. 2025a. Topv: Com-patible token pruning with inference time optimization for fast and low-memory multimodal vision language model. In 
+
+Proceedings of the Computer Vision and Pattern Recognition Conference , 19803–19813. Yang, S.; Chen, Y.; Tian, Z.; Wang, C.; Li, J.; Yu, B.; and Jia, J. 2025b. Visionzip: Longer is better but not necessary in vision language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,19792–19802. Ye, W.; Wu, Q.; Lin, W.; and Zhou, Y. 2025. Fit and prune: Fast and training-free visual token pruning for multi-modal large language models. In Proceedings of the AAAI Confer-ence on Artificial Intelligence , volume 39, 22128–22136. Yu, L.; Poirson, P.; Yang, S.; Berg, A. C.; and Berg, T. L. 2016. Modeling Context in Referring Expressions. In Pro-ceedings of the European Conference on Computer Vision ,69–85. Zeng, Q.-S.; Li, Y.; Wang, Q.; Jiang, P.-T.; Wu, Z.; Cheng, M.-M.; and Hou, Q. 2026. A glimpse to compress: Dynamic visual token pruning for large vision-language models. IEEE Transactions on Circuits and Systems for Video Technology .Zhang, K.; Li, B.; Zhang, P.; Pu, F.; Cahyono, J. A.; Hu, K.; Liu, S.; Zhang, Y.; Yang, J.; Li, C.; and Liu, Z. 2025. LMMs-Eval: Reality Check on the Evaluation of Large Multimodal Models. In Findings of the Association for Computational Linguistics: NAACL 2025 , 881–916. Association for Com-putational Linguistics. Zhang, Q.; Liu, M.; Li, L.; Lu, M.; Zhang, Y.; Pan, J.; She, Q.; and Zhang, S. 2026. Beyond attention or simi-larity: Maximizing conditional diversity for token pruning in mllms. Advances in Neural Information Processing Systems ,38: 25438–25468. Zhang, Y.; Fan, C.-K.; Ma, J.; Zheng, W.; Huang, T.; Cheng, K.; Gudovskiy, D.; Okuno, T.; Nakata, Y.; Keutzer, K.; et al. 2024. Sparsevlm: Visual token sparsification for ef-ficient vision-language model inference. arXiv preprint arXiv:2410.04417 .Zhu, J.; Zhu, Y.; Lu, X.; Yan, W.; Li, D.; Liu, K.; Fu, X.; and Zha, Z.-J. 2025. VisionSelector: End-to-End Learnable Visual Token Compression for Efficient Multimodal LLMs. 
+
+arXiv preprint arXiv:2510.16598 .

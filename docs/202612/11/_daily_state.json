@@ -1,0 +1,153 @@
+{
+  "date": "20261211",
+  "date_label": "",
+  "generated_at": "2026-12-11 09:54:57 UTC",
+  "recommend_exists": true,
+  "run_count": 1,
+  "papers": [
+    {
+      "paper_id": "2612.16476v1",
+      "route": "202612/11/2612.16476v1-accurate-rounding-neednt-be-slow-fastround-for-post-training-quantization-of-vision-transformers",
+      "title": "Accurate Rounding Needn't Be Slow: FastRound for Post-Training Quantization of Vision Transformers",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "FastRound免重训练地加速视觉Transformer的训练后量化",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.16624v1",
+      "route": "202612/11/2612.16624v1-failure-channel-exclusion-is-all-network-pruning-methods-need",
+      "title": "Failure Channel Exclusion is All Network Pruning Methods Need",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 9.0,
+      "evidence": "通过剔除持续输出零的通道实现网络剪枝",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.16326v1",
+      "route": "202612/11/2612.16326v1-beyond-isolated-speedups-agentic-co-optimization-for-vlm-inference",
+      "title": "Beyond Isolated Speedups: Agentic Co-Optimization for VLM Inference",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "面向视觉语言模型的剪枝、量化与token缩减协同压缩",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.17189v1",
+      "route": "202612/11/2612.17189v1-weighted-copula-veto-for-robust-and-efficient-layer-pruning-of-large-language-models",
+      "title": "Weighted Copula-Veto for Robust and Efficient Layer Pruning of Large Language Models",
+      "section": "deep",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 8.0,
+      "evidence": "基于多指标保守否决的大模型层剪枝",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.10406v1",
+      "route": "202612/11/2612.10406v1-text-residual-visual-token-pruning-for-efficient-vision-language-models-via-reinforcement-learning",
+      "title": "Text-Residual Visual Token Pruning for Efficient Vision-Language Models via Reinforcement Learning",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "学习式视觉token剪枝以加速VLM推理",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.14305v1",
+      "route": "202612/11/2612.14305v1-price-dont-erase-an-amplitude-budget-that-generalizes-per-token-normalization",
+      "title": "Price, Don't Erase: An Amplitude Budget That Generalizes Per-Token Normalization",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "激活离群值致低比特量化失效，提出幅度预算",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.16026v1",
+      "route": "202612/11/2612.16026v1-stand-alone-improve-together-distributed-error-aware-collaborative-inference-for-edge-large-language-models",
+      "title": "Stand Alone, Improve Together: Distributed Error-Aware Collaborative Inference for Edge Large Language Models",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "面向边缘大模型推理的低比特量化与分布式量化误差恢复",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.16368v1",
+      "route": "202612/11/2612.16368v1-resisight-adapting-decoders-to-visual-token-compression-via-on-policy-self-distillation",
+      "title": "ResiSight: Adapting Decoders to Visual Token Compression via On-Policy Self-Distillation",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "用可见全部token的教师做在线策略自蒸馏以适配压缩解码器",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    },
+    {
+      "paper_id": "2612.16389v1",
+      "route": "202612/11/2612.16389v1-trans-kv-geometry-decoupled-dual-regime-streaming-quantization-for-heterogeneous-long-context-kv-caches",
+      "title": "Trans-KV: Geometry-Decoupled Dual-Regime Streaming Quantization for Heterogeneous Long-Context KV Caches",
+      "section": "quick",
+      "tags": [
+        {
+          "kind": "query",
+          "label": "quant-prune"
+        }
+      ],
+      "score": 6.0,
+      "evidence": "流式KV缓存量化器降低注意力误差与内存",
+      "first_seen_at": "2026-12-11 09:54:57 UTC",
+      "updated_at": "2026-12-11 09:54:57 UTC"
+    }
+  ]
+}
